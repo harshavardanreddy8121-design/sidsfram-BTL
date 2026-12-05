@@ -1,0 +1,6 @@
+{
+  "name": "Sids Farm BTL Marketing Intelligence Platform",
+  "description": "AI-powered BTL marketing intelligence, field event tracking, consumer feedback analysis, and automated leadership reporting platform for Sids Farm.",
+  "requestFramePermissions": ["microphone", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

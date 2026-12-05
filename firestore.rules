@@ -1,0 +1,1236 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Global Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedSignedIn() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerifiedSignedIn() && request.auth.token.email == 'harshavardanreddy7730@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        isVerifiedSignedIn() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isLeaderOrAdmin() {
+      return isAdmin() || (
+        isVerifiedSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.roleName in ['Leadership Team', 'Team Leader']
+      );
+    }
+
+    function isFullTimerOrAdmin() {
+      return isLeaderOrAdmin() || (
+        isVerifiedSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        'memberTier' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.memberTier == 'Full-Timer' &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isActive == true
+      );
+    }
+
+    function isActiveMember() {
+      return isAdmin() || (
+        isVerifiedSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isActive == true
+      );
+    }
+
+    function callerEmailKey() {
+      return request.auth.token.email.lower().replace('[^a-z0-9]', '_');
+    }
+
+    function hasCallerAccessPolicy() {
+      return isVerifiedSignedIn() &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string &&
+        exists(/databases/$(database)/documents/access_policies/$(callerEmailKey()));
+    }
+
+    function callerAccessPolicy() {
+      return get(/databases/$(database)/documents/access_policies/$(callerEmailKey())).data;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidUidList(arr) {
+      return arr is list &&
+        arr.size() >= 1 &&
+        arr.size() <= 25 &&
+        arr[0] is string &&
+        arr[0].size() >= 1 &&
+        arr[0].size() <= 128;
+    }
+
+    function isValidStringList(arr, maxLen, maxItemLen) {
+      return arr is list &&
+        arr.size() <= maxLen &&
+        (arr.size() == 0 || (arr[0] is string && arr[0].size() <= maxItemLen));
+    }
+
+    // 3. Entity Validation Blueprints
+    function isValidAdmin(data) {
+      return data.keys().hasAll(['uid', 'email', 'grantedBy', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'grantedBy', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        isValidId(data.grantedBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'name', 'roleName', 'isActive', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'name', 'roleName', 'memberTier', 'phone', 'region', 'isActive', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.roleName in ['Team Member', 'Team Leader', 'Leadership Team'] &&
+        (!('memberTier' in data) || data.memberTier in ['Full-Timer', 'Intern']) &&
+        (!('phone' in data) || data.phone == null || (data.phone is string && data.phone.size() <= 40)) &&
+        (!('region' in data) || data.region == null || (data.region is string && data.region.size() <= 120)) &&
+        data.isActive is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTeamDirectoryEntry(data) {
+      return data.keys().hasAll(['uid', 'name', 'roleName', 'isActive', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'name', 'roleName', 'memberTier', 'region', 'isActive', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.roleName in ['Team Member', 'Team Leader', 'Leadership Team'] &&
+        (!('memberTier' in data) || data.memberTier in ['Full-Timer', 'Intern']) &&
+        (!('region' in data) || data.region == null || (data.region is string && data.region.size() <= 120)) &&
+        data.isActive is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAccessPolicy(data) {
+      return data.keys().hasAll(['email', 'memberTier', 'roleName', 'assignedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['email', 'name', 'phone', 'region', 'assignedEventName', 'notes', 'memberTier', 'roleName', 'isActive', 'assignedBy', 'createdAt', 'updatedAt']) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        (!('name' in data) || data.name == null || (data.name is string && data.name.size() <= 120)) &&
+        (!('phone' in data) || data.phone == null || (data.phone is string && data.phone.size() <= 40)) &&
+        (!('region' in data) || data.region == null || (data.region is string && data.region.size() <= 120)) &&
+        (!('assignedEventName' in data) || data.assignedEventName == null || (data.assignedEventName is string && data.assignedEventName.size() <= 200)) &&
+        (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 400)) &&
+        (!('isActive' in data) || data.isActive is bool) &&
+        data.memberTier in ['Full-Timer', 'Intern'] &&
+        data.roleName in ['Team Member', 'Team Leader', 'Leadership Team'] &&
+        isValidId(data.assignedBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidEvent(data) {
+      return data.keys().hasAll([
+          'eventCode', 'name', 'category', 'eventDate', 'location', 'venueName',
+          'teamLeaderName', 'status', 'reportStatus', 'isDemo', 'createdBy',
+          'authorizedUids', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'eventCode', 'fmNumber', 'smNumber', 'name', 'category', 'eventDate', 'endDate',
+          'weekendDays', 'planningDay', 'plannedDate', 'startTime', 'endTime',
+          'location', 'venueName', 'targetAudience', 'actualFootfall', 'teamLeaderId',
+          'teamLeaderName', 'pocName', 'assignedMemberNames', 'assignedEmails',
+          'weekKey', 'samplesDistributed', 'eventBudget', 'eventExpenses',
+          'objectives', 'description', 'status', 'reportStatus', 'isDemo',
+          'createdBy', 'authorizedUids', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.eventCode) &&
+        (!('fmNumber' in data) || data.fmNumber == null || (data.fmNumber is string && data.fmNumber.size() <= 64)) &&
+        (!('smNumber' in data) || data.smNumber == null || (data.smNumber is string && data.smNumber.size() <= 64)) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 200 &&
+        data.category in [
+          'Community Activation', 'Gym Activation', 'Retail Store Activation',
+          'Farm Visit', 'Promotional Campaign', 'Other'
+        ] &&
+        data.eventDate is string && data.eventDate.size() >= 4 && data.eventDate.size() <= 20 &&
+        (!('endDate' in data) || data.endDate == null || (data.endDate is string && data.endDate.size() <= 20)) &&
+        (!('weekendDays' in data) || data.weekendDays == null || isValidStringList(data.weekendDays, 7, 30)) &&
+        (!('planningDay' in data) || data.planningDay == null || data.planningDay in ['Monday', 'Wednesday', 'Thursday', 'Other']) &&
+        (!('plannedDate' in data) || data.plannedDate == null || (data.plannedDate is string && data.plannedDate.size() <= 20)) &&
+        (!('startTime' in data) || (data.startTime is string && data.startTime.size() <= 16)) &&
+        (!('endTime' in data) || (data.endTime is string && data.endTime.size() <= 16)) &&
+        data.location is string && data.location.size() >= 1 && data.location.size() <= 160 &&
+        data.venueName is string && data.venueName.size() >= 1 && data.venueName.size() <= 200 &&
+        (!('targetAudience' in data) || (data.targetAudience is string && data.targetAudience.size() <= 300)) &&
+        (!('actualFootfall' in data) || (data.actualFootfall is number && data.actualFootfall >= 0)) &&
+        (!('teamLeaderId' in data) || isValidId(data.teamLeaderId)) &&
+        data.teamLeaderName is string && data.teamLeaderName.size() >= 1 && data.teamLeaderName.size() <= 120 &&
+        (!('pocName' in data) || data.pocName == null || (data.pocName is string && data.pocName.size() <= 120)) &&
+        (!('assignedMemberNames' in data) || data.assignedMemberNames == null || isValidStringList(data.assignedMemberNames, 30, 120)) &&
+        (!('assignedEmails' in data) || data.assignedEmails == null || isValidStringList(data.assignedEmails, 30, 200)) &&
+        (!('weekKey' in data) || data.weekKey == null || (data.weekKey is string && data.weekKey.size() <= 16)) &&
+        (!('samplesDistributed' in data) || (data.samplesDistributed is number && data.samplesDistributed >= 0)) &&
+        (!('eventBudget' in data) || (data.eventBudget is number && data.eventBudget >= 0)) &&
+        (!('eventExpenses' in data) || (data.eventExpenses is number && data.eventExpenses >= 0)) &&
+        (!('objectives' in data) || (data.objectives is string && data.objectives.size() <= 2000)) &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 4000)) &&
+        data.status in ['PLANNED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'] &&
+        data.reportStatus in ['PENDING', 'GENERATED', 'EMAILED', 'FAILED'] &&
+        data.isDemo is bool &&
+        isValidId(data.createdBy) &&
+        isValidUidList(data.authorizedUids) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidEventTeamMember(data) {
+      return data.keys().hasAll(['eventId', 'memberName', 'roleInEvent', 'isDemo', 'createdBy', 'authorizedUids', 'createdAt']) &&
+        data.keys().hasOnly(['eventId', 'memberName', 'roleInEvent', 'isDemo', 'createdBy', 'authorizedUids', 'createdAt']) &&
+        isValidId(data.eventId) &&
+        data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 120 &&
+        data.roleInEvent is string && data.roleInEvent.size() >= 1 && data.roleInEvent.size() <= 100 &&
+        data.isDemo is bool &&
+        isValidId(data.createdBy) &&
+        isValidUidList(data.authorizedUids) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidEventProduct(data) {
+      return data.keys().hasAll(['eventId', 'productName', 'productCategory', 'samplesAllocated', 'samplesDistributed', 'isDemo', 'createdBy', 'authorizedUids', 'createdAt']) &&
+        data.keys().hasOnly(['eventId', 'productName', 'productCategory', 'samplesAllocated', 'samplesDistributed', 'isDemo', 'createdBy', 'authorizedUids', 'createdAt']) &&
+        isValidId(data.eventId) &&
+        data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 160 &&
+        data.productCategory is string && data.productCategory.size() >= 1 && data.productCategory.size() <= 80 &&
+        data.samplesAllocated is number && data.samplesAllocated >= 0 &&
+        data.samplesDistributed is number && data.samplesDistributed >= 0 &&
+        data.isDemo is bool &&
+        isValidId(data.createdBy) &&
+        isValidUidList(data.authorizedUids) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidEventAttendance(data) {
+      return data.keys().hasAll([
+          'eventId', 'eventDay', 'attendanceDate', 'memberName', 'roleInEvent',
+          'status', 'checkInTime', 'recordedBy', 'recordedByName', 'isDemo',
+          'createdBy', 'authorizedUids', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'eventId', 'eventDay', 'attendanceDate', 'memberName', 'roleInEvent',
+          'status', 'checkInTime', 'checkOutTime', 'notes', 'recordedBy',
+          'recordedByName', 'isDemo', 'createdBy', 'authorizedUids', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.eventId) &&
+        data.eventDay in ['Friday', 'Saturday', 'Sunday'] &&
+        data.attendanceDate is string && data.attendanceDate.size() >= 4 && data.attendanceDate.size() <= 20 &&
+        data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 120 &&
+        data.roleInEvent is string && data.roleInEvent.size() >= 1 && data.roleInEvent.size() <= 100 &&
+        data.status in ['Present', 'Late', 'Absent', 'Pending'] &&
+        data.checkInTime is string && data.checkInTime.size() <= 16 &&
+        (!('checkOutTime' in data) || data.checkOutTime == null || (data.checkOutTime is string && data.checkOutTime.size() <= 16)) &&
+        (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 400)) &&
+        isValidId(data.recordedBy) &&
+        data.recordedByName is string && data.recordedByName.size() >= 1 && data.recordedByName.size() <= 120 &&
+        data.isDemo is bool &&
+        isValidId(data.createdBy) &&
+        isValidUidList(data.authorizedUids) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidEventMedia(data) {
+      return data.keys().hasAll([
+          'eventId', 'mediaType', 'category', 'fileName', 'mimeType', 'fileUrl',
+          'fileSize', 'uploadedBy', 'uploadedByName', 'isDemo', 'createdBy',
+          'authorizedUids', 'uploadedAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'eventId', 'eventDay', 'mediaType', 'category', 'fileName', 'mimeType', 'fileUrl',
+          'fileSize', 'uploadedBy', 'uploadedByName', 'aiAnalysis', 'isDemo',
+          'createdBy', 'authorizedUids', 'uploadedAt', 'updatedAt'
+        ]) &&
+        isValidId(data.eventId) &&
+        (!('eventDay' in data) || data.eventDay == null || (data.eventDay is string && data.eventDay.size() <= 20)) &&
+        data.mediaType in ['image', 'video'] &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
+        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 240 &&
+        data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 100 &&
+        data.fileUrl is string && data.fileUrl.size() >= 1 && data.fileUrl.size() <= 500 &&
+        data.fileSize is number && data.fileSize >= 0 &&
+        isValidId(data.uploadedBy) &&
+        data.uploadedByName is string && data.uploadedByName.size() >= 1 && data.uploadedByName.size() <= 120 &&
+        (!('aiAnalysis' in data) || data.aiAnalysis == null || data.aiAnalysis is map) &&
+        data.isDemo is bool &&
+        isValidId(data.createdBy) &&
+        isValidUidList(data.authorizedUids) &&
+        data.uploadedAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCustomerFeedback(data) {
+      return data.keys().hasAll([
+          'feedbackCode', 'eventId', 'contactConsent', 'location', 'product',
+          'feedbackDate', 'category', 'feedbackText', 'sentiment', 'severity',
+          'followUpRequired', 'resolutionStatus', 'isDemo', 'createdBy',
+          'authorizedUids', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'feedbackCode', 'eventId', 'customerName', 'contactConsent', 'location',
+          'product', 'feedbackDate', 'category', 'feedbackText', 'sentiment',
+          'severity', 'followUpRequired', 'assignedMemberName', 'resolutionStatus',
+          'resolutionNotes', 'isDemo', 'createdBy', 'authorizedUids',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.feedbackCode) &&
+        isValidId(data.eventId) &&
+        (!('customerName' in data) || data.customerName == null || (data.customerName is string && data.customerName.size() <= 120)) &&
+        data.contactConsent is bool &&
+        data.location is string && data.location.size() <= 160 &&
+        data.product is string && data.product.size() >= 1 && data.product.size() <= 160 &&
+        data.feedbackDate is string && data.feedbackDate.size() <= 20 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
+        data.feedbackText is string && data.feedbackText.size() >= 1 && data.feedbackText.size() <= 2000 &&
+        data.sentiment in ['Positive', 'Negative', 'Neutral'] &&
+        data.severity in ['Low', 'Medium', 'High', 'Critical'] &&
+        data.followUpRequired is bool &&
+        (!('assignedMemberName' in data) || data.assignedMemberName == null || (data.assignedMemberName is string && data.assignedMemberName.size() <= 120)) &&
+        data.resolutionStatus in ['Open', 'In Progress', 'Resolved', 'Closed'] &&
+        (!('resolutionNotes' in data) || data.resolutionNotes == null || (data.resolutionNotes is string && data.resolutionNotes.size() <= 1000)) &&
+        data.isDemo is bool &&
+        isValidId(data.createdBy) &&
+        isValidUidList(data.authorizedUids) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateContact(data) {
+      return data.keys().hasAll(['ownerUid', 'contactValue', 'contactConsent', 'createdAt']) &&
+        data.keys().hasOnly(['ownerUid', 'contactValue', 'contactConsent', 'createdAt']) &&
+        isValidId(data.ownerUid) &&
+        data.contactValue is string && data.contactValue.size() >= 1 && data.contactValue.size() <= 160 &&
+        data.contactConsent is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSalesRecord(data) {
+      return data.keys().hasAll([
+          'eventId', 'productName', 'productCategory', 'recordType', 'unitsSold',
+          'unitPrice', 'totalRevenue', 'purchasersCount', 'retailerOrders',
+          'salesDate', 'salesLocation', 'isDemo', 'createdBy', 'authorizedUids', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'eventId', 'productName', 'productCategory', 'recordType', 'unitsSold',
+          'unitPrice', 'totalRevenue', 'purchasersCount', 'retailerOrders',
+          'salesDate', 'salesLocation', 'isDemo', 'createdBy', 'authorizedUids', 'createdAt'
+        ]) &&
+        isValidId(data.eventId) &&
+        data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 160 &&
+        data.productCategory is string && data.productCategory.size() >= 1 && data.productCategory.size() <= 80 &&
+        data.recordType in ['sampling', 'promotional_sale', 'confirmed_order'] &&
+        data.unitsSold is number && data.unitsSold >= 0 &&
+        data.unitPrice is number && data.unitPrice >= 0 &&
+        data.totalRevenue is number && data.totalRevenue >= 0 &&
+        data.purchasersCount is number && data.purchasersCount >= 0 &&
+        data.retailerOrders is number && data.retailerOrders >= 0 &&
+        data.salesDate is string && data.salesDate.size() <= 20 &&
+        data.salesLocation is string && data.salesLocation.size() <= 160 &&
+        data.isDemo is bool &&
+        isValidId(data.createdBy) &&
+        isValidUidList(data.authorizedUids) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidProductTrial(data) {
+      return data.keys().hasAll(['eventId', 'productName', 'trialsCount', 'convertedCount', 'trialDate', 'isDemo', 'createdBy', 'authorizedUids', 'createdAt']) &&
+        data.keys().hasOnly(['eventId', 'productName', 'trialsCount', 'convertedCount', 'trialDate', 'isDemo', 'createdBy', 'authorizedUids', 'createdAt']) &&
+        isValidId(data.eventId) &&
+        data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 160 &&
+        data.trialsCount is number && data.trialsCount >= 0 &&
+        data.convertedCount is number && data.convertedCount >= 0 &&
+        data.trialDate is string && data.trialDate.size() <= 20 &&
+        data.isDemo is bool &&
+        isValidId(data.createdBy) &&
+        isValidUidList(data.authorizedUids) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidLead(data) {
+      return data.keys().hasAll([
+          'eventId', 'leadName', 'leadType', 'contactConsent', 'location',
+          'interestedProducts', 'status', 'isDemo', 'createdBy', 'authorizedUids', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'eventId', 'leadName', 'leadType', 'contactConsent', 'location',
+          'interestedProducts', 'status', 'isDemo', 'createdBy', 'authorizedUids', 'createdAt'
+        ]) &&
+        isValidId(data.eventId) &&
+        data.leadName is string && data.leadName.size() >= 1 && data.leadName.size() <= 160 &&
+        data.leadType is string && data.leadType.size() >= 1 && data.leadType.size() <= 80 &&
+        data.contactConsent is bool &&
+        data.location is string && data.location.size() <= 160 &&
+        data.interestedProducts is string && data.interestedProducts.size() <= 300 &&
+        data.status in ['New', 'Contacted', 'Converted'] &&
+        data.isDemo is bool &&
+        isValidId(data.createdBy) &&
+        isValidUidList(data.authorizedUids) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidFarmVisitCoupon(data) {
+      return data.keys().hasAll([
+          'eventId', 'weekKey', 'mobileMasked', 'couponsCount', 'preferredVisitDate',
+          'issuedDate', 'recordedBy', 'recordedByName', 'isDemo', 'createdBy',
+          'authorizedUids', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'eventId', 'weekKey', 'customerName', 'mobileMasked', 'couponsCount',
+          'preferredVisitDate', 'issuedDate', 'notes', 'recordedBy', 'recordedByName',
+          'isDemo', 'createdBy', 'authorizedUids', 'createdAt'
+        ]) &&
+        isValidId(data.eventId) &&
+        data.weekKey is string && data.weekKey.size() >= 4 && data.weekKey.size() <= 16 &&
+        (!('customerName' in data) || data.customerName == null || (data.customerName is string && data.customerName.size() <= 120)) &&
+        data.mobileMasked is string && data.mobileMasked.size() >= 4 && data.mobileMasked.size() <= 24 &&
+        data.couponsCount is number && data.couponsCount >= 1 &&
+        data.preferredVisitDate is string && data.preferredVisitDate.size() >= 4 && data.preferredVisitDate.size() <= 20 &&
+        data.issuedDate is string && data.issuedDate.size() >= 4 && data.issuedDate.size() <= 20 &&
+        (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 400)) &&
+        isValidId(data.recordedBy) &&
+        data.recordedByName is string && data.recordedByName.size() >= 1 && data.recordedByName.size() <= 120 &&
+        data.isDemo is bool &&
+        isValidId(data.createdBy) &&
+        isValidUidList(data.authorizedUids) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAppRecharge(data) {
+      return data.keys().hasAll([
+          'eventId', 'weekKey', 'appInstalled', 'recharged', 'rechargeAmount',
+          'rechargeDate', 'recordedBy', 'recordedByName', 'isDemo', 'createdBy',
+          'authorizedUids', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'eventId', 'weekKey', 'customerName', 'appInstalled', 'recharged',
+          'rechargeAmount', 'planType', 'rechargeDate', 'notes', 'recordedBy',
+          'recordedByName', 'isDemo', 'createdBy', 'authorizedUids', 'createdAt'
+        ]) &&
+        isValidId(data.eventId) &&
+        data.weekKey is string && data.weekKey.size() >= 4 && data.weekKey.size() <= 16 &&
+        (!('customerName' in data) || data.customerName == null || (data.customerName is string && data.customerName.size() <= 120)) &&
+        data.appInstalled is bool &&
+        data.recharged is bool &&
+        data.rechargeAmount is number && data.rechargeAmount >= 0 &&
+        (!('planType' in data) || data.planType == null || (data.planType is string && data.planType.size() <= 80)) &&
+        data.rechargeDate is string && data.rechargeDate.size() >= 4 && data.rechargeDate.size() <= 20 &&
+        (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 400)) &&
+        isValidId(data.recordedBy) &&
+        data.recordedByName is string && data.recordedByName.size() >= 1 && data.recordedByName.size() <= 120 &&
+        data.isDemo is bool &&
+        isValidId(data.createdBy) &&
+        isValidUidList(data.authorizedUids) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCompetitorObservation(data) {
+      return data.keys().hasAll([
+          'eventId', 'competitorBrand', 'competitorProduct', 'competitorPrice',
+          'packagingSize', 'shelfVisibility', 'location', 'recordedByName',
+          'isDemo', 'createdBy', 'authorizedUids', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'eventId', 'competitorBrand', 'competitorProduct', 'competitorPrice',
+          'packagingSize', 'promotionalOffers', 'shelfVisibility', 'consumerOpinion',
+          'competitorActivities', 'location', 'recordedByName', 'isDemo',
+          'createdBy', 'authorizedUids', 'createdAt'
+        ]) &&
+        isValidId(data.eventId) &&
+        data.competitorBrand is string && data.competitorBrand.size() >= 1 && data.competitorBrand.size() <= 120 &&
+        data.competitorProduct is string && data.competitorProduct.size() >= 1 && data.competitorProduct.size() <= 160 &&
+        data.competitorPrice is number && data.competitorPrice >= 0 &&
+        data.packagingSize is string && data.packagingSize.size() <= 60 &&
+        (!('promotionalOffers' in data) || data.promotionalOffers == null || (data.promotionalOffers is string && data.promotionalOffers.size() <= 400)) &&
+        data.shelfVisibility is string && data.shelfVisibility.size() <= 60 &&
+        (!('consumerOpinion' in data) || data.consumerOpinion == null || (data.consumerOpinion is string && data.consumerOpinion.size() <= 1000)) &&
+        (!('competitorActivities' in data) || data.competitorActivities == null || (data.competitorActivities is string && data.competitorActivities.size() <= 400)) &&
+        data.location is string && data.location.size() <= 160 &&
+        data.recordedByName is string && data.recordedByName.size() <= 120 &&
+        data.isDemo is bool &&
+        isValidId(data.createdBy) &&
+        isValidUidList(data.authorizedUids) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAiAnalysis(data) {
+      return data.keys().hasAll([
+          'analysisType', 'modelVersion', 'summary', 'customerIntelligence',
+          'productIntelligence', 'locationIntelligence', 'competitorIntelligence',
+          'marketingIntelligence', 'missingDataFlags', 'isDemo', 'createdBy',
+          'authorizedUids', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'eventId', 'eventCode', 'eventName', 'analysisType', 'modelVersion',
+          'summary', 'customerIntelligence', 'productIntelligence',
+          'locationIntelligence', 'competitorIntelligence', 'marketingIntelligence',
+          'missingDataFlags', 'isDemo', 'createdBy', 'authorizedUids', 'createdAt'
+        ]) &&
+        (!('eventId' in data) || data.eventId == null || isValidId(data.eventId)) &&
+        (!('eventCode' in data) || data.eventCode == null || (data.eventCode is string && data.eventCode.size() <= 64)) &&
+        (!('eventName' in data) || data.eventName == null || (data.eventName is string && data.eventName.size() <= 200)) &&
+        data.analysisType in ['EVENT', 'CROSS_EVENT'] &&
+        data.modelVersion is string && data.modelVersion.size() >= 1 && data.modelVersion.size() <= 80 &&
+        data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 4000 &&
+        data.customerIntelligence is map &&
+        data.productIntelligence is map &&
+        data.locationIntelligence is map &&
+        data.competitorIntelligence is map &&
+        data.marketingIntelligence is map &&
+        isValidStringList(data.missingDataFlags, 20, 300) &&
+        data.isDemo is bool &&
+        isValidId(data.createdBy) &&
+        isValidUidList(data.authorizedUids) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidEventReport(data) {
+      return data.keys().hasAll([
+          'eventId', 'reportVersion', 'idempotencyKey', 'title', 'reportData',
+          'emailSubject', 'emailBody', 'status', 'generatedBy', 'isDemo',
+          'createdBy', 'authorizedUids', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'eventId', 'eventCode', 'eventName', 'aiAnalysisId', 'reportVersion',
+          'idempotencyKey', 'title', 'reportData', 'emailSubject', 'emailBody',
+          'status', 'generatedBy', 'isDemo', 'createdBy', 'authorizedUids',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.eventId) &&
+        (!('eventCode' in data) || (data.eventCode is string && data.eventCode.size() <= 64)) &&
+        (!('eventName' in data) || (data.eventName is string && data.eventName.size() <= 200)) &&
+        (!('aiAnalysisId' in data) || data.aiAnalysisId == null || isValidId(data.aiAnalysisId)) &&
+        data.reportVersion is number && data.reportVersion >= 1 &&
+        data.idempotencyKey is string && data.idempotencyKey.size() >= 1 && data.idempotencyKey.size() <= 128 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 240 &&
+        data.reportData is map &&
+        data.emailSubject is string && data.emailSubject.size() >= 1 && data.emailSubject.size() <= 240 &&
+        data.emailBody is string && data.emailBody.size() >= 1 && data.emailBody.size() <= 12000 &&
+        data.status in ['GENERATED', 'EMAILED', 'FAILED'] &&
+        isValidId(data.generatedBy) &&
+        data.isDemo is bool &&
+        isValidId(data.createdBy) &&
+        isValidUidList(data.authorizedUids) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidEmailLog(data) {
+      return data.keys().hasAll([
+          'reportId', 'eventId', 'recipients', 'subject', 'deliveryStatus',
+          'provider', 'idempotencyKey', 'sentBy', 'isDemo', 'createdBy',
+          'authorizedUids', 'sentAt'
+        ]) &&
+        data.keys().hasOnly([
+          'reportId', 'eventId', 'eventCode', 'recipients', 'ccRecipients',
+          'subject', 'deliveryStatus', 'provider', 'failureReason',
+          'idempotencyKey', 'sentBy', 'isDemo', 'createdBy', 'authorizedUids', 'sentAt'
+        ]) &&
+        isValidId(data.reportId) &&
+        isValidId(data.eventId) &&
+        (!('eventCode' in data) || (data.eventCode is string && data.eventCode.size() <= 64)) &&
+        isValidStringList(data.recipients, 25, 200) &&
+        (!('ccRecipients' in data) || isValidStringList(data.ccRecipients, 25, 200)) &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 240 &&
+        data.deliveryStatus in ['SENT', 'FAILED', 'PENDING_AUTH'] &&
+        data.provider is string && data.provider.size() >= 1 && data.provider.size() <= 40 &&
+        (!('failureReason' in data) || data.failureReason == null || (data.failureReason is string && data.failureReason.size() <= 1000)) &&
+        data.idempotencyKey is string && data.idempotencyKey.size() >= 1 && data.idempotencyKey.size() <= 128 &&
+        isValidId(data.sentBy) &&
+        data.isDemo is bool &&
+        isValidId(data.createdBy) &&
+        isValidUidList(data.authorizedUids) &&
+        data.sentAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll([
+          'targetRole', 'type', 'title', 'message', 'severity', 'isRead',
+          'isDemo', 'createdBy', 'authorizedUids', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'targetRole', 'eventId', 'type', 'title', 'message', 'severity',
+          'isRead', 'isDemo', 'createdBy', 'authorizedUids', 'createdAt', 'updatedAt'
+        ]) &&
+        data.targetRole is string && data.targetRole.size() >= 1 && data.targetRole.size() <= 60 &&
+        (!('eventId' in data) || data.eventId == null || isValidId(data.eventId)) &&
+        data.type is string && data.type.size() >= 1 && data.type.size() <= 80 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 1000 &&
+        data.severity in ['info', 'warning', 'critical', 'success'] &&
+        data.isRead is bool &&
+        data.isDemo is bool &&
+        isValidId(data.createdBy) &&
+        isValidUidList(data.authorizedUids) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['userId', 'userEmail', 'userRole', 'action', 'entityType', 'entityId', 'isDemo', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'userEmail', 'userRole', 'action', 'entityType', 'entityId', 'details', 'isDemo', 'createdAt']) &&
+        isValidId(data.userId) &&
+        data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 200 &&
+        data.userRole is string && data.userRole.size() >= 1 && data.userRole.size() <= 60 &&
+        data.action is string && data.action.size() >= 1 && data.action.size() <= 100 &&
+        data.entityType is string && data.entityType.size() >= 1 && data.entityType.size() <= 80 &&
+        data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 128 &&
+        (!('details' in data) || data.details == null || data.details is map) &&
+        data.isDemo is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidEmailSettings(data) {
+      return data.keys().hasAll([
+          'recipients', 'ccRecipients', 'autoSendOnComplete', 'senderDisplayName',
+          'subjectTemplate', 'includePdfAttachment', 'customGreeting', 'customClosing', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'recipients', 'ccRecipients', 'autoSendOnComplete', 'senderDisplayName',
+          'subjectTemplate', 'includePdfAttachment', 'customGreeting', 'customClosing', 'updatedBy', 'updatedAt'
+        ]) &&
+        isValidStringList(data.recipients, 25, 200) &&
+        isValidStringList(data.ccRecipients, 25, 200) &&
+        data.autoSendOnComplete is bool &&
+        data.senderDisplayName is string && data.senderDisplayName.size() >= 1 && data.senderDisplayName.size() <= 120 &&
+        data.subjectTemplate is string && data.subjectTemplate.size() >= 1 && data.subjectTemplate.size() <= 200 &&
+        data.includePdfAttachment is bool &&
+        data.customGreeting is string && data.customGreeting.size() <= 500 &&
+        data.customClosing is string && data.customClosing.size() <= 500 &&
+        (!('updatedBy' in data) || isValidId(data.updatedBy)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTravelTrip(data) {
+      return data.keys().hasAll([
+          'eventId', 'eventCode', 'eventName', 'eventLocation', 'tripDate',
+          'userId', 'userName', 'userTier', 'status', 'startLat', 'startLng',
+          'gpsTrackedKm', 'trackedDistanceKm', 'trackedPointsCount', 'ratePerKm',
+          'allowanceAmountInr', 'verificationMethod', 'startedAtIso',
+          'isDemo', 'createdBy', 'authorizedUids', 'startedAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'eventId', 'eventCode', 'eventName', 'eventLocation', 'tripDate',
+          'userId', 'userName', 'userTier', 'status', 'startLat', 'startLng',
+          'endLat', 'endLng', 'routeDistanceKm', 'gpsTrackedKm',
+          'trackedDistanceKm', 'trackedPointsCount', 'ratePerKm',
+          'allowanceAmountInr', 'verificationMethod', 'startedAtIso',
+          'endedAtIso', 'notes', 'isDemo', 'createdBy', 'authorizedUids',
+          'startedAt', 'updatedAt'
+        ]) &&
+        isValidId(data.eventId) &&
+        data.eventCode is string && data.eventCode.size() <= 64 &&
+        data.eventName is string && data.eventName.size() >= 1 && data.eventName.size() <= 200 &&
+        data.eventLocation is string && data.eventLocation.size() >= 1 && data.eventLocation.size() <= 200 &&
+        data.tripDate is string && data.tripDate.size() >= 4 && data.tripDate.size() <= 20 &&
+        isValidId(data.userId) &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120 &&
+        data.userTier in ['Full-Timer', 'Intern'] &&
+        data.status in ['IN_PROGRESS', 'COMPLETED', 'CANCELLED'] &&
+        data.startLat is number && data.startLat >= -90 && data.startLat <= 90 &&
+        data.startLng is number && data.startLng >= -180 && data.startLng <= 180 &&
+        (!('endLat' in data) || data.endLat == null || (data.endLat is number && data.endLat >= -90 && data.endLat <= 90)) &&
+        (!('endLng' in data) || data.endLng == null || (data.endLng is number && data.endLng >= -180 && data.endLng <= 180)) &&
+        (!('routeDistanceKm' in data) || data.routeDistanceKm == null || (data.routeDistanceKm is number && data.routeDistanceKm >= 0 && data.routeDistanceKm <= 500)) &&
+        data.gpsTrackedKm is number && data.gpsTrackedKm >= 0 && data.gpsTrackedKm <= 500 &&
+        data.trackedDistanceKm is number && data.trackedDistanceKm >= 0 && data.trackedDistanceKm <= 500 &&
+        data.trackedPointsCount is number && data.trackedPointsCount >= 0 && data.trackedPointsCount <= 20000 &&
+        data.ratePerKm is number && data.ratePerKm == 4 &&
+        data.allowanceAmountInr is number && data.allowanceAmountInr >= 0 && data.allowanceAmountInr <= 5000 &&
+        data.verificationMethod in ['GPS_LIVE', 'ROUTE_VERIFIED', 'MANUAL_FALLBACK'] &&
+        data.startedAtIso is string && data.startedAtIso.size() >= 4 && data.startedAtIso.size() <= 40 &&
+        (!('endedAtIso' in data) || data.endedAtIso == null || (data.endedAtIso is string && data.endedAtIso.size() <= 40)) &&
+        (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 400)) &&
+        data.isDemo is bool &&
+        isValidId(data.createdBy) &&
+        isValidUidList(data.authorizedUids) &&
+        data.startedAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // 4. Collection Rules
+    match /test/{docId} {
+      allow get: if isValidId(docId) && docId == 'connection';
+      allow list, write: if false;
+    }
+
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isBootstrapAdmin();
+      allow create: if isBootstrapAdmin() && isValidId(adminUid) && isValidAdmin(incoming()) && incoming().uid == adminUid && incoming().createdAt == request.time;
+      allow update: if isBootstrapAdmin() && isValidId(adminUid) && isValidAdmin(incoming()) && incoming().uid == existing().uid && incoming().createdAt == existing().createdAt;
+      allow delete: if isBootstrapAdmin() && isValidId(adminUid);
+    }
+
+    match /access_policies/{policyId} {
+      allow get: if isValidId(policyId) && (
+        isFullTimerOrAdmin() ||
+        (isVerifiedSignedIn() && 'email' in request.auth.token && policyId == callerEmailKey())
+      );
+      allow list: if isFullTimerOrAdmin();
+      allow create: if isValidId(policyId) &&
+        isValidAccessPolicy(incoming()) &&
+        incoming().assignedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (isLeaderOrAdmin() && incoming().roleName in ['Team Member', 'Team Leader']) ||
+          (isFullTimerOrAdmin() && incoming().memberTier == 'Intern' && incoming().roleName == 'Team Member')
+        );
+      allow update: if isValidId(policyId) &&
+        isValidAccessPolicy(incoming()) &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (isLeaderOrAdmin() && incoming().roleName in ['Team Member', 'Team Leader'] && existing().roleName in ['Team Member', 'Team Leader']) ||
+          (isFullTimerOrAdmin() && existing().memberTier == 'Intern' && incoming().memberTier == 'Intern' && incoming().roleName == 'Team Member')
+        );
+      allow delete: if isValidId(policyId) && (
+        isLeaderOrAdmin() ||
+        (isFullTimerOrAdmin() && existing().memberTier == 'Intern')
+      );
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isLeaderOrAdmin());
+      allow list: if isBootstrapAdmin();
+      allow create: if isVerifiedSignedIn() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUser(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (isBootstrapAdmin() && incoming().roleName == 'Leadership Team' && incoming().isActive == true && (!('memberTier' in incoming()) || incoming().memberTier == 'Full-Timer')) ||
+          (hasCallerAccessPolicy() && (!('isActive' in callerAccessPolicy()) || callerAccessPolicy().isActive == true) && incoming().roleName == callerAccessPolicy().roleName && (!('memberTier' in incoming()) || incoming().memberTier == callerAccessPolicy().memberTier) && incoming().isActive == true)
+        );
+      allow update: if isVerifiedSignedIn() &&
+        isValidId(userId) &&
+        isValidUser(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['roleName', 'memberTier', 'region', 'phone', 'isActive', 'name', 'updatedAt'])) ||
+          (isLeaderOrAdmin() && incoming().roleName in ['Team Member', 'Team Leader'] && existing().roleName in ['Team Member', 'Team Leader'] && incoming().diff(existing()).affectedKeys().hasOnly(['roleName', 'memberTier', 'region', 'isActive', 'updatedAt'])) ||
+          (isOwner(userId) && hasCallerAccessPolicy() && (!('isActive' in callerAccessPolicy()) || callerAccessPolicy().isActive == true) && incoming().roleName == callerAccessPolicy().roleName && (!('memberTier' in incoming()) || incoming().memberTier == callerAccessPolicy().memberTier) && incoming().isActive == true && incoming().diff(existing()).affectedKeys().hasOnly(['roleName', 'memberTier', 'name', 'region', 'phone', 'isActive', 'updatedAt'])) ||
+          (isOwner(userId) && incoming().roleName == existing().roleName && (!('memberTier' in incoming()) || !('memberTier' in existing()) || incoming().memberTier == existing().memberTier) && incoming().isActive == existing().isActive && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'region', 'phone', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    match /team_directory/{userId} {
+      allow get: if isVerifiedSignedIn() && isValidId(userId);
+      allow list: if isVerifiedSignedIn() && (isFullTimerOrAdmin() || resource.data.isActive == true || resource.data.uid == request.auth.uid);
+      allow create: if isVerifiedSignedIn() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidTeamDirectoryEntry(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (isBootstrapAdmin() && incoming().roleName == 'Leadership Team' && incoming().isActive == true && (!('memberTier' in incoming()) || incoming().memberTier == 'Full-Timer')) ||
+          (hasCallerAccessPolicy() && (!('isActive' in callerAccessPolicy()) || callerAccessPolicy().isActive == true) && incoming().roleName == callerAccessPolicy().roleName && (!('memberTier' in incoming()) || incoming().memberTier == callerAccessPolicy().memberTier) && incoming().isActive == true)
+        );
+      allow update: if isVerifiedSignedIn() &&
+        isValidId(userId) &&
+        isValidTeamDirectoryEntry(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['roleName', 'memberTier', 'region', 'isActive', 'name', 'updatedAt'])) ||
+          (isLeaderOrAdmin() && incoming().roleName in ['Team Member', 'Team Leader'] && existing().roleName in ['Team Member', 'Team Leader'] && incoming().diff(existing()).affectedKeys().hasOnly(['roleName', 'memberTier', 'region', 'isActive', 'updatedAt'])) ||
+          (isOwner(userId) && hasCallerAccessPolicy() && (!('isActive' in callerAccessPolicy()) || callerAccessPolicy().isActive == true) && incoming().roleName == callerAccessPolicy().roleName && (!('memberTier' in incoming()) || incoming().memberTier == callerAccessPolicy().memberTier) && incoming().isActive == true && incoming().diff(existing()).affectedKeys().hasOnly(['roleName', 'memberTier', 'name', 'region', 'isActive', 'updatedAt'])) ||
+          (isOwner(userId) && incoming().roleName == existing().roleName && (!('memberTier' in incoming()) || !('memberTier' in existing()) || incoming().memberTier == existing().memberTier) && incoming().isActive == existing().isActive && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'region', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    match /settings/{settingId} {
+      allow get: if isVerifiedSignedIn() && isValidId(settingId) && settingId == 'email_automation' && isFullTimerOrAdmin();
+      allow list: if false;
+      allow create: if isVerifiedSignedIn() && isValidId(settingId) && settingId == 'email_automation' && isValidEmailSettings(incoming()) && incoming().updatedAt == request.time && isLeaderOrAdmin();
+      allow update: if isVerifiedSignedIn() && isValidId(settingId) && settingId == 'email_automation' && isValidEmailSettings(incoming()) && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['recipients', 'ccRecipients', 'autoSendOnComplete', 'senderDisplayName', 'subjectTemplate', 'includePdfAttachment', 'customGreeting', 'customClosing', 'updatedBy', 'updatedAt']) && isLeaderOrAdmin();
+      allow delete: if false;
+    }
+
+    match /events/{eventId} {
+      allow get: if isVerifiedSignedIn() && isValidId(eventId) && (isActiveMember() || existing().createdBy == request.auth.uid || request.auth.uid in existing().authorizedUids || existing().isDemo == true || isLeaderOrAdmin());
+      allow list: if isVerifiedSignedIn() && (isActiveMember() || resource.data.createdBy == request.auth.uid || request.auth.uid in resource.data.authorizedUids || resource.data.isDemo == true);
+      allow create: if isFullTimerOrAdmin() &&
+        isValidId(eventId) &&
+        isValidEvent(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        request.auth.uid in incoming().authorizedUids &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isFullTimerOrAdmin() &&
+        isValidId(eventId) &&
+        isValidEvent(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().eventCode == existing().eventCode &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            (existing().createdBy == request.auth.uid || request.auth.uid in existing().authorizedUids || isFullTimerOrAdmin()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['reportStatus', 'updatedAt'])
+          ) ||
+          (
+            !(existing().status in ['COMPLETED', 'CANCELLED']) &&
+            (existing().createdBy == request.auth.uid || isLeaderOrAdmin() || isFullTimerOrAdmin()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'fmNumber', 'smNumber', 'name', 'category', 'eventDate', 'endDate', 'weekendDays',
+              'planningDay', 'plannedDate', 'startTime', 'endTime', 'location',
+              'venueName', 'targetAudience', 'actualFootfall', 'teamLeaderName',
+              'pocName', 'assignedMemberNames', 'assignedEmails',
+              'weekKey', 'samplesDistributed', 'eventBudget', 'eventExpenses',
+              'objectives', 'description', 'status', 'reportStatus', 'authorizedUids', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(eventId) && isFullTimerOrAdmin() && (existing().isDemo == true || isAdmin() || existing().createdBy == request.auth.uid);
+
+      match /team_members/{memberId} {
+        allow get: if isVerifiedSignedIn() && isValidId(eventId) && isValidId(memberId) && (isActiveMember() || isLeaderOrAdmin() || get(/databases/$(database)/documents/events/$(eventId)).data.createdBy == request.auth.uid || existing().isDemo == true);
+        allow list: if isVerifiedSignedIn() && (isActiveMember() || resource.data.createdBy == request.auth.uid || request.auth.uid in resource.data.authorizedUids || resource.data.isDemo == true);
+        allow create: if isVerifiedSignedIn() &&
+          isValidId(eventId) && isValidId(memberId) &&
+          isValidEventTeamMember(incoming()) &&
+          incoming().eventId == eventId &&
+          incoming().createdBy == request.auth.uid &&
+          request.auth.uid in incoming().authorizedUids &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/events/$(eventId));
+        allow update: if false;
+        allow delete: if isValidId(eventId) && isValidId(memberId) && (isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
+      }
+
+      match /products/{productId} {
+        allow get: if isVerifiedSignedIn() && isValidId(eventId) && isValidId(productId) && (isActiveMember() || isLeaderOrAdmin() || get(/databases/$(database)/documents/events/$(eventId)).data.createdBy == request.auth.uid || existing().isDemo == true);
+        allow list: if isVerifiedSignedIn() && (isActiveMember() || resource.data.createdBy == request.auth.uid || request.auth.uid in resource.data.authorizedUids || resource.data.isDemo == true);
+        allow create: if isFullTimerOrAdmin() &&
+          isValidId(eventId) && isValidId(productId) &&
+          isValidEventProduct(incoming()) &&
+          incoming().eventId == eventId &&
+          incoming().createdBy == request.auth.uid &&
+          request.auth.uid in incoming().authorizedUids &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/events/$(eventId));
+        allow update: if false;
+        allow delete: if isValidId(eventId) && isValidId(productId) && (isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
+      }
+
+      match /attendance/{attendanceId} {
+        allow get: if isVerifiedSignedIn() && isValidId(eventId) && isValidId(attendanceId) && (isActiveMember() || isFullTimerOrAdmin() || isLeaderOrAdmin() || get(/databases/$(database)/documents/events/$(eventId)).data.createdBy == request.auth.uid || request.auth.uid in get(/databases/$(database)/documents/events/$(eventId)).data.authorizedUids || existing().isDemo == true);
+        allow list: if isVerifiedSignedIn() && (isActiveMember() || isFullTimerOrAdmin() || resource.data.createdBy == request.auth.uid || request.auth.uid in resource.data.authorizedUids || resource.data.isDemo == true);
+        allow create: if isVerifiedSignedIn() &&
+          isValidId(eventId) && isValidId(attendanceId) &&
+          isValidEventAttendance(incoming()) &&
+          incoming().eventId == eventId &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().recordedBy == request.auth.uid &&
+          request.auth.uid in incoming().authorizedUids &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/events/$(eventId));
+        allow update: if isVerifiedSignedIn() &&
+          isValidId(eventId) && isValidId(attendanceId) &&
+          isValidEventAttendance(incoming()) &&
+          incoming().eventId == existing().eventId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            (
+              (existing().createdBy == request.auth.uid || request.auth.uid in existing().authorizedUids || isLeaderOrAdmin()) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'checkInTime', 'checkOutTime', 'notes', 'recordedBy', 'recordedByName', 'updatedAt'])
+            )
+          );
+        allow delete: if isValidId(eventId) && isValidId(attendanceId) && (isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
+      }
+    }
+
+    match /event_media/{mediaId} {
+      allow get: if isVerifiedSignedIn() && isValidId(mediaId) && (isFullTimerOrAdmin() || isLeaderOrAdmin() || existing().createdBy == request.auth.uid || request.auth.uid in existing().authorizedUids || existing().isDemo == true);
+      allow list: if isVerifiedSignedIn() && (isFullTimerOrAdmin() || resource.data.createdBy == request.auth.uid || request.auth.uid in resource.data.authorizedUids || resource.data.isDemo == true);
+      allow create: if isVerifiedSignedIn() &&
+        isValidId(mediaId) &&
+        isValidEventMedia(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().uploadedBy == request.auth.uid &&
+        request.auth.uid in incoming().authorizedUids &&
+        incoming().uploadedAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/events/$(incoming().eventId));
+      allow update: if isVerifiedSignedIn() &&
+        isValidId(mediaId) &&
+        isValidEventMedia(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().uploadedBy == existing().uploadedBy &&
+        incoming().eventId == existing().eventId &&
+        incoming().uploadedAt == existing().uploadedAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            (existing().createdBy == request.auth.uid || isFullTimerOrAdmin()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['aiAnalysis', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(mediaId) && (isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
+    }
+
+    match /customer_feedback/{feedbackId} {
+      allow get: if isVerifiedSignedIn() && isValidId(feedbackId) && (isFullTimerOrAdmin() || isLeaderOrAdmin() || existing().createdBy == request.auth.uid || request.auth.uid in existing().authorizedUids || existing().isDemo == true);
+      allow list: if isVerifiedSignedIn() && (isFullTimerOrAdmin() || resource.data.createdBy == request.auth.uid || request.auth.uid in resource.data.authorizedUids || resource.data.isDemo == true);
+      allow create: if isVerifiedSignedIn() &&
+        isValidId(feedbackId) &&
+        isValidCustomerFeedback(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        request.auth.uid in incoming().authorizedUids &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/events/$(incoming().eventId));
+      allow update: if isVerifiedSignedIn() &&
+        isValidId(feedbackId) &&
+        isValidCustomerFeedback(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().feedbackCode == existing().feedbackCode &&
+        incoming().eventId == existing().eventId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().resolutionStatus != 'Closed' &&
+            (existing().createdBy == request.auth.uid || isFullTimerOrAdmin()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['resolutionStatus', 'resolutionNotes', 'followUpRequired', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(feedbackId) && (isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
+
+      match /private/{docId} {
+        allow get: if isVerifiedSignedIn() && isValidId(feedbackId) && isValidId(docId) && docId == 'contact' && (existing().ownerUid == request.auth.uid || isAdmin());
+        allow list: if false;
+        allow create: if isVerifiedSignedIn() &&
+          isValidId(feedbackId) && isValidId(docId) && docId == 'contact' &&
+          isValidPrivateContact(incoming()) &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().contactConsent == true &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/customer_feedback/$(feedbackId));
+        allow update: if false;
+        allow delete: if isValidId(feedbackId) && isValidId(docId) && (isAdmin() || existing().ownerUid == request.auth.uid);
+      }
+    }
+
+    match /sales_records/{saleId} {
+      allow get: if isVerifiedSignedIn() && isValidId(saleId) && (isFullTimerOrAdmin() || isLeaderOrAdmin() || existing().createdBy == request.auth.uid || request.auth.uid in existing().authorizedUids || existing().isDemo == true);
+      allow list: if isVerifiedSignedIn() && (isFullTimerOrAdmin() || resource.data.createdBy == request.auth.uid || request.auth.uid in resource.data.authorizedUids || resource.data.isDemo == true);
+      allow create: if isVerifiedSignedIn() &&
+        isValidId(saleId) &&
+        isValidSalesRecord(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        request.auth.uid in incoming().authorizedUids &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/events/$(incoming().eventId));
+      allow update: if false;
+      allow delete: if isValidId(saleId) && (isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
+    }
+
+    match /product_trials/{trialId} {
+      allow get: if isVerifiedSignedIn() && isValidId(trialId) && (isFullTimerOrAdmin() || isLeaderOrAdmin() || existing().createdBy == request.auth.uid || request.auth.uid in existing().authorizedUids || existing().isDemo == true);
+      allow list: if isVerifiedSignedIn() && (isFullTimerOrAdmin() || resource.data.createdBy == request.auth.uid || request.auth.uid in resource.data.authorizedUids || resource.data.isDemo == true);
+      allow create: if isVerifiedSignedIn() &&
+        isValidId(trialId) &&
+        isValidProductTrial(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        request.auth.uid in incoming().authorizedUids &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/events/$(incoming().eventId));
+      allow update: if false;
+      allow delete: if isValidId(trialId) && (isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
+    }
+
+    match /leads/{leadId} {
+      allow get: if isVerifiedSignedIn() && isValidId(leadId) && (isFullTimerOrAdmin() || isLeaderOrAdmin() || existing().createdBy == request.auth.uid || request.auth.uid in existing().authorizedUids || existing().isDemo == true);
+      allow list: if isVerifiedSignedIn() && (isFullTimerOrAdmin() || resource.data.createdBy == request.auth.uid || request.auth.uid in resource.data.authorizedUids || resource.data.isDemo == true);
+      allow create: if isVerifiedSignedIn() &&
+        isValidId(leadId) &&
+        isValidLead(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        request.auth.uid in incoming().authorizedUids &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/events/$(incoming().eventId));
+      allow update: if false;
+      allow delete: if isValidId(leadId) && (isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
+
+      match /private/{docId} {
+        allow get: if isVerifiedSignedIn() && isValidId(leadId) && isValidId(docId) && docId == 'contact' && (existing().ownerUid == request.auth.uid || isAdmin());
+        allow list: if false;
+        allow create: if isVerifiedSignedIn() &&
+          isValidId(leadId) && isValidId(docId) && docId == 'contact' &&
+          isValidPrivateContact(incoming()) &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().contactConsent == true &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/leads/$(leadId));
+        allow update: if false;
+        allow delete: if isValidId(leadId) && isValidId(docId) && (isAdmin() || existing().ownerUid == request.auth.uid);
+      }
+    }
+
+    match /farm_visit_coupons/{couponId} {
+      allow get: if isVerifiedSignedIn() && isValidId(couponId) && (isFullTimerOrAdmin() || isLeaderOrAdmin() || existing().createdBy == request.auth.uid || request.auth.uid in existing().authorizedUids || existing().isDemo == true);
+      allow list: if isVerifiedSignedIn() && (isFullTimerOrAdmin() || resource.data.createdBy == request.auth.uid || request.auth.uid in resource.data.authorizedUids || resource.data.isDemo == true);
+      allow create: if isVerifiedSignedIn() &&
+        isValidId(couponId) &&
+        isValidFarmVisitCoupon(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().recordedBy == request.auth.uid &&
+        request.auth.uid in incoming().authorizedUids &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/events/$(incoming().eventId));
+      allow update: if false;
+      allow delete: if isValidId(couponId) && (isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
+
+      match /private/{docId} {
+        allow get: if isVerifiedSignedIn() && isValidId(couponId) && isValidId(docId) && docId == 'contact' && (existing().ownerUid == request.auth.uid || isFullTimerOrAdmin() || isAdmin());
+        allow list: if false;
+        allow create: if isVerifiedSignedIn() &&
+          isValidId(couponId) && isValidId(docId) && docId == 'contact' &&
+          isValidPrivateContact(incoming()) &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/farm_visit_coupons/$(couponId));
+        allow update: if false;
+        allow delete: if isValidId(couponId) && isValidId(docId) && (isAdmin() || existing().ownerUid == request.auth.uid);
+      }
+    }
+
+    match /app_recharges/{rechargeId} {
+      allow get: if isVerifiedSignedIn() && isValidId(rechargeId) && (isFullTimerOrAdmin() || isLeaderOrAdmin() || existing().createdBy == request.auth.uid || request.auth.uid in existing().authorizedUids || existing().isDemo == true);
+      allow list: if isVerifiedSignedIn() && (isFullTimerOrAdmin() || resource.data.createdBy == request.auth.uid || request.auth.uid in resource.data.authorizedUids || resource.data.isDemo == true);
+      allow create: if isVerifiedSignedIn() &&
+        isValidId(rechargeId) &&
+        isValidAppRecharge(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().recordedBy == request.auth.uid &&
+        request.auth.uid in incoming().authorizedUids &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/events/$(incoming().eventId));
+      allow update: if false;
+      allow delete: if isValidId(rechargeId) && (isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
+    }
+
+    match /competitor_observations/{obsId} {
+      allow get: if isVerifiedSignedIn() && isValidId(obsId) && (isFullTimerOrAdmin() || isLeaderOrAdmin() || existing().createdBy == request.auth.uid || request.auth.uid in existing().authorizedUids || existing().isDemo == true);
+      allow list: if isVerifiedSignedIn() && (isFullTimerOrAdmin() || resource.data.createdBy == request.auth.uid || request.auth.uid in resource.data.authorizedUids || resource.data.isDemo == true);
+      allow create: if isVerifiedSignedIn() &&
+        isValidId(obsId) &&
+        isValidCompetitorObservation(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        request.auth.uid in incoming().authorizedUids &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/events/$(incoming().eventId));
+      allow update: if false;
+      allow delete: if isValidId(obsId) && (isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
+    }
+
+    match /ai_analyses/{analysisId} {
+      allow get: if isVerifiedSignedIn() && isValidId(analysisId) && (isFullTimerOrAdmin() || isLeaderOrAdmin() || existing().createdBy == request.auth.uid || request.auth.uid in existing().authorizedUids || existing().isDemo == true);
+      allow list: if isVerifiedSignedIn() && (isFullTimerOrAdmin() || resource.data.createdBy == request.auth.uid || request.auth.uid in resource.data.authorizedUids || resource.data.isDemo == true);
+      allow create: if isFullTimerOrAdmin() &&
+        isValidId(analysisId) &&
+        isValidAiAnalysis(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        request.auth.uid in incoming().authorizedUids &&
+        incoming().createdAt == request.time &&
+        (incoming().analysisType == 'CROSS_EVENT' || (('eventId' in incoming()) && incoming().eventId != null && exists(/databases/$(database)/documents/events/$(incoming().eventId))));
+      allow update: if false;
+      allow delete: if isValidId(analysisId) && (isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
+    }
+
+    match /event_reports/{reportId} {
+      allow get: if isVerifiedSignedIn() && isValidId(reportId) && (isFullTimerOrAdmin() || isLeaderOrAdmin() || existing().createdBy == request.auth.uid || request.auth.uid in existing().authorizedUids || existing().isDemo == true);
+      allow list: if isVerifiedSignedIn() && (isFullTimerOrAdmin() || resource.data.createdBy == request.auth.uid || request.auth.uid in resource.data.authorizedUids || resource.data.isDemo == true);
+      allow create: if isFullTimerOrAdmin() &&
+        isValidId(reportId) &&
+        isValidEventReport(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().generatedBy == request.auth.uid &&
+        request.auth.uid in incoming().authorizedUids &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/events/$(incoming().eventId));
+      allow update: if isFullTimerOrAdmin() &&
+        isValidId(reportId) &&
+        isValidEventReport(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().generatedBy == existing().generatedBy &&
+        incoming().eventId == existing().eventId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().status != 'EMAILED' &&
+            (existing().createdBy == request.auth.uid || isFullTimerOrAdmin()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(reportId) && (isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
+    }
+
+    match /email_logs/{logId} {
+      allow get: if isVerifiedSignedIn() && isValidId(logId) && (isFullTimerOrAdmin() || isLeaderOrAdmin() || existing().createdBy == request.auth.uid || request.auth.uid in existing().authorizedUids || existing().isDemo == true);
+      allow list: if isVerifiedSignedIn() && (isFullTimerOrAdmin() || resource.data.createdBy == request.auth.uid || request.auth.uid in resource.data.authorizedUids || resource.data.isDemo == true);
+      allow create: if isFullTimerOrAdmin() &&
+        isValidId(logId) &&
+        isValidEmailLog(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().sentBy == request.auth.uid &&
+        request.auth.uid in incoming().authorizedUids &&
+        incoming().sentAt == request.time &&
+        exists(/databases/$(database)/documents/events/$(incoming().eventId)) &&
+        exists(/databases/$(database)/documents/event_reports/$(incoming().reportId));
+      allow update: if false;
+      allow delete: if isValidId(logId) && (isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
+    }
+
+    match /notifications/{notifId} {
+      allow get: if isVerifiedSignedIn() && isValidId(notifId) && (isFullTimerOrAdmin() || isLeaderOrAdmin() || existing().createdBy == request.auth.uid || request.auth.uid in existing().authorizedUids || existing().isDemo == true);
+      allow list: if isVerifiedSignedIn() && (isFullTimerOrAdmin() || resource.data.createdBy == request.auth.uid || request.auth.uid in resource.data.authorizedUids || resource.data.isDemo == true);
+      allow create: if isVerifiedSignedIn() &&
+        isValidId(notifId) &&
+        isValidNotification(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        request.auth.uid in incoming().authorizedUids &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedSignedIn() &&
+        isValidId(notifId) &&
+        isValidNotification(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            (existing().createdBy == request.auth.uid || request.auth.uid in existing().authorizedUids || existing().isDemo == true || isLeaderOrAdmin()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(notifId) && (isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
+    }
+
+    match /travel_trips/{tripId} {
+      allow get: if isVerifiedSignedIn() && isValidId(tripId) && (
+        isFullTimerOrAdmin() ||
+        isLeaderOrAdmin() ||
+        existing().userId == request.auth.uid ||
+        existing().createdBy == request.auth.uid ||
+        request.auth.uid in existing().authorizedUids ||
+        existing().isDemo == true
+      );
+      allow list: if isVerifiedSignedIn() && (
+        isFullTimerOrAdmin() ||
+        resource.data.userId == request.auth.uid ||
+        resource.data.createdBy == request.auth.uid ||
+        request.auth.uid in resource.data.authorizedUids ||
+        resource.data.isDemo == true
+      );
+      allow create: if isVerifiedSignedIn() &&
+        isValidId(tripId) &&
+        isValidTravelTrip(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().userId == request.auth.uid &&
+        request.auth.uid in incoming().authorizedUids &&
+        incoming().status == 'IN_PROGRESS' &&
+        incoming().ratePerKm == 4 &&
+        incoming().startedAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/events/$(incoming().eventId));
+      allow update: if isVerifiedSignedIn() &&
+        isValidId(tripId) &&
+        isValidTravelTrip(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().userId == existing().userId &&
+        incoming().eventId == existing().eventId &&
+        incoming().ratePerKm == existing().ratePerKm &&
+        incoming().startedAt == existing().startedAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().status == 'IN_PROGRESS' &&
+            existing().userId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'endLat', 'endLng', 'routeDistanceKm', 'gpsTrackedKm',
+              'trackedDistanceKm', 'trackedPointsCount', 'allowanceAmountInr',
+              'status', 'verificationMethod', 'endedAtIso', 'notes', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(tripId) && (
+        isLeaderOrAdmin() ||
+        (existing().isDemo == true && existing().createdBy == request.auth.uid)
+      );
+    }
+
+    match /audit_logs/{logId} {
+      allow get: if isVerifiedSignedIn() && isValidId(logId) && (isLeaderOrAdmin() || existing().userId == request.auth.uid);
+      allow list: if isVerifiedSignedIn() && (isBootstrapAdmin() || resource.data.userId == request.auth.uid);
+      allow create: if isVerifiedSignedIn() &&
+        isValidId(logId) &&
+        isValidAuditLog(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(logId) && existing().isDemo == true;
+    }
+  }
+}

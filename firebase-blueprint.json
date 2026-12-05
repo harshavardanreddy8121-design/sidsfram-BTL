@@ -1,0 +1,642 @@
+{
+  "entities": {
+    "Admin": {
+      "title": "Admin",
+      "description": "Registry of Leadership Team administrators authorized to manage roles and global configuration.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "grantedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "grantedBy", "createdAt"]
+    },
+    "User": {
+      "title": "User",
+      "description": "Authenticated Sids Farm platform user profile containing PII restricted to owner or leadership.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "roleName": { "type": "string", "enum": ["Team Member", "Team Leader", "Leadership Team"] },
+        "memberTier": { "type": "string", "enum": ["Full-Timer", "Intern"] },
+        "phone": { "type": "string", "maxLength": 40 },
+        "region": { "type": "string", "maxLength": 120 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "name", "roleName", "isActive", "createdAt", "updatedAt"]
+    },
+    "TeamDirectoryEntry": {
+      "title": "TeamDirectoryEntry",
+      "description": "Non-PII team roster record displaying member name, role, tier, and region.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "roleName": { "type": "string", "enum": ["Team Member", "Team Leader", "Leadership Team"] },
+        "memberTier": { "type": "string", "enum": ["Full-Timer", "Intern"] },
+        "region": { "type": "string", "maxLength": 120 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "roleName", "isActive", "createdAt", "updatedAt"]
+    },
+    "AccessPolicy": {
+      "title": "AccessPolicy",
+      "description": "Pre-provisioned email-based team tier, intern profile details, and RBAC role assignment (Full-Timer vs Intern).",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "name": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "region": { "type": "string", "maxLength": 120 },
+        "assignedEventName": { "type": "string", "maxLength": 200 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "memberTier": { "type": "string", "enum": ["Full-Timer", "Intern"] },
+        "roleName": { "type": "string", "enum": ["Team Member", "Team Leader", "Leadership Team"] },
+        "isActive": { "type": "boolean" },
+        "assignedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "memberTier", "roleName", "assignedBy", "createdAt", "updatedAt"]
+    },
+    "Event": {
+      "title": "Event",
+      "description": "BTL field marketing activation event record.",
+      "type": "object",
+      "properties": {
+        "eventCode": { "type": "string", "minLength": 3, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fmNumber": { "type": "string", "maxLength": 64 },
+        "smNumber": { "type": "string", "maxLength": 64 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "category": {
+          "type": "string",
+          "enum": ["Community Activation", "Gym Activation", "Retail Store Activation", "Farm Visit", "Promotional Campaign", "Other"]
+        },
+        "eventDate": { "type": "string", "maxLength": 20 },
+        "endDate": { "type": "string", "maxLength": 20 },
+        "weekendDays": { "type": "array", "description": "Bounded list (max 7) of scheduled 3-day weekend dates (Fri-Sun)." },
+        "planningDay": { "type": "string", "enum": ["Monday", "Wednesday", "Thursday", "Other"] },
+        "plannedDate": { "type": "string", "maxLength": 20 },
+        "startTime": { "type": "string", "maxLength": 16 },
+        "endTime": { "type": "string", "maxLength": 16 },
+        "location": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "venueName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "targetAudience": { "type": "string", "maxLength": 300 },
+        "actualFootfall": { "type": "number" },
+        "teamLeaderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "teamLeaderName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "pocName": { "type": "string", "maxLength": 120 },
+        "assignedMemberNames": { "type": "array", "description": "Bounded list (max 30) of allotted team member display names." },
+        "assignedEmails": { "type": "array", "description": "Bounded list (max 30) of allotted team member lowercase emails." },
+        "weekKey": { "type": "string", "maxLength": 16 },
+        "samplesDistributed": { "type": "number" },
+        "eventBudget": { "type": "number" },
+        "eventExpenses": { "type": "number" },
+        "objectives": { "type": "string", "maxLength": 2000 },
+        "description": { "type": "string", "maxLength": 4000 },
+        "status": { "type": "string", "enum": ["PLANNED", "IN_PROGRESS", "COMPLETED", "CANCELLED"] },
+        "reportStatus": { "type": "string", "enum": ["PENDING", "GENERATED", "EMAILED", "FAILED"] },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorizedUids": { "type": "array", "description": "Bounded list (max 25) of authorized team UIDs." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventCode", "name", "category", "eventDate", "location", "venueName", "teamLeaderName", "status", "reportStatus", "isDemo", "createdBy", "authorizedUids", "createdAt", "updatedAt"]
+    },
+    "EventTeamMember": {
+      "title": "EventTeamMember",
+      "description": "Assigned team member subcollection entry under an event.",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "roleInEvent": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorizedUids": { "type": "array", "description": "Bounded list (max 25) of authorized team UIDs." },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventId", "memberName", "roleInEvent", "isDemo", "createdBy", "authorizedUids", "createdAt"]
+    },
+    "EventProduct": {
+      "title": "EventProduct",
+      "description": "Promoted Sid's Farm SKU allocation subcollection entry under an event.",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "productCategory": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "samplesAllocated": { "type": "number" },
+        "samplesDistributed": { "type": "number" },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorizedUids": { "type": "array", "description": "Bounded list (max 25) of authorized team UIDs." },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventId", "productName", "productCategory", "samplesAllocated", "samplesDistributed", "isDemo", "createdBy", "authorizedUids", "createdAt"]
+    },
+    "EventMedia": {
+      "title": "EventMedia",
+      "description": "Uploaded BTL event photograph or video metadata and optional AI visual audit.",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventDay": { "type": "string", "maxLength": 20 },
+        "mediaType": { "type": "string", "enum": ["image", "video"] },
+        "category": { "type": "string", "maxLength": 80 },
+        "fileName": { "type": "string", "maxLength": 240 },
+        "mimeType": { "type": "string", "maxLength": 100 },
+        "fileUrl": { "type": "string", "maxLength": 500 },
+        "fileSize": { "type": "number" },
+        "uploadedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uploadedByName": { "type": "string", "maxLength": 120 },
+        "aiAnalysis": { "type": "object", "description": "AI visual audit summary object." },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorizedUids": { "type": "array" },
+        "uploadedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventId", "mediaType", "category", "fileName", "mimeType", "fileUrl", "fileSize", "uploadedBy", "uploadedByName", "isDemo", "createdBy", "authorizedUids", "uploadedAt", "updatedAt"]
+    },
+    "EventAttendance": {
+      "title": "EventAttendance",
+      "description": "Team member check-in attendance record with timestamp for a specific weekend event day.",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventDay": { "type": "string", "enum": ["Friday", "Saturday", "Sunday"] },
+        "attendanceDate": { "type": "string", "maxLength": 20 },
+        "memberName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "roleInEvent": { "type": "string", "maxLength": 100 },
+        "status": { "type": "string", "enum": ["Present", "Late", "Absent", "Pending"] },
+        "checkInTime": { "type": "string", "maxLength": 16 },
+        "checkOutTime": { "type": "string", "maxLength": 16 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "recordedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recordedByName": { "type": "string", "maxLength": 120 },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorizedUids": { "type": "array", "description": "Bounded list (max 25) of authorized team UIDs." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventId", "eventDay", "attendanceDate", "memberName", "roleInEvent", "status", "checkInTime", "recordedBy", "recordedByName", "isDemo", "createdBy", "authorizedUids", "createdAt", "updatedAt"]
+    },
+    "CustomerFeedback": {
+      "title": "CustomerFeedback",
+      "description": "Verbatim customer feedback record with PII contact isolated in private subcollection.",
+      "type": "object",
+      "properties": {
+        "feedbackCode": { "type": "string", "minLength": 3, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "contactConsent": { "type": "boolean" },
+        "location": { "type": "string", "maxLength": 160 },
+        "product": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "feedbackDate": { "type": "string", "maxLength": 20 },
+        "category": { "type": "string", "maxLength": 80 },
+        "feedbackText": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "sentiment": { "type": "string", "enum": ["Positive", "Negative", "Neutral"] },
+        "severity": { "type": "string", "enum": ["Low", "Medium", "High", "Critical"] },
+        "followUpRequired": { "type": "boolean" },
+        "assignedMemberName": { "type": "string", "maxLength": 120 },
+        "resolutionStatus": { "type": "string", "enum": ["Open", "In Progress", "Resolved", "Closed"] },
+        "resolutionNotes": { "type": "string", "maxLength": 1000 },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorizedUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["feedbackCode", "eventId", "contactConsent", "location", "product", "feedbackDate", "category", "feedbackText", "sentiment", "severity", "followUpRequired", "resolutionStatus", "isDemo", "createdBy", "authorizedUids", "createdAt", "updatedAt"]
+    },
+    "PrivateContact": {
+      "title": "PrivateContact",
+      "description": "Isolated PII contact details stored only when consumer consent is provided.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "contactValue": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "contactConsent": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "contactValue", "contactConsent", "createdAt"]
+    },
+    "SalesRecord": {
+      "title": "SalesRecord",
+      "description": "Event sales, promotional sales, or confirmed business order record.",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "productCategory": { "type": "string", "maxLength": 80 },
+        "recordType": { "type": "string", "enum": ["sampling", "promotional_sale", "confirmed_order"] },
+        "unitsSold": { "type": "number" },
+        "unitPrice": { "type": "number" },
+        "totalRevenue": { "type": "number" },
+        "purchasersCount": { "type": "number" },
+        "retailerOrders": { "type": "number" },
+        "salesDate": { "type": "string", "maxLength": 20 },
+        "salesLocation": { "type": "string", "maxLength": 160 },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorizedUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventId", "productName", "productCategory", "recordType", "unitsSold", "unitPrice", "totalRevenue", "purchasersCount", "retailerOrders", "salesDate", "salesLocation", "isDemo", "createdBy", "authorizedUids", "createdAt"]
+    },
+    "ProductTrial": {
+      "title": "ProductTrial",
+      "description": "Product sampling trial and purchase conversion record.",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "trialsCount": { "type": "number" },
+        "convertedCount": { "type": "number" },
+        "trialDate": { "type": "string", "maxLength": 20 },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorizedUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventId", "productName", "trialsCount", "convertedCount", "trialDate", "isDemo", "createdBy", "authorizedUids", "createdAt"]
+    },
+    "Lead": {
+      "title": "Lead",
+      "description": "Consumer subscription, retailer, or B2B partnership lead without raw PII.",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "leadName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "leadType": { "type": "string", "maxLength": 80 },
+        "contactConsent": { "type": "boolean" },
+        "location": { "type": "string", "maxLength": 160 },
+        "interestedProducts": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["New", "Contacted", "Converted"] },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorizedUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventId", "leadName", "leadType", "contactConsent", "location", "interestedProducts", "status", "isDemo", "createdBy", "authorizedUids", "createdAt"]
+    },
+    "FarmVisitCoupon": {
+      "title": "FarmVisitCoupon",
+      "description": "Farm visit coupon distribution log with masked mobile display and isolated PII contact.",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "weekKey": { "type": "string", "maxLength": 16 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "mobileMasked": { "type": "string", "minLength": 4, "maxLength": 24 },
+        "couponsCount": { "type": "number" },
+        "preferredVisitDate": { "type": "string", "maxLength": 20 },
+        "issuedDate": { "type": "string", "maxLength": 20 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "recordedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recordedByName": { "type": "string", "maxLength": 120 },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorizedUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventId", "weekKey", "mobileMasked", "couponsCount", "preferredVisitDate", "issuedDate", "recordedBy", "recordedByName", "isDemo", "createdBy", "authorizedUids", "createdAt"]
+    },
+    "AppRecharge": {
+      "title": "AppRecharge",
+      "description": "Sid's Farm app install and wallet recharge log captured at BTL events.",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "weekKey": { "type": "string", "maxLength": 16 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "appInstalled": { "type": "boolean" },
+        "recharged": { "type": "boolean" },
+        "rechargeAmount": { "type": "number" },
+        "planType": { "type": "string", "maxLength": 80 },
+        "rechargeDate": { "type": "string", "maxLength": 20 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "recordedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recordedByName": { "type": "string", "maxLength": 120 },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorizedUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventId", "weekKey", "appInstalled", "recharged", "rechargeAmount", "rechargeDate", "recordedBy", "recordedByName", "isDemo", "createdBy", "authorizedUids", "createdAt"]
+    },
+    "CompetitorObservation": {
+      "title": "CompetitorObservation",
+      "description": "Field observation of competitor dairy brands, pricing, promos, and consumer perceptions.",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "competitorBrand": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "competitorProduct": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "competitorPrice": { "type": "number" },
+        "packagingSize": { "type": "string", "maxLength": 60 },
+        "promotionalOffers": { "type": "string", "maxLength": 400 },
+        "shelfVisibility": { "type": "string", "maxLength": 60 },
+        "consumerOpinion": { "type": "string", "maxLength": 1000 },
+        "competitorActivities": { "type": "string", "maxLength": 400 },
+        "location": { "type": "string", "maxLength": 160 },
+        "recordedByName": { "type": "string", "maxLength": 120 },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorizedUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventId", "competitorBrand", "competitorProduct", "competitorPrice", "packagingSize", "shelfVisibility", "location", "recordedByName", "isDemo", "createdBy", "authorizedUids", "createdAt"]
+    },
+    "AiAnalysis": {
+      "title": "AiAnalysis",
+      "description": "Structured Gemini AI event or cross-event marketing intelligence analysis.",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "maxLength": 128 },
+        "analysisType": { "type": "string", "enum": ["EVENT", "CROSS_EVENT"] },
+        "modelVersion": { "type": "string", "maxLength": 80 },
+        "summary": { "type": "string", "maxLength": 4000 },
+        "customerIntelligence": { "type": "object" },
+        "productIntelligence": { "type": "object" },
+        "locationIntelligence": { "type": "object" },
+        "competitorIntelligence": { "type": "object" },
+        "marketingIntelligence": { "type": "object" },
+        "missingDataFlags": { "type": "array" },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorizedUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["analysisType", "modelVersion", "summary", "customerIntelligence", "productIntelligence", "locationIntelligence", "competitorIntelligence", "marketingIntelligence", "missingDataFlags", "isDemo", "createdBy", "authorizedUids", "createdAt"]
+    },
+    "EventReport": {
+      "title": "EventReport",
+      "description": "Versioned executive intelligence report generated from an event dataset.",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventCode": { "type": "string", "maxLength": 64 },
+        "eventName": { "type": "string", "maxLength": 200 },
+        "aiAnalysisId": { "type": "string", "maxLength": 128 },
+        "reportVersion": { "type": "number" },
+        "idempotencyKey": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 240 },
+        "reportData": { "type": "object" },
+        "emailSubject": { "type": "string", "maxLength": 240 },
+        "emailBody": { "type": "string", "maxLength": 12000 },
+        "status": { "type": "string", "enum": ["GENERATED", "EMAILED", "FAILED"] },
+        "generatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorizedUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventId", "reportVersion", "idempotencyKey", "title", "reportData", "emailSubject", "emailBody", "status", "generatedBy", "isDemo", "createdBy", "authorizedUids", "createdAt", "updatedAt"]
+    },
+    "EmailLog": {
+      "title": "EmailLog",
+      "description": "Audit log of leadership email report dispatches.",
+      "type": "object",
+      "properties": {
+        "reportId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventCode": { "type": "string", "maxLength": 64 },
+        "recipients": { "type": "array" },
+        "ccRecipients": { "type": "array" },
+        "subject": { "type": "string", "maxLength": 240 },
+        "deliveryStatus": { "type": "string", "enum": ["SENT", "FAILED", "PENDING_AUTH"] },
+        "provider": { "type": "string", "maxLength": 40 },
+        "failureReason": { "type": "string", "maxLength": 1000 },
+        "idempotencyKey": { "type": "string", "maxLength": 128 },
+        "sentBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorizedUids": { "type": "array" },
+        "sentAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reportId", "eventId", "recipients", "subject", "deliveryStatus", "provider", "idempotencyKey", "sentBy", "isDemo", "createdBy", "authorizedUids", "sentAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "In-app workflow notification for team leaders and leadership.",
+      "type": "object",
+      "properties": {
+        "targetRole": { "type": "string", "maxLength": 60 },
+        "eventId": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "maxLength": 80 },
+        "title": { "type": "string", "maxLength": 200 },
+        "message": { "type": "string", "maxLength": 1000 },
+        "severity": { "type": "string", "enum": ["info", "warning", "critical", "success"] },
+        "isRead": { "type": "boolean" },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorizedUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["targetRole", "type", "title", "message", "severity", "isRead", "isDemo", "createdBy", "authorizedUids", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable security and operational audit trail record.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userEmail": { "type": "string", "maxLength": 200 },
+        "userRole": { "type": "string", "maxLength": 60 },
+        "action": { "type": "string", "maxLength": 100 },
+        "entityType": { "type": "string", "maxLength": 80 },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "details": { "type": "object" },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "userEmail", "userRole", "action", "entityType", "entityId", "isDemo", "createdAt"]
+    },
+    "EmailSettings": {
+      "title": "EmailSettings",
+      "description": "Leadership email automation configuration document.",
+      "type": "object",
+      "properties": {
+        "recipients": { "type": "array" },
+        "ccRecipients": { "type": "array" },
+        "autoSendOnComplete": { "type": "boolean" },
+        "senderDisplayName": { "type": "string", "maxLength": 120 },
+        "subjectTemplate": { "type": "string", "maxLength": 200 },
+        "includePdfAttachment": { "type": "boolean" },
+        "customGreeting": { "type": "string", "maxLength": 500 },
+        "customClosing": { "type": "string", "maxLength": 500 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recipients", "ccRecipients", "autoSendOnComplete", "senderDisplayName", "subjectTemplate", "includePdfAttachment", "customGreeting", "customClosing", "updatedAt"]
+    },
+    "TravelTrip": {
+      "title": "TravelTrip",
+      "description": "GPS-tracked home-to-event commute log with Google Maps route verification and INR 4/km travel allowance calculation.",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventCode": { "type": "string", "maxLength": 64 },
+        "eventName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "eventLocation": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "tripDate": { "type": "string", "maxLength": 20 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "userTier": { "type": "string", "enum": ["Full-Timer", "Intern"] },
+        "status": { "type": "string", "enum": ["IN_PROGRESS", "COMPLETED", "CANCELLED"] },
+        "startLat": { "type": "number" },
+        "startLng": { "type": "number" },
+        "endLat": { "type": "number" },
+        "endLng": { "type": "number" },
+        "routeDistanceKm": { "type": "number" },
+        "gpsTrackedKm": { "type": "number" },
+        "trackedDistanceKm": { "type": "number" },
+        "trackedPointsCount": { "type": "number" },
+        "ratePerKm": { "type": "number" },
+        "allowanceAmountInr": { "type": "number" },
+        "verificationMethod": { "type": "string", "enum": ["GPS_LIVE", "ROUTE_VERIFIED", "MANUAL_FALLBACK"] },
+        "startedAtIso": { "type": "string", "maxLength": 40 },
+        "endedAtIso": { "type": "string", "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorizedUids": { "type": "array", "description": "Bounded list (max 25) of authorized team UIDs." },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventId", "eventCode", "eventName", "eventLocation", "tripDate", "userId", "userName", "userTier", "status", "startLat", "startLng", "gpsTrackedKm", "trackedDistanceKm", "trackedPointsCount", "ratePerKm", "allowanceAmountInr", "verificationMethod", "startedAtIso", "isDemo", "createdBy", "authorizedUids", "startedAt", "updatedAt"]
+    },
+    "ConnectionTest": {
+      "title": "ConnectionTest",
+      "description": "Firestore boot connectivity check document.",
+      "type": "object",
+      "properties": {
+        "status": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["status"]
+    }
+  },
+  "firestore": {
+    "/test/{docId}": {
+      "schema": { "$ref": "#/entities/ConnectionTest" },
+      "description": "Connectivity verification document."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/Admin" },
+      "description": "Leadership Team administrator registry."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Private user profiles with role assignments and PII."
+    },
+    "/team_directory/{userId}": {
+      "schema": { "$ref": "#/entities/TeamDirectoryEntry" },
+      "description": "Non-PII team member directory."
+    },
+    "/access_policies/{policyId}": {
+      "schema": { "$ref": "#/entities/AccessPolicy" },
+      "description": "Pre-provisioned email access policies for Full-Timers and Interns."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/EmailSettings" },
+      "description": "Platform configuration such as email_automation."
+    },
+    "/events/{eventId}": {
+      "schema": { "$ref": "#/entities/Event" },
+      "description": "BTL field marketing activation events."
+    },
+    "/events/{eventId}/team_members/{memberId}": {
+      "schema": { "$ref": "#/entities/EventTeamMember" },
+      "description": "Team members assigned to a specific BTL event."
+    },
+    "/events/{eventId}/products/{productId}": {
+      "schema": { "$ref": "#/entities/EventProduct" },
+      "description": "Sid's Farm products promoted at a specific BTL event."
+    },
+    "/events/{eventId}/attendance/{attendanceId}": {
+      "schema": { "$ref": "#/entities/EventAttendance" },
+      "description": "Day-by-day team check-in attendance records with time for a BTL event."
+    },
+    "/event_media/{mediaId}": {
+      "schema": { "$ref": "#/entities/EventMedia" },
+      "description": "Uploaded photographs and videos linked to events."
+    },
+    "/customer_feedback/{feedbackId}": {
+      "schema": { "$ref": "#/entities/CustomerFeedback" },
+      "description": "Anonymized customer feedback entries linked to events."
+    },
+    "/customer_feedback/{feedbackId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/PrivateContact" },
+      "description": "Isolated consumer contact PII when explicit consent is granted."
+    },
+    "/sales_records/{saleId}": {
+      "schema": { "$ref": "#/entities/SalesRecord" },
+      "description": "Promotional sales, sampling, and confirmed orders."
+    },
+    "/product_trials/{trialId}": {
+      "schema": { "$ref": "#/entities/ProductTrial" },
+      "description": "Product trial counts and purchase conversions."
+    },
+    "/leads/{leadId}": {
+      "schema": { "$ref": "#/entities/Lead" },
+      "description": "Consumer and B2B leads captured at BTL events."
+    },
+    "/leads/{leadId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/PrivateContact" },
+      "description": "Isolated lead contact PII when explicit consent is granted."
+    },
+    "/farm_visit_coupons/{couponId}": {
+      "schema": { "$ref": "#/entities/FarmVisitCoupon" },
+      "description": "Farm visit coupon distribution log."
+    },
+    "/farm_visit_coupons/{couponId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/PrivateContact" },
+      "description": "Isolated customer mobile number for farm visit coupon."
+    },
+    "/app_recharges/{rechargeId}": {
+      "schema": { "$ref": "#/entities/AppRecharge" },
+      "description": "Sid's Farm app install and wallet recharge tracking."
+    },
+    "/competitor_observations/{obsId}": {
+      "schema": { "$ref": "#/entities/CompetitorObservation" },
+      "description": "Competitor pricing, promos, and consumer perception notes."
+    },
+    "/ai_analyses/{analysisId}": {
+      "schema": { "$ref": "#/entities/AiAnalysis" },
+      "description": "Gemini AI single-event and cross-event intelligence syntheses."
+    },
+    "/event_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/EventReport" },
+      "description": "Versioned event intelligence reports for leadership."
+    },
+    "/email_logs/{logId}": {
+      "schema": { "$ref": "#/entities/EmailLog" },
+      "description": "Leadership report email dispatch audit logs."
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Role-targeted workflow alerts and missing data flags."
+    },
+    "/travel_trips/{tripId}": {
+      "schema": { "$ref": "#/entities/TravelTrip" },
+      "description": "GPS-tracked home-to-event commute logs and INR 4/km travel allowance records."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable platform action and security audit trail."
+    }
+  }
+}
