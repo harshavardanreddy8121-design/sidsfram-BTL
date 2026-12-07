@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useMemo, useEffect, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -14,23 +14,43 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Archive, ArrowRight, Camera, Plus, RefreshCw, UserPlus } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  CalendarDays,
+  Check,
+  ChevronRight,
+  Compass,
+  Copy,
+  IndianRupee,
+  MapPin,
+  MessageSquare,
+  Phone,
+  ShieldAlert,
+  Ticket,
+  Users,
+  X,
+} from 'lucide-react';
 import {
   getDashboardData,
+  getFeedbackContactFs,
+  getFeedbackContactsMapFs,
   isUserFullTimerOrLeader,
-  listEventParticipationSnapshotFs,
   subscribeDashboardData,
 } from '../lib/firestoreStore';
-import { BtlEvent, DbUser, EventAttendanceItem, NavPage } from '../types';
-import { EventPerformanceLeaderboard } from './EventPerformanceLeaderboard';
-import { TravelAllowanceLedger, TravelEventLauncherPanel } from './TravelRideTracker';
+import { BtlEvent, DbUser, MemberTier, NavPage } from '../types';
 
 interface DashboardViewProps {
   currentUser: DbUser;
-  onNavigate: (page: NavPage, eventId?: string) => void;
+  onNavigate: (page: NavPage, eventId?: string, teamTier?: MemberTier) => void;
   hasDemoData?: boolean;
   onDemoChanged?: () => void;
+  refreshSignal?: number;
+  onScopeChange?: (scope: { weekKey: string; label: string; pastWeeksCount: number }) => void;
 }
+
+type KpiDrilldownTab = 'events' | 'reach' | 'sales' | 'feedback' | 'coupons';
 
 const CHART_GREENS = ['#166534', '#EAB308', '#16A34A', '#0F766E', '#D97706', '#64748B'];
 const SENTIMENT_COLORS: Record<string, string> = {
@@ -39,64 +59,21 @@ const SENTIMENT_COLORS: Record<string, string> = {
   Negative: '#DC2626',
 };
 
-const MediaThumb: React.FC<{
-  media: any;
-  onClick: () => void;
-}> = ({ media, onClick }) => {
-  const [broken, setBroken] = useState(false);
-  const src = String(media.fileUrl || media.filePath || '').trim();
-
-  return (
-    <div
-      onClick={onClick}
-      className="border border-[#E2EAE3] bg-white rounded-lg overflow-hidden cursor-pointer hover:border-[#166534] transition-colors"
-    >
-      <div className="aspect-[4/3] bg-[#F3F7F4] overflow-hidden flex items-center justify-center">
-        {!src || broken ? (
-          <div className="flex flex-col items-center justify-center gap-1 text-[#6B7F71] p-2 text-center">
-            <Camera className="w-5 h-5" />
-            <span className="text-[10px]">Preview unavailable</span>
-          </div>
-        ) : media.mediaType === 'video' ? (
-          <video
-            src={src}
-            muted
-            playsInline
-            preload="metadata"
-            className="w-full h-full object-cover"
-          />
-        ) : (
-          <img
-            src={src}
-            alt={media.category || media.fileName || 'Event photo'}
-            referrerPolicy="no-referrer"
-            onError={() => setBroken(true)}
-            className="w-full h-full object-cover"
-          />
-        )}
-      </div>
-      <div className="p-2 space-y-0.5">
-        <div className="font-medium text-[#111C14] truncate">{media.category || 'Photo'}</div>
-        <div className="text-[10px] text-[#526658] truncate">
-          {media.uploadedByName || 'Team'} · {media.eventName || 'Event'}
-        </div>
-      </div>
-    </div>
-  );
-};
-
 export const DashboardView: React.FC<DashboardViewProps> = ({
   currentUser,
   onNavigate,
+  refreshSignal = 0,
+  onScopeChange,
 }) => {
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [analyticsTab, setAnalyticsTab] = useState<'daily' | 'products' | 'locations'>('daily');
-  const [participationSnapshot, setParticipationSnapshot] = useState<{
-    attendance: EventAttendanceItem[];
-    teamMembers: { eventId: string; memberName: string; roleInEvent: string }[];
-  }>({ attendance: [], teamMembers: [] });
+  const [activeKpiTab, setActiveKpiTab] = useState<KpiDrilldownTab | null>(null);
+  const [analyticsTab, setAnalyticsTab] = useState<'daily' | 'products' | 'complaints' | 'locations'>('daily');
+  const [feedbackFilter, setFeedbackFilter] = useState<'ALL' | 'Positive' | 'Neutral' | 'Negative'>('ALL');
+  const [feedbackContacts, setFeedbackContacts] = useState<Record<string, string>>({});
+  const [selectedFeedback, setSelectedFeedback] = useState<any | null>(null);
+  const [copiedPhone, setCopiedPhone] = useState(false);
 
   const isFullTimer = isUserFullTimerOrLeader(currentUser);
 
@@ -106,16 +83,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     try {
       const res = await getDashboardData();
       setData(res);
-      const ids = ((res?.leaderboardSource?.allEvents || []) as BtlEvent[]).map((e) => e.id);
-      if (ids.length > 0) {
-        const snap = await listEventParticipationSnapshotFs(ids).catch(() => ({
-          attendance: [] as EventAttendanceItem[],
-          teamMembers: [] as { eventId: string; memberName: string; roleInEvent: string }[],
-        }));
-        setParticipationSnapshot(snap);
-      } else {
-        setParticipationSnapshot({ attendance: [], teamMembers: [] });
-      }
     } catch (err: any) {
       setError(err.message || 'Unable to load dashboard metrics.');
     } finally {
@@ -139,34 +106,95 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     return unsub;
   }, []);
 
-  const eventIdsKey = ((data?.leaderboardSource?.allEvents || []) as BtlEvent[])
-    .map((e) => e.id)
-    .join(',');
+  useEffect(() => {
+    if (refreshSignal > 0) {
+      loadDashboard();
+    }
+  }, [refreshSignal]);
 
   useEffect(() => {
-    if (!eventIdsKey) {
-      setParticipationSnapshot({ attendance: [], teamMembers: [] });
-      return;
+    if (data?.activeWeek?.weekKey && onScopeChange) {
+      onScopeChange({
+        weekKey: String(data.activeWeek.weekKey),
+        label: String(data.activeWeek.label || ''),
+        pastWeeksCount: Number(data.pastWeeksCount || 0),
+      });
     }
+  }, [data?.activeWeek?.weekKey, data?.activeWeek?.label, data?.pastWeeksCount, onScopeChange]);
+
+  const weekEvents: BtlEvent[] = data?.weekEvents || [];
+  const weekSalesList: any[] = data?.weekSalesList || [];
+  const weekRechargesList: any[] = data?.weekRechargesList || [];
+  const weekFeedbackList: any[] = data?.weekFeedbackList || [];
+  const weekCouponsList: any[] = data?.weekCouponsList || [];
+  const weekTrialsList: any[] = data?.weekTrialsList || [];
+  const productComplaints = data?.productComplaints || {
+    totalComplaints: 0,
+    openComplaints: 0,
+    byProduct: [],
+    byCategory: [],
+    recentComplaints: [],
+  };
+  const eventScorecards: any[] = data?.eventScorecards || [];
+  const weeklyFunnel = data?.weeklyFunnel || {
+    footfall: 0,
+    samples: 0,
+    trials: 0,
+    trialsConverted: 0,
+    buyersCount: 0,
+    appInstalls: 0,
+    couponsGiven: 0,
+    feedbackCount: 0,
+    complaintsCount: 0,
+  };
+  const recentComplaintsList: any[] = productComplaints.recentComplaints || [];
+
+  const filteredFeedbackList = useMemo(() => {
+    if (feedbackFilter === 'ALL') return weekFeedbackList;
+    return weekFeedbackList.filter((f) => f.sentiment === feedbackFilter);
+  }, [weekFeedbackList, feedbackFilter]);
+
+  useEffect(() => {
+    const rowsToFetch =
+      activeKpiTab === 'feedback'
+        ? weekFeedbackList
+        : activeKpiTab === null && analyticsTab === 'complaints'
+        ? recentComplaintsList
+        : [];
+    if (rowsToFetch.length === 0) return;
     let cancelled = false;
-    const ids = eventIdsKey.split(',').filter(Boolean);
-    listEventParticipationSnapshotFs(ids)
-      .then((snap) => {
+    getFeedbackContactsMapFs(rowsToFetch, currentUser)
+      .then((map) => {
         if (!cancelled) {
-          setParticipationSnapshot(snap);
+          setFeedbackContacts((prev) => ({
+            ...prev,
+            ...Object.fromEntries(map.entries()),
+          }));
         }
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [eventIdsKey]);
+  }, [activeKpiTab, analyticsTab, weekFeedbackList, recentComplaintsList, currentUser]);
+
+  const handleOpenFeedbackDetail = async (f: any) => {
+    const existingPhone = feedbackContacts[f.id] || null;
+    setSelectedFeedback({ ...f, customerContact: existingPhone });
+    if (!existingPhone && f.contactConsent) {
+      const fetched = await getFeedbackContactFs(f.id);
+      if (fetched) {
+        setFeedbackContacts((prev) => ({ ...prev, [f.id]: fetched }));
+        setSelectedFeedback((prev: any) => (prev && prev.id === f.id ? { ...prev, customerContact: fetched } : prev));
+      }
+    }
+  };
 
   if (loading) {
     return (
       <div className="space-y-6">
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
-          {Array.from({ length: 6 }).map((_, idx) => (
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
+          {Array.from({ length: 5 }).map((_, idx) => (
             <div key={idx} className="h-24 bg-white border border-[#E2EAE3] rounded-xl animate-pulse p-4" />
           ))}
         </div>
@@ -191,507 +219,1522 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const k = data.kpis;
   const tm = data.todayMetrics || {};
-  const isEmpty = k.totalEvents === 0;
   const combinedSalesAndRecharge = Number(k.totalSalesGenerated || 0) + Number(k.totalRechargeAmount || 0);
   const sentimentTotal = (data.sentimentDistribution || []).reduce(
     (sum: number, item: any) => sum + Number(item.value || 0),
     0
   );
 
-  const kpiCards = [
+  const totalTrialsConverted = weekTrialsList.reduce(
+    (sum, t) => sum + Number(t.convertedCount || 0),
+    0
+  );
+
+  const kpiTabs: {
+    id: KpiDrilldownTab;
+    label: string;
+    value: string | number;
+    sub: string;
+    icon: any;
+  }[] = [
     {
+      id: 'events',
       label: 'Events This Week',
       value: k.totalEvents,
       sub: `${k.reportsGenerated} AI report${k.reportsGenerated === 1 ? '' : 's'} ready`,
+      icon: CalendarDays,
     },
     {
+      id: 'reach',
       label: 'Reach & Samples',
-      value: k.totalConsumersReached.toLocaleString('en-IN'),
-      sub: `${k.totalSamplesDistributed.toLocaleString('en-IN')} samples · ${k.totalTrials} trials`,
+      value: Number(k.totalConsumersReached || 0).toLocaleString('en-IN'),
+      sub: `${Number(k.totalSamplesDistributed || 0).toLocaleString('en-IN')} samples · ${k.totalTrials} trials`,
+      icon: Users,
     },
     {
+      id: 'sales',
       label: 'Sales & App Revenue',
       value: `INR ${combinedSalesAndRecharge.toLocaleString('en-IN')}`,
       sub: `Sales INR ${Number(k.totalSalesGenerated || 0).toLocaleString('en-IN')} · App INR ${Number(k.totalRechargeAmount || 0).toLocaleString('en-IN')}`,
+      icon: IndianRupee,
     },
     {
+      id: 'feedback',
       label: 'Customer Feedback',
       value: k.totalFeedback,
       sub: `${k.positiveFeedback} positive · ${k.negativeFeedback} negative`,
+      icon: MessageSquare,
     },
     {
+      id: 'coupons',
       label: 'Farm Visit Coupons',
       value: k.totalCouponsGiven || 0,
       sub: `${k.totalCouponRecipients || 0} families · ${tm.todayCouponsGiven || 0} today`,
-    },
-    {
-      label: 'Travel Allowance (₹4/km)',
-      value: `INR ${Number(k.totalTravelAllowanceInr || 0).toLocaleString('en-IN')}`,
-      sub: `${Number(k.totalTravelKm || 0).toFixed(1)} km · ${k.completedTravelTrips || 0} trip(s)`,
+      icon: Ticket,
     },
   ];
 
+  const handleToggleKpiTab = (tabId: KpiDrilldownTab) => {
+    setActiveKpiTab((prev) => (prev === tabId ? null : tabId));
+  };
+
   return (
     <div className="space-y-6">
-      {/* Current Week Scope Bar */}
-      <div className="bg-white border border-[#E2EAE3] rounded-xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 sm:gap-4">
-        <div className="text-xs font-medium text-[#166534]">
-          Current Week ({data.activeWeek?.weekKey}): {data.activeWeek?.label}
+      {/* BTL Recce Management Quick Entry */}
+      <div className="bg-white border border-[#E2EAE3] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-8 h-8 rounded-lg bg-[#F0F7F2] border border-[#BBF7D0] flex items-center justify-center text-[#166534] shrink-0">
+            <Compass className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-[#111C14]">BTL Recce Management</div>
+            <div className="text-[11px] text-[#526658] truncate">
+              Scout Communities, Gyms &amp; Retail Stores with GPS map tagging, approvals, and event conversion.
+            </div>
+          </div>
         </div>
-        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
-            onClick={() => onNavigate('archive')}
-            className="flex items-center justify-center gap-1.5 px-3 py-2 min-h-[40px] sm:min-h-0 border border-[#E2EAE3] bg-white rounded-lg text-xs font-medium text-[#111C14] hover:bg-[#F3F7F4] cursor-pointer whitespace-nowrap truncate"
+            type="button"
+            onClick={() => onNavigate('recce', 'add')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#166534] text-white text-xs font-medium hover:bg-[#14532D] cursor-pointer whitespace-nowrap"
           >
-            <Archive className="w-3.5 h-3.5 text-[#166534] shrink-0" />
-            <span className="truncate">Past Weeks ({data.pastWeeksCount || 0})</span>
+            Add New Recce
           </button>
           <button
-            onClick={loadDashboard}
-            className="flex items-center justify-center gap-1.5 px-3 py-2 min-h-[40px] sm:min-h-0 border border-[#E2EAE3] bg-white rounded-lg text-xs font-medium text-[#111C14] hover:bg-[#F3F7F4] cursor-pointer whitespace-nowrap"
+            type="button"
+            onClick={() => onNavigate('recce', 'map')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E2EAE3] bg-white text-xs font-medium text-[#111C14] hover:bg-[#F3F7F4] cursor-pointer whitespace-nowrap"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
-            Refresh
+            <MapPin className="w-3.5 h-3.5 text-[#166534]" />
+            Recce Map
           </button>
-          {isFullTimer && (
-            <>
-              <button
-                onClick={() => onNavigate('team')}
-                className="flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[40px] sm:min-h-0 border border-[#166534] text-[#166534] bg-white rounded-lg text-xs font-medium hover:bg-[#F0F7F2] cursor-pointer whitespace-nowrap"
-              >
-                <UserPlus className="w-3.5 h-3.5" />
-                Add Intern
-              </button>
-              <button
-                onClick={() => onNavigate('create-event')}
-                className="flex items-center justify-center gap-1.5 px-4 py-2 min-h-[40px] sm:min-h-0 bg-[#166534] text-white rounded-lg text-xs font-medium hover:bg-[#14532D] cursor-pointer whitespace-nowrap"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                {isEmpty ? 'Schedule Event' : 'New Event'}
-              </button>
-            </>
-          )}
-        </div>
-      </div>
-
-      {/* 6 Clear Executive KPI Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5">
-        {kpiCards.map((card) => (
-          <div
-            key={card.label}
-            className="bg-white border border-[#E2EAE3] rounded-xl p-4 flex flex-col justify-between"
+          <button
+            type="button"
+            onClick={() => onNavigate('recce', 'dashboard')}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#E2EAE3] bg-[#F8FAF8] text-xs font-medium text-[#166534] hover:bg-[#F0F7F2] cursor-pointer whitespace-nowrap"
           >
-            <span className="text-xs font-medium text-[#526658] leading-snug">{card.label}</span>
-            <div className="mt-2 text-lg lg:text-xl font-bold text-[#111C14] font-mono tabular-nums tracking-tight">
-              {card.value}
-            </div>
-            <span className="mt-1.5 text-[11px] text-[#6B7F71] leading-snug">{card.sub}</span>
-          </div>
-        ))}
+            Open BTL Recce <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
 
-      {/* Today's & Scheduled Events Travel Navigation + GPS Tracker */}
-      <TravelEventLauncherPanel
-        currentUser={currentUser}
-        events={data.scheduledEvents || data.weekEvents || []}
-        trips={data.allTravelTrips || data.travelTrips || []}
-        onNavigate={onNavigate}
-      />
-
-      {/* Consolidated Tabbed Weekly Analytics */}
-      <div className="bg-white border border-[#E2EAE3] rounded-xl p-4 sm:p-5 space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#E2EAE3] pb-3.5">
-          <div>
-            <h3 className="text-sm font-semibold text-[#111C14]">Weekly Performance Analytics</h3>
-            <p className="text-[11px] text-[#6B7F71] mt-0.5">
-              Switch tabs to view daily execution, product demand, or hub performance.
-            </p>
-          </div>
-          <div className="flex items-center gap-1 p-1 bg-[#F3F7F4] border border-[#E2EAE3] rounded-lg overflow-x-auto max-w-full">
-            {[
-              { id: 'daily', label: 'Daily & Channels' },
-              { id: 'products', label: 'Products & Sentiment' },
-              { id: 'locations', label: 'Locations & POCs' },
-            ].map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setAnalyticsTab(t.id as any)}
-                className={`px-3 py-1.5 min-h-[36px] sm:min-h-0 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap transition-colors ${
-                  analyticsTab === t.id ? 'bg-[#166534] text-white' : 'text-[#526658] hover:text-[#111C14]'
-                }`}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {analyticsTab === 'daily' && (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div>
-              <h4 className="text-xs font-semibold text-[#111C14] mb-3">Daily Reach &amp; Revenue</h4>
-              {!data.monthlyPerformance || data.monthlyPerformance.length === 0 ? (
-                <div className="h-60 border border-dashed border-[#E2EAE3] rounded-lg flex items-center justify-center text-xs text-[#6B7F71]">
-                  No daily event data recorded this week yet.
-                </div>
-              ) : (
-                <div className="h-60">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={data.monthlyPerformance}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#E2EAE3" />
-                      <XAxis dataKey="month" tick={{ fontSize: 11, fill: '#526658' }} />
-                      <YAxis yAxisId="left" tick={{ fontSize: 11, fill: '#526658' }} />
-                      <YAxis yAxisId="right" orientation="right" tick={{ fontSize: 11, fill: '#166534' }} />
-                      <Tooltip />
-                      <Legend wrapperStyle={{ fontSize: 11 }} />
-                      <Line yAxisId="left" type="monotone" dataKey="footfall" name="Reach" stroke="#16A34A" strokeWidth={2} />
-                      <Line yAxisId="right" type="monotone" dataKey="revenue" name="Revenue (INR)" stroke="#0F3D22" strokeWidth={2} />
-                    </LineChart>
-                  </ResponsiveContainer>
-                </div>
-              )}
-            </div>
-
-            <div>
-              <h4 className="text-xs font-semibold text-[#111C14] mb-3">Community vs Gym vs Retail</h4>
-              {!data.formatComparison || data.formatComparison.length === 0 ? (
-                <div className="h-60 border border-dashed border-[#E2EAE3] rounded-lg flex items-center justify-center text-xs text-[#6B7F71]">
-                  No channel comparison records for this week yet.
-                </div>
-              ) : (
-                <div className="h-60">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={data.formatComparison}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#E2EAE3" />
-                      <XAxis dataKey="category" tick={{ fontSize: 10, fill: '#526658' }} />
-                      <YAxis tick={{ fontSize: 11, fill: '#526658' }} />
-                      <Tooltip />
-                      <Legend wrapperStyle={{ fontSize: 11 }} />
-                      <Bar dataKey="footfall" name="Footfall" fill="#166534" radius={[4, 4, 0, 0]} />
-                      <Bar dataKey="samples" name="Samples" fill="#EAB308" radius={[4, 4, 0, 0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {analyticsTab === 'products' && (
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            <div>
-              <h4 className="text-xs font-semibold text-[#111C14] mb-3">Product-Wise Sales Revenue</h4>
-              {!data.productSales || data.productSales.length === 0 ? (
-                <div className="h-60 border border-dashed border-[#E2EAE3] rounded-lg flex items-center justify-center text-xs text-[#6B7F71]">
-                  No product sales logged this week.
-                </div>
-              ) : (
-                <div className="h-60">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={data.productSales} layout="vertical" margin={{ left: 16 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#E2EAE3" />
-                      <XAxis type="number" tick={{ fontSize: 10, fill: '#526658' }} />
-                      <YAxis type="category" dataKey="product" width={115} tick={{ fontSize: 10, fill: '#111C14' }} />
-                      <Tooltip />
-                      <Bar dataKey="revenue" name="Revenue (INR)" fill="#15803D" radius={[0, 4, 4, 0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
-              )}
-            </div>
-
-            <div>
-              <h4 className="text-xs font-semibold text-[#111C14] mb-3">Customer Sentiment</h4>
-              {sentimentTotal === 0 ? (
-                <div className="h-60 border border-dashed border-[#E2EAE3] rounded-lg flex items-center justify-center text-xs text-[#6B7F71]">
-                  No customer feedback recorded this week.
-                </div>
-              ) : (
-                <div className="h-60">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <PieChart>
-                      <Pie
-                        data={data.sentimentDistribution}
-                        dataKey="value"
-                        nameKey="name"
-                        cx="50%"
-                        cy="50%"
-                        innerRadius={44}
-                        outerRadius={76}
-                        paddingAngle={2}
-                      >
-                        {data.sentimentDistribution.map((entry: any) => (
-                          <Cell key={entry.name} fill={SENTIMENT_COLORS[entry.name] || '#166534'} />
-                        ))}
-                      </Pie>
-                      <Tooltip />
-                      <Legend wrapperStyle={{ fontSize: 11 }} />
-                    </PieChart>
-                  </ResponsiveContainer>
-                </div>
-              )}
-            </div>
-
-            <div>
-              <h4 className="text-xs font-semibold text-[#111C14] mb-3">Top Customer Issues</h4>
-              {!data.topIssues || data.topIssues.length === 0 ? (
-                <div className="h-60 border border-dashed border-[#E2EAE3] rounded-lg flex items-center justify-center text-xs text-[#6B7F71]">
-                  No customer issues flagged this week.
-                </div>
-              ) : (
-                <div className="h-60">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={data.topIssues}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#E2EAE3" />
-                      <XAxis dataKey="category" tick={{ fontSize: 10, fill: '#526658' }} />
-                      <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#526658' }} />
-                      <Tooltip />
-                      <Bar dataKey="count" name="Issues" radius={[4, 4, 0, 0]}>
-                        {data.topIssues.map((_: any, i: number) => (
-                          <Cell key={i} fill={CHART_GREENS[i % CHART_GREENS.length]} />
-                        ))}
-                      </Bar>
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {analyticsTab === 'locations' && (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div>
-              <h4 className="text-xs font-semibold text-[#111C14] mb-3">Location-Wise Performance</h4>
-              {!data.locationPerformance || data.locationPerformance.length === 0 ? (
-                <div className="h-60 border border-dashed border-[#E2EAE3] rounded-lg flex items-center justify-center text-xs text-[#6B7F71]">
-                  No location metrics recorded this week.
-                </div>
-              ) : (
-                <div className="h-60">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={data.locationPerformance}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#E2EAE3" />
-                      <XAxis dataKey="location" tick={{ fontSize: 10, fill: '#526658' }} />
-                      <YAxis tick={{ fontSize: 11, fill: '#526658' }} />
-                      <Tooltip />
-                      <Legend wrapperStyle={{ fontSize: 11 }} />
-                      <Bar dataKey="revenue" name="Revenue (INR)" fill="#166534" radius={[4, 4, 0, 0]} />
-                      <Bar dataKey="footfall" name="Footfall" fill="#EAB308" radius={[4, 4, 0, 0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
-              )}
-            </div>
-
-            <div>
-              <h4 className="text-xs font-semibold text-[#111C14] mb-3">POC Event Execution</h4>
-              {!data.teamExecution || data.teamExecution.length === 0 ? (
-                <div className="h-60 border border-dashed border-[#E2EAE3] rounded-lg flex items-center justify-center text-xs text-[#6B7F71]">
-                  No POC execution data recorded this week.
-                </div>
-              ) : (
-                <div className="h-60">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={data.teamExecution}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#E2EAE3" />
-                      <XAxis dataKey="leader" tick={{ fontSize: 11, fill: '#526658' }} />
-                      <YAxis tick={{ fontSize: 11, fill: '#526658' }} />
-                      <Tooltip />
-                      <Legend wrapperStyle={{ fontSize: 11 }} />
-                      <Bar dataKey="footfall" name="Footfall" fill="#0F3D22" radius={[4, 4, 0, 0]} />
-                      <Bar dataKey="samples" name="Samples" fill="#16A34A" radius={[4, 4, 0, 0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Event Performance Leaderboard */}
-      <EventPerformanceLeaderboard
-        source={data.leaderboardSource}
-        participationSnapshot={participationSnapshot}
-        activeWeekLabel={data.activeWeek?.label}
-        onNavigate={onNavigate}
-      />
-
-      {/* Team Travel Allowances Ledger (INR 4 / km) */}
-      <TravelAllowanceLedger
-        trips={data.travelTrips || data.allTravelTrips || []}
-        title="Team Travel Allowances (INR 4 / km)"
-        onOpenEvent={(evId) => onNavigate('event-details', evId)}
-      />
-
-      {/* Live Intern & Field Submissions Feed */}
-      <div className="bg-white border border-[#E2EAE3] rounded-xl overflow-hidden text-xs">
-        <div className="px-4 sm:px-5 py-3.5 border-b border-[#E2EAE3] flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-[#111C14]">
-            Latest Field Submissions ({data.liveActivityFeed?.length || 0})
-          </h3>
-          <div className="flex items-center gap-3">
+      {/* 5 Interactive Executive KPI Tabs */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
+        {kpiTabs.map((card) => {
+          const Icon = card.icon;
+          const isActive = activeKpiTab === card.id;
+          return (
             <button
-              onClick={() => onNavigate('sales')}
-              className="text-xs font-medium text-[#166534] hover:underline cursor-pointer"
+              key={card.id}
+              type="button"
+              onClick={() => handleToggleKpiTab(card.id)}
+              aria-pressed={isActive}
+              className={`text-left rounded-xl p-4 flex flex-col justify-between transition-colors cursor-pointer border ${
+                isActive
+                  ? 'bg-[#F0F7F2] border-[#166534] ring-1 ring-[#166534]'
+                  : 'bg-white border-[#E2EAE3] hover:border-[#166534] hover:bg-[#FAFDFB]'
+              }`}
             >
-              Sales &amp; Coupons
-            </button>
-            <button
-              onClick={() => onNavigate('team')}
-              className="text-xs font-medium text-[#166534] hover:underline cursor-pointer"
-            >
-              Team Access
-            </button>
-          </div>
-        </div>
-        {Array.isArray(data.recentMedia) && data.recentMedia.length > 0 && (
-          <div className="px-4 sm:px-5 py-3.5 border-b border-[#E2EAE3] bg-[#FAFBF9]">
-            <div className="flex items-center justify-between mb-2.5">
-              <span className="font-medium text-[#111C14]">
-                Latest Field Photos ({data.recentMedia.length})
-              </span>
-              <button
-                onClick={() => onNavigate('media')}
-                className="text-[11px] font-medium text-[#166534] hover:underline cursor-pointer"
-              >
-                Open Media Gallery
-              </button>
-            </div>
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5">
-              {data.recentMedia.slice(0, 6).map((m: any) => (
-                <MediaThumb
-                  key={m.id}
-                  media={m}
-                  onClick={() => m.eventId && onNavigate('event-details', m.eventId)}
+              <div className="flex items-center justify-between gap-2 w-full">
+                <span className="text-xs font-medium text-[#526658] leading-snug">
+                  {card.label}
+                </span>
+                <Icon
+                  className={`w-4 h-4 shrink-0 ${
+                    isActive ? 'text-[#166534]' : 'text-[#8FA395]'
+                  }`}
                 />
+              </div>
+              <div className="mt-2 text-lg lg:text-xl font-bold text-[#111C14] font-mono tabular-nums tracking-tight">
+                {card.value}
+              </div>
+              <div className="mt-1.5 flex items-center justify-between gap-2 w-full">
+                <span className="text-[11px] text-[#6B7F71] leading-snug line-clamp-1">
+                  {card.sub}
+                </span>
+                <ChevronRight
+                  className={`w-3.5 h-3.5 shrink-0 transition-transform ${
+                    isActive ? 'rotate-90 text-[#166534]' : 'text-[#8FA395]'
+                  }`}
+                />
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Interactive Tab Drilldown OR Default Weekly Performance Analytics */}
+      {activeKpiTab === null ? (
+        <div className="bg-white border border-[#E2EAE3] rounded-xl p-4 sm:p-5 space-y-5">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-[#E2EAE3] pb-3.5">
+            <div>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h3 className="text-sm font-semibold text-[#111C14]">Weekly Performance Analytics</h3>
+                {k.weekRoi !== null && k.weekRoi !== undefined && (
+                  <span
+                    className={`px-2 py-0.5 rounded border text-[11px] font-mono font-semibold tabular-nums ${
+                      Number(k.weekRoi) >= 0
+                        ? 'bg-[#E8F5ED] border-[#BFE3CD] text-[#166534]'
+                        : 'bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]'
+                    }`}
+                  >
+                    ROI {k.weekRoi}%
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-[#6B7F71] mt-0.5">
+                Conversion funnel, event-by-event execution scorecard, SKU revenue, and isolated product complaints.
+              </p>
+            </div>
+            <div className="flex items-center gap-1 p-1 bg-[#F3F7F4] border border-[#E2EAE3] rounded-lg overflow-x-auto max-w-full">
+              {[
+                { id: 'daily', label: 'Daily & Events' },
+                { id: 'products', label: 'Products & Sentiment' },
+                { id: 'complaints', label: `Product Complaints (${productComplaints.totalComplaints || 0})` },
+                { id: 'locations', label: 'Locations & POCs' },
+              ].map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setAnalyticsTab(t.id as any)}
+                  className={`px-3 py-1.5 min-h-[40px] sm:min-h-0 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap transition-colors ${
+                    analyticsTab === t.id
+                      ? t.id === 'complaints'
+                        ? 'bg-[#B91C1C] text-white'
+                        : 'bg-[#166534] text-white'
+                      : 'text-[#526658] hover:text-[#111C14]'
+                  }`}
+                >
+                  {t.label}
+                </button>
               ))}
             </div>
           </div>
-        )}
-        {!data.liveActivityFeed || data.liveActivityFeed.length === 0 ? (
-          <div className="p-6 text-[#526658]">
-            No field entries recorded this week yet. Submissions from the team (Feedback, Sales, App Recharges, Farm Coupons, Photos, Travel) appear here live.
-          </div>
-        ) : (
-          <div className="divide-y divide-[#E2EAE3]">
-            {data.liveActivityFeed.slice(0, 10).map((item: any) => (
-              <div
-                key={item.id}
-                onClick={() => item.eventId && onNavigate('event-details', item.eventId)}
-                className="px-4 sm:px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-[#F8FAF8] cursor-pointer"
-              >
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-semibold text-[#166534]">{item.type}</span>
-                    <span className="text-[#111C14] font-medium">{item.actorName}</span>
-                    <span className="text-[#6B7F71]">· {item.eventName}</span>
-                  </div>
-                  <div className="text-[#526658] mt-0.5 truncate">{item.summary}</div>
-                </div>
-                <span className="font-mono text-[11px] text-[#6B7F71] whitespace-nowrap shrink-0">
-                  {new Date(item.timestamp).toLocaleString([], {
-                    month: 'short',
-                    day: 'numeric',
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
 
-      {/* This Week's BTL Activations */}
-      {data.recentEvents.length > 0 && (
-        <div className="bg-white border border-[#E2EAE3] rounded-xl overflow-hidden">
-          <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-[#E2EAE3] flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-[#111C14]">This Week&apos;s BTL Activations</h3>
-            <button
-              onClick={() => onNavigate('events')}
-              className="text-xs font-medium text-[#166534] hover:underline flex items-center gap-1 cursor-pointer"
-            >
-              Manage All <ArrowRight className="w-3.5 h-3.5" />
-            </button>
+          {/* Weekly Conversion Funnel Pipeline */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+            {(() => {
+              const sampleRate =
+                weeklyFunnel.footfall > 0
+                  ? `${((weeklyFunnel.samples / weeklyFunnel.footfall) * 100).toFixed(0)}% of reach`
+                  : '0% of reach';
+              const trialRate =
+                weeklyFunnel.trials > 0
+                  ? `${((weeklyFunnel.trialsConverted / weeklyFunnel.trials) * 100).toFixed(0)}% converted`
+                  : '0% converted';
+              const steps = [
+                {
+                  label: '1. Footfall',
+                  value: Number(weeklyFunnel.footfall || 0).toLocaleString('en-IN'),
+                  sub: `${k.totalEvents} active event${k.totalEvents === 1 ? '' : 's'}`,
+                  tone: 'border-[#E2EAE3] bg-[#FAFDFB] text-[#111C14]',
+                },
+                {
+                  label: '2. Samples',
+                  value: Number(weeklyFunnel.samples || 0).toLocaleString('en-IN'),
+                  sub: sampleRate,
+                  tone: 'border-[#E2EAE3] bg-[#FAFDFB] text-[#111C14]',
+                },
+                {
+                  label: '3. Trials',
+                  value: Number(weeklyFunnel.trials || 0).toLocaleString('en-IN'),
+                  sub: `${weeklyFunnel.trialsConverted || 0} converted · ${trialRate}`,
+                  tone: 'border-[#E2EAE3] bg-[#FAFDFB] text-[#111C14]',
+                },
+                {
+                  label: '4. Paid Buyers',
+                  value: Number(weeklyFunnel.buyersCount || 0).toLocaleString('en-IN'),
+                  sub: `INR ${combinedSalesAndRecharge.toLocaleString('en-IN')} revenue`,
+                  tone: 'border-[#BBF7D0] bg-[#F0F7F2] text-[#166534]',
+                },
+                {
+                  label: '5. App & Coupons',
+                  value: `${weeklyFunnel.appInstalls || 0} / ${weeklyFunnel.couponsGiven || 0}`,
+                  sub: `${weeklyFunnel.complaintsCount || 0} product complaints`,
+                  tone: 'border-[#E2EAE3] bg-[#FAFDFB] text-[#111C14]',
+                },
+              ];
+              return steps.map((step) => (
+                <div key={step.label} className={`rounded-lg border p-3 ${step.tone}`}>
+                  <div className="text-[11px] font-medium text-[#526658]">{step.label}</div>
+                  <div className="mt-1 text-base font-bold font-mono tabular-nums">{step.value}</div>
+                  <div className="mt-0.5 text-[11px] text-[#6B7F71] truncate">{step.sub}</div>
+                </div>
+              ));
+            })()}
           </div>
-          <div className="md:hidden divide-y divide-[#E2EAE3] text-xs">
-            {data.recentEvents.map((ev: BtlEvent) => {
-              const fmCode = ev.fmNumber || ev.smNumber;
-              return (
-                <div
-                  key={ev.id}
-                  onClick={() => onNavigate('event-details', ev.id)}
-                  className="p-4 space-y-1.5 active:bg-[#F8FAF8] cursor-pointer"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-[#166534] font-semibold">
-                      {ev.eventCode}
-                      {fmCode ? ` · FM ${fmCode}` : ''}
-                    </span>
-                    <span className="font-mono tabular-nums text-[11px] text-[#526658]">
-                      {ev.status}
-                    </span>
-                  </div>
-                  <div className="font-semibold text-sm text-[#111C14]">{ev.name}</div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#526658]">
-                    <span>POC: {ev.pocName || ev.teamLeaderName}</span>
-                    <span className="font-mono tabular-nums">
-                      {ev.eventDate} · {ev.actualFootfall} footfall
-                    </span>
-                  </div>
-                  {Array.isArray(ev.assignedMemberNames) && ev.assignedMemberNames.length > 0 && (
-                    <div className="text-[11px] text-[#6B7F71] truncate">
-                      Team: {ev.assignedMemberNames.join(', ')}
+
+          {analyticsTab === 'daily' && (
+            <div className="space-y-6">
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div>
+                  <h4 className="text-xs font-semibold text-[#111C14] mb-3">Daily Reach &amp; Revenue</h4>
+                  {!data.monthlyPerformance || data.monthlyPerformance.length === 0 ? (
+                    <div className="h-60 border border-dashed border-[#E2EAE3] rounded-lg flex items-center justify-center text-xs text-[#6B7F71]">
+                      No daily event data recorded this week yet.
+                    </div>
+                  ) : (
+                    <div className="h-60">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <LineChart data={data.monthlyPerformance}>
+                          <CartesianGrid strokeDasharray="3 3" stroke="#E2EAE3" />
+                          <XAxis dataKey="month" tick={{ fontSize: 11, fill: '#526658' }} />
+                          <YAxis yAxisId="left" tick={{ fontSize: 11, fill: '#526658' }} />
+                          <YAxis yAxisId="right" orientation="right" tick={{ fontSize: 11, fill: '#166534' }} />
+                          <Tooltip />
+                          <Legend wrapperStyle={{ fontSize: 11 }} />
+                          <Line yAxisId="left" type="monotone" dataKey="footfall" name="Reach" stroke="#16A34A" strokeWidth={2} />
+                          <Line yAxisId="right" type="monotone" dataKey="revenue" name="Revenue (INR)" stroke="#0F3D22" strokeWidth={2} />
+                        </LineChart>
+                      </ResponsiveContainer>
                     </div>
                   )}
                 </div>
-              );
-            })}
+
+                <div>
+                  <h4 className="text-xs font-semibold text-[#111C14] mb-3">Community vs Gym vs Retail</h4>
+                  {!data.formatComparison || data.formatComparison.length === 0 ? (
+                    <div className="h-60 border border-dashed border-[#E2EAE3] rounded-lg flex items-center justify-center text-xs text-[#6B7F71]">
+                      No channel comparison records for this week yet.
+                    </div>
+                  ) : (
+                    <div className="h-60">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={data.formatComparison}>
+                          <CartesianGrid strokeDasharray="3 3" stroke="#E2EAE3" />
+                          <XAxis dataKey="category" tick={{ fontSize: 10, fill: '#526658' }} />
+                          <YAxis tick={{ fontSize: 11, fill: '#526658' }} />
+                          <Tooltip />
+                          <Legend wrapperStyle={{ fontSize: 11 }} />
+                          <Bar dataKey="footfall" name="Footfall" fill="#166534" radius={[4, 4, 0, 0]} />
+                          <Bar dataKey="samples" name="Samples" fill="#EAB308" radius={[4, 4, 0, 0]} />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Event-by-Event Performance Scorecard */}
+              <div className="border border-[#E2EAE3] rounded-lg overflow-hidden">
+                <div className="px-4 py-2.5 bg-[#F8FAF8] border-b border-[#E2EAE3] flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-xs font-semibold text-[#111C14]">
+                      Event-by-Event Performance Scorecard ({eventScorecards.length})
+                    </h4>
+                    <p className="text-[11px] text-[#6B7F71]">
+                      Click any event to open full day logs, attendance, sales, and photo AI audits.
+                    </p>
+                  </div>
+                  <span className="text-[11px] font-mono tabular-nums text-[#526658]">
+                    Expenses INR {Number(k.totalWeekExpenses || 0).toLocaleString('en-IN')} · Travel INR{' '}
+                    {Number(k.totalTravelAllowanceInr || 0).toLocaleString('en-IN')}
+                  </span>
+                </div>
+
+                {eventScorecards.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-[#6B7F71]">
+                    No events recorded in the active week yet.
+                  </div>
+                ) : (
+                  <>
+                    {/* Mobile Event Scorecard Cards */}
+                    <div className="md:hidden divide-y divide-[#E2EAE3] text-xs">
+                      {eventScorecards.map((ev) => (
+                        <button
+                          key={ev.id}
+                          type="button"
+                          onClick={() => onNavigate('event-details', ev.id)}
+                          className="w-full text-left p-3.5 space-y-2 hover:bg-[#FAFDFB] cursor-pointer"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono font-semibold text-[#166534]">
+                              {ev.eventCode}
+                              {ev.fmNumber ? ` · FM ${ev.fmNumber}` : ''}
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded border border-[#E2EAE3] bg-[#FAFDFB] text-[10px] font-medium text-[#111C14]">
+                              {ev.status}
+                            </span>
+                          </div>
+                          <div className="font-semibold text-[#111C14]">{ev.name}</div>
+                          <div className="text-[11px] text-[#6B7F71]">
+                            {ev.category} · {ev.location} · {ev.eventDate}
+                          </div>
+                          <div className="grid grid-cols-3 gap-2 pt-1 text-[11px] font-mono tabular-nums">
+                            <div>
+                              <span className="text-[#6B7F71] block">Reach / Samples</span>
+                              <span className="font-semibold text-[#111C14]">
+                                {ev.footfall} / {ev.samples}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-[#6B7F71] block">Revenue</span>
+                              <span className="font-semibold text-[#166534]">
+                                INR {Number(ev.revenue || 0).toLocaleString('en-IN')}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-[#6B7F71] block">Complaints / AI</span>
+                              <span className={ev.complaintsCount > 0 ? 'font-semibold text-[#DC2626]' : 'text-[#526658]'}>
+                                {ev.complaintsCount} comp · {ev.mistakesFlaggedCount} flags
+                              </span>
+                            </div>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* Desktop Event Scorecard Table */}
+                    <div className="hidden md:block overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-[#F8FAF8] text-[#526658] border-b border-[#E2EAE3]">
+                          <tr>
+                            <th className="py-2.5 px-3 font-medium">Event</th>
+                            <th className="py-2.5 px-3 font-medium text-right">Reach / Samples</th>
+                            <th className="py-2.5 px-3 font-medium text-right">Sales + App Rev</th>
+                            <th className="py-2.5 px-3 font-medium text-right">Conv %</th>
+                            <th className="py-2.5 px-3 font-medium text-right">App / Coupons</th>
+                            <th className="py-2.5 px-3 font-medium text-right">Complaints</th>
+                            <th className="py-2.5 px-3 font-medium text-right">Photos / Flags</th>
+                            <th className="py-2.5 px-3 font-medium text-right">Expense / ROI</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#E2EAE3]">
+                          {eventScorecards.map((ev) => (
+                            <tr
+                              key={ev.id}
+                              onClick={() => onNavigate('event-details', ev.id)}
+                              className="hover:bg-[#FAFDFB] cursor-pointer transition-colors"
+                            >
+                              <td className="py-2.5 px-3">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-mono font-semibold text-[#166534]">{ev.eventCode}</span>
+                                  <span className="px-1.5 py-0.5 rounded border border-[#E2EAE3] bg-[#F8FAF8] text-[10px] text-[#526658]">
+                                    {ev.status}
+                                  </span>
+                                </div>
+                                <div className="font-medium text-[#111C14] mt-0.5">{ev.name}</div>
+                                <div className="text-[11px] text-[#6B7F71]">
+                                  {ev.location} · {ev.eventDate}
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#111C14]">
+                                <div className="font-semibold">{Number(ev.footfall || 0).toLocaleString('en-IN')}</div>
+                                <div className="text-[11px] text-[#6B7F71]">{ev.samples} samples</div>
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                                <div className="font-bold text-[#166534]">
+                                  INR {Number(ev.revenue || 0).toLocaleString('en-IN')}
+                                </div>
+                                <div className="text-[11px] text-[#6B7F71]">
+                                  S {ev.salesRevenue} · A {ev.appRevenue}
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#111C14]">
+                                <div className="font-semibold">{ev.conversionRatePct}%</div>
+                                <div className="text-[11px] text-[#6B7F71]">{ev.unitsSold} units</div>
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#111C14]">
+                                <div>{ev.appInstalls} installs</div>
+                                <div className="text-[11px] text-[#6B7F71]">{ev.couponsCount} coupons</div>
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                                <span
+                                  className={`inline-block px-2 py-0.5 rounded border text-[11px] font-semibold ${
+                                    ev.complaintsCount > 0
+                                      ? 'bg-[#FEF2F2] border-[#FECACA] text-[#DC2626]'
+                                      : 'bg-[#F0F7F2] border-[#BBF7D0] text-[#166534]'
+                                  }`}
+                                >
+                                  {ev.complaintsCount}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                                <div className="text-[#111C14]">{ev.photosCount} photos</div>
+                                <div
+                                  className={`text-[11px] ${
+                                    ev.mistakesFlaggedCount > 0 ? 'text-[#B45309] font-semibold' : 'text-[#6B7F71]'
+                                  }`}
+                                >
+                                  {ev.mistakesFlaggedCount} mistake{ev.mistakesFlaggedCount === 1 ? '' : 's'}
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                                <div className="text-[#526658]">
+                                  INR {Number(ev.expenses || 0).toLocaleString('en-IN')}
+                                </div>
+                                <div
+                                  className={`text-[11px] font-semibold ${
+                                    ev.roiPct === null
+                                      ? 'text-[#6B7F71]'
+                                      : ev.roiPct >= 0
+                                      ? 'text-[#166534]'
+                                      : 'text-[#DC2626]'
+                                  }`}
+                                >
+                                  {ev.roiPct === null ? 'No exp.' : `${ev.roiPct}% ROI`}
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
+          {analyticsTab === 'products' && (
+            <div className="space-y-6">
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                <div>
+                  <h4 className="text-xs font-semibold text-[#111C14] mb-3">Product-Wise Sales Revenue</h4>
+                  {!data.productSales || data.productSales.length === 0 ? (
+                    <div className="h-60 border border-dashed border-[#E2EAE3] rounded-lg flex items-center justify-center text-xs text-[#6B7F71]">
+                      No product sales logged this week.
+                    </div>
+                  ) : (
+                    <div className="h-60">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={data.productSales} layout="vertical" margin={{ left: 16 }}>
+                          <CartesianGrid strokeDasharray="3 3" stroke="#E2EAE3" />
+                          <XAxis type="number" tick={{ fontSize: 10, fill: '#526658' }} />
+                          <YAxis type="category" dataKey="product" width={115} tick={{ fontSize: 10, fill: '#111C14' }} />
+                          <Tooltip />
+                          <Bar dataKey="revenue" name="Revenue (INR)" fill="#15803D" radius={[0, 4, 4, 0]} />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <h4 className="text-xs font-semibold text-[#111C14] mb-3">Customer Sentiment Distribution</h4>
+                  {sentimentTotal === 0 ? (
+                    <div className="h-60 border border-dashed border-[#E2EAE3] rounded-lg flex items-center justify-center text-xs text-[#6B7F71]">
+                      No customer feedback recorded this week.
+                    </div>
+                  ) : (
+                    <div className="h-60">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <PieChart>
+                          <Pie
+                            data={data.sentimentDistribution}
+                            dataKey="value"
+                            nameKey="name"
+                            cx="50%"
+                            cy="50%"
+                            innerRadius={44}
+                            outerRadius={76}
+                            paddingAngle={2}
+                          >
+                            {data.sentimentDistribution.map((entry: any) => (
+                              <Cell key={entry.name} fill={SENTIMENT_COLORS[entry.name] || '#166534'} />
+                            ))}
+                          </Pie>
+                          <Tooltip />
+                          <Legend wrapperStyle={{ fontSize: 11 }} />
+                        </PieChart>
+                      </ResponsiveContainer>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-col justify-between gap-3 border border-[#E2EAE3] rounded-xl p-4 bg-[#FAFDFB]">
+                  <div className="space-y-3">
+                    <h4 className="text-xs font-semibold text-[#111C14]">Sentiment &amp; Complaints Split</h4>
+                    <div className="grid grid-cols-2 gap-2.5 text-xs">
+                      <div className="p-3 rounded-lg bg-white border border-[#BBF7D0]">
+                        <div className="text-[11px] text-[#526658]">Positive Taste / Praise</div>
+                        <div className="mt-1 text-lg font-bold font-mono tabular-nums text-[#166534]">
+                          {k.positiveFeedback || 0}
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-lg bg-white border border-[#FECACA]">
+                        <div className="text-[11px] text-[#526658]">Product Complaints</div>
+                        <div className="mt-1 text-lg font-bold font-mono tabular-nums text-[#DC2626]">
+                          {productComplaints.totalComplaints || 0}
+                        </div>
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-[#526658] leading-relaxed">
+                      Product issues and negative complaints are isolated from positive taste feedback so teams can inspect quality, packaging, price, and availability gaps directly.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setAnalyticsTab('complaints')}
+                    className="w-full min-h-[40px] px-3.5 py-2 rounded-lg border border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C] text-xs font-semibold flex items-center justify-between gap-2 hover:bg-[#FEE2E2] cursor-pointer"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <ShieldAlert className="w-4 h-4 shrink-0" />
+                      Open Dedicated Product Complaints
+                    </span>
+                    <ArrowRight className="w-4 h-4 shrink-0" />
+                  </button>
+                </div>
+              </div>
+
+              {data.productSales && data.productSales.length > 0 && (
+                <div className="border border-[#E2EAE3] rounded-lg overflow-hidden">
+                  <div className="px-4 py-2.5 bg-[#F8FAF8] border-b border-[#E2EAE3] text-xs font-semibold text-[#111C14]">
+                    SKU-Wise Sales Breakdown
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-[#FAFDFB] text-[#526658] border-b border-[#E2EAE3]">
+                        <tr>
+                          <th className="py-2 px-4 font-medium">Product SKU</th>
+                          <th className="py-2 px-3 font-medium text-right">Units Sold</th>
+                          <th className="py-2 px-3 font-medium text-right">Avg Revenue / Unit</th>
+                          <th className="py-2 px-4 font-medium text-right">Total Revenue</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#E2EAE3]">
+                        {data.productSales.map((p: any) => {
+                          const units = Number(p.units || 0);
+                          const rev = Number(p.revenue || 0);
+                          return (
+                            <tr key={p.product} className="hover:bg-[#FAFDFB]">
+                              <td className="py-2 px-4 font-medium text-[#111C14]">{p.product}</td>
+                              <td className="py-2 px-3 text-right font-mono tabular-nums text-[#526658]">
+                                {units.toLocaleString('en-IN')}
+                              </td>
+                              <td className="py-2 px-3 text-right font-mono tabular-nums text-[#526658]">
+                                {units > 0 ? `INR ${Math.round(rev / units).toLocaleString('en-IN')}` : '-'}
+                              </td>
+                              <td className="py-2 px-4 text-right font-mono tabular-nums font-semibold text-[#166534]">
+                                INR {rev.toLocaleString('en-IN')}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {analyticsTab === 'complaints' && (
+            <div className="space-y-6">
+              {/* Complaints KPI Strip */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="p-3.5 rounded-lg border border-[#FECACA] bg-[#FEF2F2]">
+                  <div className="text-[11px] font-medium text-[#991B1B]">Total Complaints</div>
+                  <div className="mt-1 text-lg font-bold font-mono tabular-nums text-[#B91C1C]">
+                    {productComplaints.totalComplaints || 0}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-lg border border-[#FDE68A] bg-[#FFFBEB]">
+                  <div className="text-[11px] font-medium text-[#92400E]">Open Backlog</div>
+                  <div className="mt-1 text-lg font-bold font-mono tabular-nums text-[#B45309]">
+                    {productComplaints.openComplaints || 0}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-lg border border-[#E2EAE3] bg-[#FAFDFB]">
+                  <div className="text-[11px] text-[#526658]">Most Flagged Product</div>
+                  <div className="mt-1 text-sm font-bold text-[#111C14] truncate">
+                    {productComplaints.byProduct?.[0]?.product || 'None'}
+                  </div>
+                  <div className="text-[11px] font-mono text-[#6B7F71]">
+                    {productComplaints.byProduct?.[0]?.total || 0} complaint
+                    {productComplaints.byProduct?.[0]?.total === 1 ? '' : 's'}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-lg border border-[#E2EAE3] bg-[#FAFDFB]">
+                  <div className="text-[11px] text-[#526658]">Top Issue Category</div>
+                  <div className="mt-1 text-sm font-bold text-[#111C14] truncate">
+                    {productComplaints.byCategory?.[0]?.category || 'None'}
+                  </div>
+                  <div className="text-[11px] font-mono text-[#6B7F71]">
+                    {productComplaints.byCategory?.[0]?.count || 0} report
+                    {productComplaints.byCategory?.[0]?.count === 1 ? '' : 's'}
+                  </div>
+                </div>
+              </div>
+
+              {/* Complaints Charts */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div>
+                  <h4 className="text-xs font-semibold text-[#111C14] mb-3 flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 text-[#DC2626]" />
+                    Complaints by Product (Total vs High/Critical)
+                  </h4>
+                  {!productComplaints.byProduct || productComplaints.byProduct.length === 0 ? (
+                    <div className="h-60 border border-dashed border-[#E2EAE3] rounded-lg flex items-center justify-center text-xs text-[#6B7F71]">
+                      Zero product complaints logged in this week.
+                    </div>
+                  ) : (
+                    <div className="h-60">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={productComplaints.byProduct} layout="vertical" margin={{ left: 16 }}>
+                          <CartesianGrid strokeDasharray="3 3" stroke="#E2EAE3" />
+                          <XAxis type="number" allowDecimals={false} tick={{ fontSize: 10, fill: '#526658' }} />
+                          <YAxis type="category" dataKey="product" width={120} tick={{ fontSize: 10, fill: '#111C14' }} />
+                          <Tooltip />
+                          <Legend wrapperStyle={{ fontSize: 11 }} />
+                          <Bar dataKey="total" name="Total Complaints" fill="#EA580C" radius={[0, 4, 4, 0]} />
+                          <Bar dataKey="highSeverityCount" name="High / Critical" fill="#DC2626" radius={[0, 4, 4, 0]} />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <h4 className="text-xs font-semibold text-[#111C14] mb-3">
+                    Complaints by Issue Category
+                  </h4>
+                  {!productComplaints.byCategory || productComplaints.byCategory.length === 0 ? (
+                    <div className="h-60 border border-dashed border-[#E2EAE3] rounded-lg flex items-center justify-center text-xs text-[#6B7F71]">
+                      No complaint categories recorded this week.
+                    </div>
+                  ) : (
+                    <div className="h-60">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={productComplaints.byCategory}>
+                          <CartesianGrid strokeDasharray="3 3" stroke="#E2EAE3" />
+                          <XAxis dataKey="category" tick={{ fontSize: 10, fill: '#526658' }} />
+                          <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#526658' }} />
+                          <Tooltip />
+                          <Bar dataKey="count" name="Complaints" radius={[4, 4, 0, 0]}>
+                            {productComplaints.byCategory.map((_: any, i: number) => (
+                              <Cell key={i} fill={CHART_GREENS[i % CHART_GREENS.length]} />
+                            ))}
+                          </Bar>
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Product-Wise Complaint Scorecard Table */}
+              {productComplaints.byProduct && productComplaints.byProduct.length > 0 && (
+                <div className="border border-[#E2EAE3] rounded-lg overflow-hidden">
+                  <div className="px-4 py-2.5 bg-[#F8FAF8] border-b border-[#E2EAE3] text-xs font-semibold text-[#111C14]">
+                    Product-Wise Complaint Scorecard
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-[#FAFDFB] text-[#526658] border-b border-[#E2EAE3]">
+                        <tr>
+                          <th className="py-2.5 px-4 font-medium">Product</th>
+                          <th className="py-2.5 px-3 font-medium text-right">Total</th>
+                          <th className="py-2.5 px-3 font-medium text-right">Negative</th>
+                          <th className="py-2.5 px-3 font-medium text-right">High / Critical</th>
+                          <th className="py-2.5 px-3 font-medium text-right">Open</th>
+                          <th className="py-2.5 px-4 font-medium">Top Issue Category</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#E2EAE3]">
+                        {productComplaints.byProduct.map((item: any) => (
+                          <tr key={item.product} className="hover:bg-[#FAFDFB]">
+                            <td className="py-2.5 px-4 font-semibold text-[#111C14]">{item.product}</td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-[#B91C1C]">
+                              {item.total}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#526658]">
+                              {item.negativeCount}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#DC2626] font-semibold">
+                              {item.highSeverityCount}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#B45309]">
+                              {item.openCount}
+                            </td>
+                            <td className="py-2.5 px-4">
+                              <span className="inline-block px-2 py-0.5 rounded border border-[#E2EAE3] bg-[#FAFDFB] text-[11px] font-medium text-[#111C14]">
+                                {item.topCategory}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* Actionable Recent Complaints Feed */}
+              <div className="border border-[#E2EAE3] rounded-lg overflow-hidden">
+                <div className="px-4 py-2.5 bg-[#F8FAF8] border-b border-[#E2EAE3] flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-[#111C14]">
+                    Recent Product Complaints Feed ({recentComplaintsList.length})
+                  </span>
+                  <span className="text-[11px] text-[#6B7F71]">
+                    Click any complaint to inspect customer mobile &amp; event context.
+                  </span>
+                </div>
+                {recentComplaintsList.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-[#6B7F71]">
+                    No product complaints logged in this week.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[#E2EAE3] text-xs">
+                    {recentComplaintsList.map((c) => {
+                      const phone = feedbackContacts[c.id];
+                      return (
+                        <div
+                          key={c.id}
+                          onClick={() => handleOpenFeedbackDetail(c)}
+                          className="p-3.5 hover:bg-[#FAFDFB] cursor-pointer space-y-1.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono font-semibold text-[#166534]">
+                                {c.feedbackCode || 'FB'}
+                              </span>
+                              <span className="font-semibold text-[#111C14]">{c.product}</span>
+                              <span className="px-1.5 py-0.5 rounded border border-[#E2EAE3] bg-[#F8FAF8] text-[10px] font-medium text-[#526658]">
+                                {c.category}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <span className="px-1.5 py-0.5 rounded border border-[#FECACA] bg-[#FEF2F2] text-[10px] font-semibold text-[#B91C1C]">
+                                {c.severity} · {c.resolutionStatus || 'Open'}
+                              </span>
+                            </div>
+                          </div>
+                          <p className="text-[#111C14] leading-relaxed">{c.feedbackText}</p>
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#6B7F71]">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span>
+                                {c.customerName || 'Anonymous'} · {c.eventName || 'Event'} ({c.eventCode}) · By{' '}
+                                {c.actorName}
+                              </span>
+                              {phone && (
+                                <a
+                                  href={`tel:${phone}`}
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#E8F5ED] border border-[#BFE3CD] text-[#166534] font-mono font-semibold hover:underline"
+                                >
+                                  <Phone className="w-3 h-3" />
+                                  {phone}
+                                </a>
+                              )}
+                            </div>
+                            <span className="font-mono tabular-nums">{c.feedbackDate}</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {analyticsTab === 'locations' && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <div>
+                <h4 className="text-xs font-semibold text-[#111C14] mb-3">Location-Wise Performance</h4>
+                {!data.locationPerformance || data.locationPerformance.length === 0 ? (
+                  <div className="h-60 border border-dashed border-[#E2EAE3] rounded-lg flex items-center justify-center text-xs text-[#6B7F71]">
+                    No location metrics recorded this week.
+                  </div>
+                ) : (
+                  <div className="h-60">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={data.locationPerformance}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#E2EAE3" />
+                        <XAxis dataKey="location" tick={{ fontSize: 10, fill: '#526658' }} />
+                        <YAxis tick={{ fontSize: 11, fill: '#526658' }} />
+                        <Tooltip />
+                        <Legend wrapperStyle={{ fontSize: 11 }} />
+                        <Bar dataKey="revenue" name="Revenue (INR)" fill="#166534" radius={[4, 4, 0, 0]} />
+                        <Bar dataKey="footfall" name="Footfall" fill="#EAB308" radius={[4, 4, 0, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <h4 className="text-xs font-semibold text-[#111C14] mb-3">POC Event Execution</h4>
+                {!data.teamExecution || data.teamExecution.length === 0 ? (
+                  <div className="h-60 border border-dashed border-[#E2EAE3] rounded-lg flex items-center justify-center text-xs text-[#6B7F71]">
+                    No POC execution data recorded this week.
+                  </div>
+                ) : (
+                  <div className="h-60">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={data.teamExecution}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#E2EAE3" />
+                        <XAxis dataKey="leader" tick={{ fontSize: 11, fill: '#526658' }} />
+                        <YAxis tick={{ fontSize: 11, fill: '#526658' }} />
+                        <Tooltip />
+                        <Legend wrapperStyle={{ fontSize: 11 }} />
+                        <Bar dataKey="footfall" name="Footfall" fill="#0F3D22" radius={[4, 4, 0, 0]} />
+                        <Bar dataKey="samples" name="Samples" fill="#16A34A" radius={[4, 4, 0, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        /* Focused Single-Tab View */
+        <div className="bg-white border border-[#E2EAE3] rounded-xl overflow-hidden text-xs">
+          {/* Drilldown Header */}
+          <div className="px-4 sm:px-5 py-3.5 border-b border-[#E2EAE3] bg-[#FAFDFB] flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setActiveKpiTab(null)}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 border border-[#E2EAE3] bg-white rounded-lg text-xs font-medium text-[#111C14] hover:bg-[#F3F7F4] cursor-pointer whitespace-nowrap"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Weekly Analytics
+              </button>
+              <h3 className="text-sm font-semibold text-[#111C14]">
+                {activeKpiTab === 'events' && `Events Conducted This Week (${weekEvents.length})`}
+                {activeKpiTab === 'reach' && 'Reach, Sampling & Product Trials This Week'}
+                {activeKpiTab === 'sales' && 'Sales & App Wallet Revenue This Week'}
+                {activeKpiTab === 'feedback' && `Customer Feedback This Week (${weekFeedbackList.length})`}
+                {activeKpiTab === 'coupons' && `Farm Visit Coupons Issued This Week (${k.totalCouponsGiven || 0})`}
+              </h3>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {activeKpiTab === 'events' && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('events')}
+                  className="text-xs font-medium text-[#166534] hover:underline flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  Open All Events <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              )}
+              {(activeKpiTab === 'sales' || activeKpiTab === 'coupons') && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('sales')}
+                  className="text-xs font-medium text-[#166534] hover:underline flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  Open Sales, Coupons &amp; App <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              )}
+              {activeKpiTab === 'feedback' && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('feedback')}
+                  className="text-xs font-medium text-[#166534] hover:underline flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  Open Customer Feedback <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
           </div>
-          <div className="hidden md:block overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-[#F8FAF8] text-[#526658] border-b border-[#E2EAE3]">
-                <tr>
-                  <th className="py-2.5 px-4 font-medium">Code / FM #</th>
-                  <th className="py-2.5 px-4 font-medium">Event Name</th>
-                  <th className="py-2.5 px-4 font-medium">POC</th>
-                  <th className="py-2.5 px-4 font-medium">Team Allotted</th>
-                  <th className="py-2.5 px-4 font-medium">Date</th>
-                  <th className="py-2.5 px-4 font-medium text-right">Footfall</th>
-                  <th className="py-2.5 px-4 font-medium">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#E2EAE3]">
-                {data.recentEvents.map((ev: BtlEvent) => {
-                  const fmCode = ev.fmNumber || ev.smNumber;
-                  return (
-                    <tr
-                      key={ev.id}
-                      onClick={() => onNavigate('event-details', ev.id)}
-                      className="hover:bg-[#F8FAF8] cursor-pointer transition-colors"
+
+          {/* TAB: EVENTS THIS WEEK */}
+          {activeKpiTab === 'events' && (
+            <div>
+              {weekEvents.length === 0 ? (
+                <div className="p-8 text-center text-[#526658] space-y-3">
+                  <div>No BTL events scheduled or conducted in the current week yet.</div>
+                  {isFullTimer && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('create-event')}
+                      className="px-4 py-2 bg-[#166534] text-white rounded-lg font-medium cursor-pointer"
                     >
-                      <td className="py-2.5 px-4 whitespace-nowrap">
-                        <div className="font-mono text-[#166534] font-medium">{ev.eventCode}</div>
-                        {fmCode && <div className="font-mono text-[11px] text-[#526658]">FM {fmCode}</div>}
-                      </td>
-                      <td className="py-2.5 px-4 font-medium text-[#111C14]">{ev.name}</td>
-                      <td className="py-2.5 px-4 text-[#526658]">{ev.pocName || ev.teamLeaderName}</td>
-                      <td className="py-2.5 px-4 text-[#526658] max-w-[220px] truncate">
-                        {Array.isArray(ev.assignedMemberNames) && ev.assignedMemberNames.length > 0
-                          ? ev.assignedMemberNames.join(', ')
-                          : '—'}
-                      </td>
-                      <td className="py-2.5 px-4 font-mono tabular-nums text-[#526658]">{ev.eventDate}</td>
-                      <td className="py-2.5 px-4 font-mono tabular-nums text-right text-[#111C14]">{ev.actualFootfall}</td>
-                      <td className="py-2.5 px-4 font-medium text-[#111C14]">{ev.status}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                      Schedule Event
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <>
+                  {/* Mobile cards */}
+                  <div className="md:hidden divide-y divide-[#E2EAE3]">
+                    {weekEvents.map((ev) => {
+                      const fmCode = ev.fmNumber || ev.smNumber;
+                      return (
+                        <div
+                          key={ev.id}
+                          onClick={() => onNavigate('event-details', ev.id)}
+                          className="p-4 space-y-1.5 active:bg-[#F8FAF8] cursor-pointer"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono font-semibold text-[#166534]">
+                              {ev.eventCode}
+                              {fmCode ? ` · FM ${fmCode}` : ''}
+                            </span>
+                            <span className="font-mono text-[11px] font-medium text-[#111C14]">
+                              {ev.status}
+                            </span>
+                          </div>
+                          <div className="text-sm font-semibold text-[#111C14]">{ev.name}</div>
+                          <div className="text-[11px] text-[#526658]">
+                            {ev.category} · {ev.venueName || ev.location}
+                          </div>
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#526658] font-mono tabular-nums">
+                            <span>POC: {ev.pocName || ev.teamLeaderName}</span>
+                            <span>
+                              {ev.eventDate} · {ev.actualFootfall} reach · {ev.samplesDistributed} samples
+                            </span>
+                          </div>
+                          {Array.isArray(ev.assignedMemberNames) && ev.assignedMemberNames.length > 0 && (
+                            <div className="text-[11px] text-[#6B7F71] truncate">
+                              Team: {ev.assignedMemberNames.join(', ')}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Desktop table */}
+                  <div className="hidden md:block overflow-x-auto">
+                    <table className="w-full text-left">
+                      <thead className="bg-[#F8FAF8] text-[#526658] border-b border-[#E2EAE3]">
+                        <tr>
+                          <th className="py-2.5 px-4 font-medium">Code / FM #</th>
+                          <th className="py-2.5 px-4 font-medium">Event Name &amp; Channel</th>
+                          <th className="py-2.5 px-4 font-medium">Location / Venue</th>
+                          <th className="py-2.5 px-4 font-medium">POC &amp; Team</th>
+                          <th className="py-2.5 px-4 font-medium">Date</th>
+                          <th className="py-2.5 px-3 font-medium text-right">Footfall</th>
+                          <th className="py-2.5 px-3 font-medium text-right">Samples</th>
+                          <th className="py-2.5 px-4 font-medium">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#E2EAE3]">
+                        {weekEvents.map((ev) => {
+                          const fmCode = ev.fmNumber || ev.smNumber;
+                          return (
+                            <tr
+                              key={ev.id}
+                              onClick={() => onNavigate('event-details', ev.id)}
+                              className="hover:bg-[#F8FAF8] cursor-pointer transition-colors"
+                            >
+                              <td className="py-2.5 px-4 whitespace-nowrap">
+                                <div className="font-mono text-[#166534] font-semibold">{ev.eventCode}</div>
+                                {fmCode && <div className="font-mono text-[11px] text-[#526658]">FM {fmCode}</div>}
+                              </td>
+                              <td className="py-2.5 px-4">
+                                <div className="font-medium text-[#111C14]">{ev.name}</div>
+                                <div className="text-[11px] text-[#6B7F71]">{ev.category}</div>
+                              </td>
+                              <td className="py-2.5 px-4 text-[#526658]">
+                                <div>{ev.location}</div>
+                                {ev.venueName && ev.venueName !== ev.location && (
+                                  <div className="text-[11px] text-[#6B7F71] truncate max-w-[200px]">{ev.venueName}</div>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-4 text-[#526658]">
+                                <div className="font-medium text-[#111C14]">{ev.pocName || ev.teamLeaderName}</div>
+                                {Array.isArray(ev.assignedMemberNames) && ev.assignedMemberNames.length > 0 && (
+                                  <div className="text-[11px] text-[#6B7F71] max-w-[200px] truncate">
+                                    {ev.assignedMemberNames.join(', ')}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-4 font-mono tabular-nums text-[#526658] whitespace-nowrap">
+                                {ev.eventDate}
+                              </td>
+                              <td className="py-2.5 px-3 font-mono tabular-nums text-right text-[#111C14]">
+                                {Number(ev.actualFootfall || 0).toLocaleString('en-IN')}
+                              </td>
+                              <td className="py-2.5 px-3 font-mono tabular-nums text-right text-[#526658]">
+                                {Number(ev.samplesDistributed || 0).toLocaleString('en-IN')}
+                              </td>
+                              <td className="py-2.5 px-4 font-medium text-[#111C14] whitespace-nowrap">
+                                {ev.status}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {/* TAB: REACH & SAMPLES */}
+          {activeKpiTab === 'reach' && (
+            <div className="p-4 sm:p-5 space-y-5">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="p-3.5 rounded-lg border border-[#E2EAE3] bg-[#FAFDFB]">
+                  <div className="text-[11px] text-[#526658]">Consumers Reached</div>
+                  <div className="mt-1 text-lg font-bold font-mono tabular-nums text-[#111C14]">
+                    {Number(k.totalConsumersReached || 0).toLocaleString('en-IN')}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-lg border border-[#E2EAE3] bg-[#FAFDFB]">
+                  <div className="text-[11px] text-[#526658]">Samples Distributed</div>
+                  <div className="mt-1 text-lg font-bold font-mono tabular-nums text-[#166534]">
+                    {Number(k.totalSamplesDistributed || 0).toLocaleString('en-IN')}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-lg border border-[#E2EAE3] bg-[#FAFDFB]">
+                  <div className="text-[11px] text-[#526658]">Product Trials</div>
+                  <div className="mt-1 text-lg font-bold font-mono tabular-nums text-[#111C14]">
+                    {Number(k.totalTrials || 0).toLocaleString('en-IN')}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-lg border border-[#E2EAE3] bg-[#FAFDFB]">
+                  <div className="text-[11px] text-[#526658]">Trial Conversions</div>
+                  <div className="mt-1 text-lg font-bold font-mono tabular-nums text-[#166534]">
+                    {totalTrialsConverted.toLocaleString('en-IN')}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <h4 className="font-semibold text-[#111C14] mb-2.5">
+                  Reach &amp; Sampling Breakdown by Event
+                </h4>
+                {weekEvents.length === 0 ? (
+                  <div className="p-4 border border-[#E2EAE3] rounded-lg text-[#6B7F71]">
+                    No events recorded this week yet.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto border border-[#E2EAE3] rounded-lg">
+                    <table className="w-full text-left">
+                      <thead className="bg-[#F8FAF8] text-[#526658] border-b border-[#E2EAE3]">
+                        <tr>
+                          <th className="py-2.5 px-4 font-medium">Event</th>
+                          <th className="py-2.5 px-3 font-medium">Location</th>
+                          <th className="py-2.5 px-3 font-medium text-right">Footfall</th>
+                          <th className="py-2.5 px-4 font-medium text-right">Samples Distributed</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#E2EAE3]">
+                        {weekEvents.map((ev) => (
+                          <tr
+                            key={ev.id}
+                            onClick={() => onNavigate('event-details', ev.id)}
+                            className="hover:bg-[#F8FAF8] cursor-pointer"
+                          >
+                            <td className="py-2.5 px-4">
+                              <div className="font-medium text-[#111C14]">{ev.name}</div>
+                              <div className="text-[11px] font-mono text-[#166534]">{ev.eventCode}</div>
+                            </td>
+                            <td className="py-2.5 px-3 text-[#526658]">{ev.location}</td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-[#111C14]">
+                              {Number(ev.actualFootfall || 0).toLocaleString('en-IN')}
+                            </td>
+                            <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#166534] font-semibold">
+                              {Number(ev.samplesDistributed || 0).toLocaleString('en-IN')}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {weekTrialsList.length > 0 && (
+                <div>
+                  <h4 className="font-semibold text-[#111C14] mb-2.5">
+                    Logged Product Trials ({weekTrialsList.length})
+                  </h4>
+                  <div className="overflow-x-auto border border-[#E2EAE3] rounded-lg">
+                    <table className="w-full text-left">
+                      <thead className="bg-[#F8FAF8] text-[#526658] border-b border-[#E2EAE3]">
+                        <tr>
+                          <th className="py-2.5 px-4 font-medium">Product</th>
+                          <th className="py-2.5 px-3 font-medium">Event</th>
+                          <th className="py-2.5 px-3 font-medium text-right">Trials</th>
+                          <th className="py-2.5 px-3 font-medium text-right">Converted</th>
+                          <th className="py-2.5 px-4 font-medium text-right">Date</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#E2EAE3]">
+                        {weekTrialsList.map((t) => (
+                          <tr key={t.id} className="hover:bg-[#FAFDFB]">
+                            <td className="py-2.5 px-4 font-medium text-[#111C14]">{t.productName}</td>
+                            <td className="py-2.5 px-3 text-[#526658]">{t.eventName || 'Event'}</td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#111C14]">
+                              {t.trialsCount}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#166534] font-semibold">
+                              {t.convertedCount}
+                            </td>
+                            <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#6B7F71]">
+                              {t.trialDate}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB: SALES & APP REVENUE */}
+          {activeKpiTab === 'sales' && (
+            <div className="p-4 sm:p-5 space-y-5">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="p-3.5 rounded-lg border border-[#BBF7D0] bg-[#F0F7F2]">
+                  <div className="text-[11px] text-[#166534] font-medium">Combined Revenue</div>
+                  <div className="mt-1 text-lg font-bold font-mono tabular-nums text-[#166534]">
+                    INR {combinedSalesAndRecharge.toLocaleString('en-IN')}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-lg border border-[#E2EAE3] bg-[#FAFDFB]">
+                  <div className="text-[11px] text-[#526658]">Direct Product Sales</div>
+                  <div className="mt-1 text-lg font-bold font-mono tabular-nums text-[#111C14]">
+                    INR {Number(k.totalSalesGenerated || 0).toLocaleString('en-IN')}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-lg border border-[#E2EAE3] bg-[#FAFDFB]">
+                  <div className="text-[11px] text-[#526658]">App Wallet Recharges</div>
+                  <div className="mt-1 text-lg font-bold font-mono tabular-nums text-[#111C14]">
+                    INR {Number(k.totalRechargeAmount || 0).toLocaleString('en-IN')}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-lg border border-[#E2EAE3] bg-[#FAFDFB]">
+                  <div className="text-[11px] text-[#526658]">App Installs</div>
+                  <div className="mt-1 text-lg font-bold font-mono tabular-nums text-[#111C14]">
+                    {Number(k.totalAppInstalls || 0)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                {/* Product Sales Log */}
+                <div className="border border-[#E2EAE3] rounded-lg overflow-hidden">
+                  <div className="px-4 py-2.5 bg-[#F8FAF8] border-b border-[#E2EAE3] font-semibold text-[#111C14]">
+                    Product Sales Entries ({weekSalesList.length})
+                  </div>
+                  {weekSalesList.length === 0 ? (
+                    <div className="p-4 text-[#6B7F71]">No direct product sales recorded this week.</div>
+                  ) : (
+                    <div className="divide-y divide-[#E2EAE3] max-h-80 overflow-y-auto">
+                      {weekSalesList.map((s) => (
+                        <div
+                          key={s.id}
+                          onClick={() => s.eventId && onNavigate('event-details', s.eventId)}
+                          className="p-3 flex items-center justify-between gap-3 hover:bg-[#FAFDFB] cursor-pointer"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-medium text-[#111C14] truncate">{s.productName}</div>
+                            <div className="text-[11px] text-[#6B7F71] truncate">
+                              {s.eventName || 'Event'} · {s.unitsSold} units · {s.salesDate}
+                            </div>
+                          </div>
+                          <div className="font-mono font-bold text-[#166534] tabular-nums shrink-0">
+                            INR {Number(s.totalRevenue || 0).toLocaleString('en-IN')}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* App Recharges Log */}
+                <div className="border border-[#E2EAE3] rounded-lg overflow-hidden">
+                  <div className="px-4 py-2.5 bg-[#F8FAF8] border-b border-[#E2EAE3] font-semibold text-[#111C14]">
+                    App Wallet Recharges ({weekRechargesList.length})
+                  </div>
+                  {weekRechargesList.length === 0 ? (
+                    <div className="p-4 text-[#6B7F71]">No app installs or recharges logged this week.</div>
+                  ) : (
+                    <div className="divide-y divide-[#E2EAE3] max-h-80 overflow-y-auto">
+                      {weekRechargesList.map((r) => (
+                        <div
+                          key={r.id}
+                          onClick={() => r.eventId && onNavigate('event-details', r.eventId)}
+                          className="p-3 flex items-center justify-between gap-3 hover:bg-[#FAFDFB] cursor-pointer"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-medium text-[#111C14] truncate">
+                              {r.customerName || 'Customer'}
+                              {r.mobileMasked ? ` · ${r.mobileMasked}` : ''} ·{' '}
+                              {r.appInstalled ? 'Installed' : 'Existing'}
+                            </div>
+                            <div className="text-[11px] text-[#6B7F71] truncate">
+                              {r.eventName || 'Event'} · By {r.recordedByName} · {r.rechargeDate}
+                            </div>
+                          </div>
+                          <div className="font-mono font-bold text-[#166534] tabular-nums shrink-0">
+                            INR {Number(r.rechargeAmount || 0).toLocaleString('en-IN')}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB: CUSTOMER FEEDBACK */}
+          {activeKpiTab === 'feedback' && (
+            <div className="p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1 p-1 bg-[#F3F7F4] border border-[#E2EAE3] rounded-lg">
+                  {(['ALL', 'Positive', 'Neutral', 'Negative'] as const).map((sent) => (
+                    <button
+                      key={sent}
+                      type="button"
+                      onClick={() => setFeedbackFilter(sent)}
+                      className={`px-3 py-1 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap ${
+                        feedbackFilter === sent
+                          ? 'bg-[#166534] text-white'
+                          : 'text-[#526658] hover:text-[#111C14]'
+                      }`}
+                    >
+                      {sent === 'ALL' ? `All (${weekFeedbackList.length})` : sent}
+                    </button>
+                  ))}
+                </div>
+                <span className="font-mono tabular-nums text-[11px] text-[#526658]">
+                  {k.positiveFeedback} positive · {k.neutralFeedback || 0} neutral · {k.negativeFeedback} negative
+                </span>
+              </div>
+
+              {filteredFeedbackList.length === 0 ? (
+                <div className="p-6 border border-[#E2EAE3] rounded-lg text-center text-[#6B7F71]">
+                  No customer feedback matching this sentiment in the current week.
+                </div>
+              ) : (
+                <div className="divide-y divide-[#E2EAE3] border border-[#E2EAE3] rounded-lg">
+                  {filteredFeedbackList.map((f) => {
+                    const phone = feedbackContacts[f.id];
+                    return (
+                      <div
+                        key={f.id}
+                        onClick={() => handleOpenFeedbackDetail(f)}
+                        className="p-3.5 hover:bg-[#FAFDFB] cursor-pointer space-y-1.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono font-semibold text-[#166534]">
+                              {f.feedbackCode || 'FB'}
+                            </span>
+                            <span className="font-semibold text-[#111C14]">{f.product}</span>
+                            <span className="text-[#526658]">· {f.category}</span>
+                          </div>
+                          <span
+                            className={`font-semibold ${
+                              f.sentiment === 'Positive'
+                                ? 'text-[#16A34A]'
+                                : f.sentiment === 'Negative'
+                                ? 'text-[#DC2626]'
+                                : 'text-[#526658]'
+                            }`}
+                          >
+                            {f.sentiment} ({f.severity})
+                          </span>
+                        </div>
+                        <p className="text-[#111C14] leading-relaxed">{f.feedbackText}</p>
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#6B7F71]">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span>
+                              {f.customerName || 'Anonymous'} · {f.eventName || 'Event'} ({f.location}) · By {f.actorName}
+                            </span>
+                            {phone && (
+                              <a
+                                href={`tel:${phone}`}
+                                onClick={(e) => e.stopPropagation()}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#E8F5ED] border border-[#BFE3CD] text-[#166534] font-mono font-semibold hover:underline"
+                              >
+                                <Phone className="w-3 h-3" />
+                                {phone}
+                              </a>
+                            )}
+                          </div>
+                          <span className="font-mono tabular-nums">{f.feedbackDate}</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB: FARM VISIT COUPONS */}
+          {activeKpiTab === 'coupons' && (
+            <div className="p-4 sm:p-5 space-y-4">
+              <div className="grid grid-cols-3 gap-3">
+                <div className="p-3.5 rounded-lg border border-[#E2EAE3] bg-[#FAFDFB]">
+                  <div className="text-[11px] text-[#526658]">Total Coupons</div>
+                  <div className="mt-1 text-lg font-bold font-mono tabular-nums text-[#166534]">
+                    {k.totalCouponsGiven || 0}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-lg border border-[#E2EAE3] bg-[#FAFDFB]">
+                  <div className="text-[11px] text-[#526658]">Families Reached</div>
+                  <div className="mt-1 text-lg font-bold font-mono tabular-nums text-[#111C14]">
+                    {k.totalCouponRecipients || 0}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-lg border border-[#E2EAE3] bg-[#FAFDFB]">
+                  <div className="text-[11px] text-[#526658]">Issued Today</div>
+                  <div className="mt-1 text-lg font-bold font-mono tabular-nums text-[#111C14]">
+                    {tm.todayCouponsGiven || 0}
+                  </div>
+                </div>
+              </div>
+
+              {weekCouponsList.length === 0 ? (
+                <div className="p-6 border border-[#E2EAE3] rounded-lg text-center text-[#6B7F71]">
+                  No Farm Visit Coupons issued this week yet.
+                </div>
+              ) : (
+                <div className="overflow-x-auto border border-[#E2EAE3] rounded-lg">
+                  <table className="w-full text-left">
+                    <thead className="bg-[#F8FAF8] text-[#526658] border-b border-[#E2EAE3]">
+                      <tr>
+                        <th className="py-2.5 px-4 font-medium">Customer &amp; Mobile</th>
+                        <th className="py-2.5 px-3 font-medium">Event</th>
+                        <th className="py-2.5 px-3 font-medium text-right">Coupons</th>
+                        <th className="py-2.5 px-3 font-medium">Preferred Visit Date</th>
+                        <th className="py-2.5 px-4 font-medium">Logged By</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E2EAE3]">
+                      {weekCouponsList.map((c) => (
+                        <tr
+                          key={c.id}
+                          onClick={() => c.eventId && onNavigate('event-details', c.eventId)}
+                          className="hover:bg-[#FAFDFB] cursor-pointer"
+                        >
+                          <td className="py-2.5 px-4">
+                            <div className="font-medium text-[#111C14]">
+                              {c.customerName || 'Family'}
+                            </div>
+                            <div className="text-[11px] font-mono text-[#6B7F71]">{c.mobileMasked}</div>
+                          </td>
+                          <td className="py-2.5 px-3 text-[#526658]">{c.eventName || 'Event'}</td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-[#166534]">
+                            {c.couponsCount}
+                          </td>
+                          <td className="py-2.5 px-3 font-mono tabular-nums text-[#111C14]">
+                            {c.preferredVisitDate || c.issuedDate}
+                          </td>
+                          <td className="py-2.5 px-4 text-[#526658]">{c.recordedByName}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {selectedFeedback && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setSelectedFeedback(null)}
+        >
+          <div
+            className="w-full max-w-md bg-white border border-[#E2EAE3] rounded-2xl shadow-xl overflow-hidden text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-[#E2EAE3] flex items-center justify-between gap-2">
+              <div>
+                <div className="font-mono text-[11px] font-semibold text-[#166534]">
+                  {selectedFeedback.feedbackCode || 'FB'}
+                </div>
+                <h4 className="font-display text-sm font-bold text-[#111C14]">
+                  Customer Feedback Details
+                </h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedFeedback(null)}
+                className="p-1.5 rounded-lg text-[#526658] hover:bg-[#F3F7F4] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-[#FAFDFB] border border-[#E2EAE3]">
+                <div>
+                  <div className="text-[11px] text-[#6B7F71]">Customer Name</div>
+                  <div className="mt-0.5 font-semibold text-[#111C14]">
+                    {selectedFeedback.customerName || 'Anonymous'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-[#6B7F71]">Mobile Number</div>
+                  {selectedFeedback.customerContact ? (
+                    <div className="mt-0.5 flex items-center gap-2 flex-wrap">
+                      <a
+                        href={`tel:${selectedFeedback.customerContact}`}
+                        className="inline-flex items-center gap-1 font-mono font-bold text-[#166534] hover:underline"
+                      >
+                        <Phone className="w-3.5 h-3.5" />
+                        {selectedFeedback.customerContact}
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (navigator.clipboard) {
+                            navigator.clipboard.writeText(selectedFeedback.customerContact).catch(() => {});
+                          }
+                          setCopiedPhone(true);
+                          setTimeout(() => setCopiedPhone(false), 1800);
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[#E2EAE3] bg-white text-[10px] font-medium cursor-pointer"
+                      >
+                        {copiedPhone ? <Check className="w-3 h-3 text-[#16A34A]" /> : <Copy className="w-3 h-3" />}
+                        {copiedPhone ? 'Copied' : 'Copy'}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="mt-0.5 text-[#6B7F71]">Not provided</div>
+                  )}
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5 text-[11px]">
+                <div>
+                  <span className="text-[#6B7F71]">Product:</span>{' '}
+                  <strong className="text-[#111C14]">{selectedFeedback.product}</strong>
+                </div>
+                <div>
+                  <span className="text-[#6B7F71]">Category:</span>{' '}
+                  <strong className="text-[#111C14]">{selectedFeedback.category}</strong>
+                </div>
+                <div>
+                  <span className="text-[#6B7F71]">Event:</span>{' '}
+                  <strong className="text-[#111C14]">{selectedFeedback.eventName || 'Event'}</strong>
+                </div>
+                <div>
+                  <span className="text-[#6B7F71]">Recorded By:</span>{' '}
+                  <strong className="text-[#111C14]">{selectedFeedback.actorName}</strong>
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-[#FAFDFB] border border-[#E2EAE3] text-[#111C14] leading-relaxed">
+                "{selectedFeedback.feedbackText}"
+              </div>
+              <div className="flex items-center justify-between pt-2 border-t border-[#E2EAE3]">
+                <span className="font-mono text-[11px] text-[#6B7F71]">{selectedFeedback.feedbackDate}</span>
+                {selectedFeedback.eventId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const evId = selectedFeedback.eventId;
+                      setSelectedFeedback(null);
+                      onNavigate('event-details', evId);
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#166534] text-white font-semibold cursor-pointer"
+                  >
+                    Open Event
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
         </div>
       )}

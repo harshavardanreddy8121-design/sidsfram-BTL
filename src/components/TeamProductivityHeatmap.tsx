@@ -494,34 +494,37 @@ export const TeamProductivityHeatmap: React.FC<TeamProductivityHeatmapProps> = (
       !b.attendanceRecords.some((a) => a.status === 'Present' || a.status === 'Late');
 
     if (hasAbsentOnly) {
-      return 'bg-[#FEE2E2] border-[#FCA5A5]';
+      return 'bg-[#FEE2E2] dark:bg-[#451A1E] border-[#FCA5A5] dark:border-[#991B1B]';
     }
     if (level === 0) {
-      if (b.isFuture) return 'bg-[#FAF9F4] border-[#ECEFEA]';
-      return 'bg-[#F1F5F2] border-[#E2EAE3]';
+      if (b.isFuture) return 'bg-[#FAF9F4] dark:bg-[#0B150F] border-[#ECEFEA] dark:border-[#182B20]';
+      return 'bg-[#F1F5F2] dark:bg-[#13241A] border-[#D7E2D8] dark:border-[#1F3528]';
     }
-    if (level === 1) return 'bg-[#DCFCE7] border-[#BBF7D0]';
-    if (level === 2) return 'bg-[#86EFAC] border-[#4ADE80]';
-    if (level === 3) return 'bg-[#22C55E] border-[#16A34A]';
-    return 'bg-[#166534] border-[#14532D]';
+    if (level === 1) return 'bg-[#DCFCE7] dark:bg-[#143D28] border-[#BBF7D0] dark:border-[#1D5437]';
+    if (level === 2) return 'bg-[#86EFAC] dark:bg-[#16653E] border-[#4ADE80] dark:border-[#228B56]';
+    if (level === 3) return 'bg-[#22C55E] dark:bg-[#059669] border-[#16A34A] dark:border-[#10B981]';
+    return 'bg-[#0D6E47] dark:bg-[#10B981] border-[#095436] dark:border-[#34D399]';
   };
 
   return (
-    <div className="bg-white border border-[#E2EAE3] rounded-xl overflow-hidden text-xs">
+    <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl overflow-hidden text-xs">
       {/* Header Toolbar */}
-      <div className="px-5 py-4 border-b border-[#E2EAE3] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+      <div className="px-4 sm:px-5 py-4 border-b border-[#D7E2D8] dark:border-[#1F3528] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-sm font-semibold text-[#111C14]">Team Member Productivity Heatmap</h3>
+            <h3 className="font-display text-sm font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
+              Team Member Productivity Heatmap
+            </h3>
             {selectedMember && (
-              <span className="text-xs text-[#526658]">
-                <span aria-hidden="true">·</span> {selectedMember.memberTier === 'Full-Timer' ? 'Marketing Executive' : 'Intern'}
+              <span className="text-xs text-[#425B4B] dark:text-[#A6C0B0]">
+                <span aria-hidden="true">·</span>{' '}
+                {selectedMember.memberTier === 'Full-Timer' ? 'Marketing Executive' : 'Intern'}
                 {' · '}
                 {selectedMember.region}
               </span>
             )}
           </div>
-          <div className="text-[11px] font-mono tabular-nums text-[#526658]">
+          <div className="text-[11px] font-mono tabular-nums text-[#425B4B] dark:text-[#A6C0B0]">
             {calendarMatrix.startMonday} to {calendarMatrix.endSunday} ({windowWeeks} weeks)
           </div>
         </div>
@@ -533,7 +536,7 @@ export const TeamProductivityHeatmap: React.FC<TeamProductivityHeatmapProps> = (
             value={selectedMember?.name || ''}
             onChange={(e) => onSelectMember(e.target.value)}
             disabled={loading || members.length === 0}
-            className="min-w-[200px] max-w-[260px] px-3 py-1.5 border border-[#E2EAE3] rounded-lg bg-white text-xs font-medium text-[#111C14] focus:outline-none focus:border-[#166534]"
+            className="min-w-[200px] max-w-[260px] px-3 py-1.5 min-h-[38px] border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-xs font-medium text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
           >
             {members.length === 0 ? (
               <option value="">No team members</option>
@@ -547,7 +550,7 @@ export const TeamProductivityHeatmap: React.FC<TeamProductivityHeatmapProps> = (
           </select>
 
           {/* Time Window Segmented Control */}
-          <div className="flex items-center gap-0.5 p-1 bg-[#EAEFEA] rounded-lg">
+          <div className="flex items-center gap-0.5 p-1 bg-[#EAEFEA] dark:bg-[#122219] border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl">
             {([8, 12, 26] as HeatmapWindowWeeks[]).map((w) => (
               <button
                 key={w}
@@ -556,8 +559,10 @@ export const TeamProductivityHeatmap: React.FC<TeamProductivityHeatmapProps> = (
                   setWindowWeeks(w);
                   setWeekOffset(0);
                 }}
-                className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  windowWeeks === w ? 'bg-white text-[#166534] shadow-xs font-semibold' : 'text-[#526658] hover:text-[#111C14]'
+                className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  windowWeeks === w
+                    ? 'bg-white dark:bg-[#193023] text-[#0D6E47] dark:text-[#34D399] shadow-xs font-semibold'
+                    : 'text-[#425B4B] dark:text-[#A6C0B0] hover:text-[#0C1C12] dark:hover:text-[#ECFDF4]'
                 }`}
               >
                 {w}W
@@ -571,7 +576,7 @@ export const TeamProductivityHeatmap: React.FC<TeamProductivityHeatmapProps> = (
               type="button"
               onClick={() => setWeekOffset((o) => o + 4)}
               title="Previous 4 weeks"
-              className="p-1.5 border border-[#E2EAE3] rounded-lg bg-white text-[#526658] hover:text-[#111C14] hover:bg-[#F8FAF8] cursor-pointer"
+              className="p-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#425B4B] dark:text-[#A6C0B0] hover:text-[#0C1C12] dark:hover:text-[#ECFDF4] hover:bg-[#F8FAF8] dark:hover:bg-[#15261D] cursor-pointer"
             >
               <ChevronLeft className="w-3.5 h-3.5" />
             </button>
@@ -580,7 +585,7 @@ export const TeamProductivityHeatmap: React.FC<TeamProductivityHeatmapProps> = (
               disabled={weekOffset === 0}
               onClick={() => setWeekOffset((o) => Math.max(0, o - 4))}
               title="Next 4 weeks"
-              className="p-1.5 border border-[#E2EAE3] rounded-lg bg-white text-[#526658] hover:text-[#111C14] hover:bg-[#F8FAF8] disabled:opacity-40 cursor-pointer"
+              className="p-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#425B4B] dark:text-[#A6C0B0] hover:text-[#0C1C12] dark:hover:text-[#ECFDF4] hover:bg-[#F8FAF8] dark:hover:bg-[#15261D] disabled:opacity-40 cursor-pointer"
             >
               <ChevronRight className="w-3.5 h-3.5" />
             </button>
@@ -590,7 +595,7 @@ export const TeamProductivityHeatmap: React.FC<TeamProductivityHeatmapProps> = (
                 onClick={onRefresh}
                 disabled={loading}
                 title="Refresh productivity data"
-                className="p-1.5 border border-[#E2EAE3] rounded-lg bg-white text-[#526658] hover:text-[#166534] hover:bg-[#F8FAF8] disabled:opacity-40 cursor-pointer"
+                className="p-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#425B4B] dark:text-[#A6C0B0] hover:text-[#0D6E47] dark:hover:text-[#34D399] hover:bg-[#F8FAF8] dark:hover:bg-[#15261D] disabled:opacity-40 cursor-pointer"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               </button>
@@ -603,56 +608,56 @@ export const TeamProductivityHeatmap: React.FC<TeamProductivityHeatmapProps> = (
         <div className="p-6 space-y-4">
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
             {[0, 1, 2, 3].map((i) => (
-              <div key={i} className="h-16 rounded-lg bg-[#F4F7F4] animate-pulse" />
+              <div key={i} className="h-16 rounded-xl bg-[#F4F7F4] dark:bg-[#122219] animate-pulse" />
             ))}
           </div>
-          <div className="h-36 rounded-lg bg-[#F4F7F4] animate-pulse" />
+          <div className="h-36 rounded-xl bg-[#F4F7F4] dark:bg-[#122219] animate-pulse" />
         </div>
       ) : !selectedMember ? (
-        <div className="p-8 text-center text-[#526658]">
+        <div className="p-8 text-center text-[#425B4B] dark:text-[#A6C0B0]">
           No team members found yet. Add team members above to track daily field productivity.
         </div>
       ) : (
-        <div className="p-5 space-y-5">
+        <div className="p-4 sm:p-5 space-y-5">
           {/* 4-Column Member KPI Summary Strip */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="p-3.5 rounded-lg border border-[#E2EAE3] bg-[#FAFDFB]">
-              <div className="text-[11px] text-[#526658]">Active Field Days</div>
-              <div className="mt-1 text-lg font-bold font-mono tabular-nums text-[#111C14]">
+            <div className="p-3.5 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219]">
+              <div className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">Active Field Days</div>
+              <div className="mt-1 text-lg font-bold font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">
                 {windowSummary.activeDays}
-                <span className="text-xs font-normal text-[#6B7F71]"> / {windowWeeks * 7}d</span>
+                <span className="text-xs font-normal text-[#617869] dark:text-[#7C9887]"> / {windowWeeks * 7}d</span>
               </div>
-              <div className="mt-0.5 text-[11px] font-mono tabular-nums text-[#526658]">
+              <div className="mt-0.5 text-[11px] font-mono tabular-nums text-[#425B4B] dark:text-[#A6C0B0]">
                 {windowSummary.presentDays} check-ins · {windowSummary.scheduledEventDays} event days
               </div>
             </div>
 
-            <div className="p-3.5 rounded-lg border border-[#E2EAE3] bg-[#FAFDFB]">
-              <div className="text-[11px] text-[#526658]">Sales Revenue</div>
-              <div className="mt-1 text-lg font-bold font-mono tabular-nums text-[#111C14]">
+            <div className="p-3.5 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219]">
+              <div className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">Sales Revenue</div>
+              <div className="mt-1 text-lg font-bold font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">
                 INR {windowSummary.totalSalesRevenue.toLocaleString('en-IN')}
               </div>
-              <div className="mt-0.5 text-[11px] font-mono tabular-nums text-[#526658]">
+              <div className="mt-0.5 text-[11px] font-mono tabular-nums text-[#425B4B] dark:text-[#A6C0B0]">
                 {windowSummary.totalUnitsSold.toLocaleString('en-IN')} units sold
               </div>
             </div>
 
-            <div className="p-3.5 rounded-lg border border-[#E2EAE3] bg-[#FAFDFB]">
-              <div className="text-[11px] text-[#526658]">Feedback &amp; Farm Coupons</div>
-              <div className="mt-1 text-lg font-bold font-mono tabular-nums text-[#111C14]">
+            <div className="p-3.5 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219]">
+              <div className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">Feedback &amp; Farm Coupons</div>
+              <div className="mt-1 text-lg font-bold font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">
                 {windowSummary.totalFeedback} / {windowSummary.totalCoupons}
               </div>
-              <div className="mt-0.5 text-[11px] font-mono tabular-nums text-[#526658]">
+              <div className="mt-0.5 text-[11px] font-mono tabular-nums text-[#425B4B] dark:text-[#A6C0B0]">
                 feedbacks · coupons issued
               </div>
             </div>
 
-            <div className="p-3.5 rounded-lg border border-[#E2EAE3] bg-[#FAFDFB]">
-              <div className="text-[11px] text-[#526658]">App Recharges &amp; Media</div>
-              <div className="mt-1 text-lg font-bold font-mono tabular-nums text-[#111C14]">
+            <div className="p-3.5 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219]">
+              <div className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">App Recharges &amp; Media</div>
+              <div className="mt-1 text-lg font-bold font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">
                 INR {windowSummary.totalRechargeAmount.toLocaleString('en-IN')}
               </div>
-              <div className="mt-0.5 text-[11px] font-mono tabular-nums text-[#526658]">
+              <div className="mt-0.5 text-[11px] font-mono tabular-nums text-[#425B4B] dark:text-[#A6C0B0]">
                 {windowSummary.totalAppInstalls} installs · {windowSummary.totalMedia} photos
               </div>
             </div>
@@ -660,7 +665,7 @@ export const TeamProductivityHeatmap: React.FC<TeamProductivityHeatmapProps> = (
 
           {/* Metric Lens Selector & Intensity Legend */}
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-1 p-1 bg-[#F3F7F4] rounded-lg w-fit">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-[#F3F6F3] dark:bg-[#122219] border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl w-fit">
               {[
                 { id: 'all', label: 'All Productivity' },
                 { id: 'participation', label: 'Event Participation' },
@@ -672,10 +677,10 @@ export const TeamProductivityHeatmap: React.FC<TeamProductivityHeatmapProps> = (
                   key={lens.id}
                   type="button"
                   onClick={() => setMetricLens(lens.id as HeatmapMetricLens)}
-                  className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     metricLens === lens.id
-                      ? 'bg-white text-[#166534] shadow-xs font-semibold'
-                      : 'text-[#526658] hover:text-[#111C14]'
+                      ? 'bg-white dark:bg-[#193023] text-[#0D6E47] dark:text-[#34D399] shadow-xs font-semibold'
+                      : 'text-[#425B4B] dark:text-[#A6C0B0] hover:text-[#0C1C12] dark:hover:text-[#ECFDF4]'
                   }`}
                 >
                   {lens.label}
@@ -683,13 +688,13 @@ export const TeamProductivityHeatmap: React.FC<TeamProductivityHeatmapProps> = (
               ))}
             </div>
 
-            <div className="flex items-center gap-2 text-[11px] text-[#526658]">
+            <div className="flex items-center gap-2 text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">
               <span>Less</span>
-              <span className="w-3.5 h-3.5 rounded-[3px] border border-[#E2EAE3] bg-[#F1F5F2] inline-block" />
-              <span className="w-3.5 h-3.5 rounded-[3px] border border-[#BBF7D0] bg-[#DCFCE7] inline-block" />
-              <span className="w-3.5 h-3.5 rounded-[3px] border border-[#4ADE80] bg-[#86EFAC] inline-block" />
-              <span className="w-3.5 h-3.5 rounded-[3px] border border-[#16A34A] bg-[#22C55E] inline-block" />
-              <span className="w-3.5 h-3.5 rounded-[3px] border border-[#14532D] bg-[#166534] inline-block" />
+              <span className="w-3.5 h-3.5 rounded-[3px] border border-[#D7E2D8] dark:border-[#1F3528] bg-[#F1F5F2] dark:bg-[#13241A] inline-block" />
+              <span className="w-3.5 h-3.5 rounded-[3px] border border-[#BBF7D0] dark:border-[#1D5437] bg-[#DCFCE7] dark:bg-[#143D28] inline-block" />
+              <span className="w-3.5 h-3.5 rounded-[3px] border border-[#4ADE80] dark:border-[#228B56] bg-[#86EFAC] dark:bg-[#16653E] inline-block" />
+              <span className="w-3.5 h-3.5 rounded-[3px] border border-[#16A34A] dark:border-[#10B981] bg-[#22C55E] dark:bg-[#059669] inline-block" />
+              <span className="w-3.5 h-3.5 rounded-[3px] border border-[#095436] dark:border-[#34D399] bg-[#0D6E47] dark:bg-[#10B981] inline-block" />
               <span>More</span>
             </div>
           </div>
@@ -697,7 +702,7 @@ export const TeamProductivityHeatmap: React.FC<TeamProductivityHeatmapProps> = (
           {/* Main Heatmap + Weekday Pattern Grid */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
             {/* Calendar Heatmap Matrix */}
-            <div className="xl:col-span-8 border border-[#E2EAE3] rounded-lg p-4 bg-[#FAFDFB] overflow-x-auto">
+            <div className="xl:col-span-8 border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl p-4 bg-[#FAFDFB] dark:bg-[#122219] overflow-x-auto">
               <div className="min-w-[460px]">
                 {/* Month Headers Row */}
                 <div className="flex items-center mb-1.5 pl-9">
@@ -708,7 +713,7 @@ export const TeamProductivityHeatmap: React.FC<TeamProductivityHeatmapProps> = (
                     {calendarMatrix.weeks.map((wk) => (
                       <div
                         key={wk.weekStart}
-                        className="text-[10px] font-medium text-[#526658] truncate h-4 leading-4"
+                        className="text-[10px] font-medium text-[#425B4B] dark:text-[#A6C0B0] truncate h-4 leading-4"
                       >
                         {wk.monthLabel}
                       </div>
@@ -723,7 +728,9 @@ export const TeamProductivityHeatmap: React.FC<TeamProductivityHeatmapProps> = (
                       <div
                         key={dayLabel}
                         className={`text-[10px] leading-none flex items-center h-5 sm:h-6 ${
-                          idx >= 4 ? 'font-semibold text-[#166534]' : 'text-[#6B7F71]'
+                          idx >= 4
+                            ? 'font-semibold text-[#0D6E47] dark:text-[#34D399]'
+                            : 'text-[#617869] dark:text-[#7C9887]'
                         }`}
                       >
                         {dayLabel}
@@ -755,15 +762,19 @@ export const TeamProductivityHeatmap: React.FC<TeamProductivityHeatmapProps> = (
                               onFocus={() => setHoveredDate(b.date)}
                               onBlur={() => setHoveredDate(null)}
                               onClick={() => setPinnedDate(b.date)}
-                              className={`relative h-5 sm:h-6 w-full rounded-[3px] border transition-transform duration-150 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#166534] ${getCellStyle(
+                              className={`relative h-5 sm:h-6 w-full rounded-[3px] border transition-transform duration-150 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0D6E47] dark:focus-visible:ring-[#34D399] ${getCellStyle(
                                 b
                               )} ${
                                 isSelected
-                                  ? 'ring-2 ring-[#111C14] ring-offset-1 z-10'
+                                  ? 'ring-2 ring-[#0C1C12] dark:ring-[#FACC15] ring-offset-1 dark:ring-offset-[#122219] z-10'
                                   : b.isToday
-                                  ? 'ring-1 ring-[#166534]'
+                                  ? 'ring-1 ring-[#0D6E47] dark:ring-[#34D399]'
                                   : 'hover:scale-[1.08]'
-                              } ${hasScheduled && getIntensityLevel(b) === 0 ? 'border-dashed border-[#166534]/50' : ''}`}
+                              } ${
+                                hasScheduled && getIntensityLevel(b) === 0
+                                  ? 'border-dashed border-[#0D6E47]/50 dark:border-[#34D399]/50'
+                                  : ''
+                              }`}
                             />
                           );
                         })}
@@ -774,10 +785,10 @@ export const TeamProductivityHeatmap: React.FC<TeamProductivityHeatmapProps> = (
               </div>
 
               {/* Quiet Live Hover / Active Readout Bar */}
-              <div className="mt-3 pt-2.5 border-t border-[#E2EAE3] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#526658]">
+              <div className="mt-3 pt-2.5 border-t border-[#D7E2D8] dark:border-[#1F3528] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">
                 {inspectedBucket ? (
                   <>
-                    <span className="font-medium text-[#111C14]">
+                    <span className="font-medium text-[#0C1C12] dark:text-[#ECFDF4]">
                       {formatReadableDate(inspectedBucket.date)}
                       {inspectedBucket.isToday ? ' (Today)' : ''}
                     </span>
@@ -795,10 +806,10 @@ export const TeamProductivityHeatmap: React.FC<TeamProductivityHeatmapProps> = (
             </div>
 
             {/* Day-of-Week Output Rhythm */}
-            <div className="xl:col-span-4 border border-[#E2EAE3] rounded-lg p-4 bg-white space-y-3">
+            <div className="xl:col-span-4 border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl p-4 bg-white dark:bg-[#122219] space-y-3">
               <div className="flex items-center justify-between">
-                <div className="font-semibold text-[#111C14]">Day-of-Week Rhythm</div>
-                <div className="text-[11px] text-[#6B7F71] font-mono tabular-nums">
+                <div className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">Day-of-Week Rhythm</div>
+                <div className="text-[11px] text-[#617869] dark:text-[#7C9887] font-mono tabular-nums">
                   {windowWeeks}W split
                 </div>
               </div>
@@ -810,16 +821,26 @@ export const TeamProductivityHeatmap: React.FC<TeamProductivityHeatmapProps> = (
                   return (
                     <div key={d.label} className="space-y-1">
                       <div className="flex items-center justify-between text-[11px]">
-                        <span className={d.idx >= 4 ? 'font-semibold text-[#166534]' : 'text-[#526658]'}>
+                        <span
+                          className={
+                            d.idx >= 4
+                              ? 'font-semibold text-[#0D6E47] dark:text-[#34D399]'
+                              : 'text-[#425B4B] dark:text-[#A6C0B0]'
+                          }
+                        >
                           {d.label}
                         </span>
-                        <span className="font-mono tabular-nums text-[#526658]">
+                        <span className="font-mono tabular-nums text-[#425B4B] dark:text-[#A6C0B0]">
                           {d.activeDays}d · INR {d.revenue.toLocaleString('en-IN')}
                         </span>
                       </div>
-                      <div className="h-2 rounded-sm bg-[#F1F5F2] overflow-hidden">
+                      <div className="h-2 rounded-full bg-[#E8EFE8] dark:bg-[#1A2E22] overflow-hidden">
                         <div
-                          className={`h-full rounded-sm ${d.idx >= 4 ? 'bg-[#166534]' : 'bg-[#4ADE80]'}`}
+                          className={`h-full rounded-full ${
+                            d.idx >= 4
+                              ? 'bg-[#0D6E47] dark:bg-[#10B981]'
+                              : 'bg-[#4ADE80] dark:bg-[#34D399]'
+                          }`}
                           style={{ width: `${pct}%` }}
                         />
                       </div>
@@ -829,12 +850,12 @@ export const TeamProductivityHeatmap: React.FC<TeamProductivityHeatmapProps> = (
               </div>
 
               {windowSummary.bestDay && (
-                <div className="pt-2.5 border-t border-[#E2EAE3] flex items-center justify-between text-[11px]">
-                  <span className="text-[#526658]">Peak Output Day</span>
+                <div className="pt-2.5 border-t border-[#D7E2D8] dark:border-[#1F3528] flex items-center justify-between text-[11px]">
+                  <span className="text-[#425B4B] dark:text-[#A6C0B0]">Peak Output Day</span>
                   <button
                     type="button"
                     onClick={() => setPinnedDate(windowSummary.bestDay!.date)}
-                    className="font-mono font-semibold text-[#166534] hover:underline cursor-pointer"
+                    className="font-mono font-semibold text-[#0D6E47] dark:text-[#34D399] hover:underline cursor-pointer"
                   >
                     {windowSummary.bestDay.date}
                   </button>
@@ -845,31 +866,39 @@ export const TeamProductivityHeatmap: React.FC<TeamProductivityHeatmapProps> = (
 
           {/* Selected Day Detailed Inspector */}
           {inspectedBucket && (
-            <div className="border border-[#E2EAE3] rounded-lg p-4 bg-white space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#E2EAE3]">
+            <div className="border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl p-4 bg-white dark:bg-[#122219] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#D7E2D8] dark:border-[#1F3528]">
                 <div className="flex items-center gap-2">
-                  <CalendarDays className="w-4 h-4 text-[#166534]" />
-                  <span className="font-semibold text-[#111C14]">
+                  <CalendarDays className="w-4 h-4 text-[#0D6E47] dark:text-[#34D399]" />
+                  <span className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
                     {selectedMember.name} · {formatReadableDate(inspectedBucket.date)}
                   </span>
                 </div>
-                <div className="text-[11px] font-mono tabular-nums text-[#526658]">
-                  {inspectedBucket.assignedEvents.length} event(s) · {inspectedBucket.attendanceRecords.length} attendance log(s)
+                <div className="text-[11px] font-mono tabular-nums text-[#425B4B] dark:text-[#A6C0B0]">
+                  {inspectedBucket.assignedEvents.length} event(s) · {inspectedBucket.attendanceRecords.length}{' '}
+                  attendance log(s)
                 </div>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 {/* Attendance & Event Participation */}
                 <div className="space-y-1.5">
-                  <div className="text-[11px] font-semibold text-[#526658]">Event Participation &amp; Attendance</div>
+                  <div className="text-[11px] font-semibold text-[#425B4B] dark:text-[#A6C0B0]">
+                    Event Participation &amp; Attendance
+                  </div>
                   {inspectedBucket.attendanceRecords.length === 0 && inspectedBucket.assignedEvents.length === 0 ? (
-                    <div className="text-[11px] text-[#6B7F71]">No event shift or check-in recorded on this date.</div>
+                    <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">
+                      No event shift or check-in recorded on this date.
+                    </div>
                   ) : (
                     <div className="space-y-1.5">
                       {inspectedBucket.attendanceRecords.map((a, idx) => (
-                        <div key={idx} className="text-[11px] text-[#111C14] flex items-center justify-between gap-2">
+                        <div
+                          key={idx}
+                          className="text-[11px] text-[#0C1C12] dark:text-[#ECFDF4] flex items-center justify-between gap-2"
+                        >
                           <span className="truncate font-medium">{a.eventName}</span>
-                          <span className="font-mono shrink-0 text-[#166534]">
+                          <span className="font-mono shrink-0 text-[#0D6E47] dark:text-[#34D399]">
                             {a.status} ({a.checkInTime || '--:--'})
                           </span>
                         </div>
@@ -880,7 +909,10 @@ export const TeamProductivityHeatmap: React.FC<TeamProductivityHeatmapProps> = (
                             !inspectedBucket.attendanceRecords.some((a) => a.eventName === ev.name)
                         )
                         .map((ev) => (
-                          <div key={ev.id} className="text-[11px] text-[#526658] flex items-center justify-between gap-2">
+                          <div
+                            key={ev.id}
+                            className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0] flex items-center justify-between gap-2"
+                          >
                             <span className="truncate">{ev.name}</span>
                             <span className="font-mono shrink-0">{ev.status}</span>
                           </div>
@@ -891,18 +923,18 @@ export const TeamProductivityHeatmap: React.FC<TeamProductivityHeatmapProps> = (
 
                 {/* Sales & Sampling */}
                 <div className="space-y-1.5">
-                  <div className="text-[11px] font-semibold text-[#526658]">Sales &amp; Trials</div>
+                  <div className="text-[11px] font-semibold text-[#425B4B] dark:text-[#A6C0B0]">Sales &amp; Trials</div>
                   <div className="grid grid-cols-2 gap-y-1 text-[11px]">
-                    <span className="text-[#526658]">Revenue</span>
-                    <span className="text-right font-mono font-semibold text-[#111C14] tabular-nums">
+                    <span className="text-[#425B4B] dark:text-[#A6C0B0]">Revenue</span>
+                    <span className="text-right font-mono font-semibold text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums">
                       INR {inspectedBucket.salesRevenue.toLocaleString('en-IN')}
                     </span>
-                    <span className="text-[#526658]">Units / Buyers</span>
-                    <span className="text-right font-mono text-[#111C14] tabular-nums">
+                    <span className="text-[#425B4B] dark:text-[#A6C0B0]">Units / Buyers</span>
+                    <span className="text-right font-mono text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums">
                       {inspectedBucket.unitsSold} / {inspectedBucket.purchasersCount}
                     </span>
-                    <span className="text-[#526658]">Sampling / Trials</span>
-                    <span className="text-right font-mono text-[#111C14] tabular-nums">
+                    <span className="text-[#425B4B] dark:text-[#A6C0B0]">Sampling / Trials</span>
+                    <span className="text-right font-mono text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums">
                       {inspectedBucket.samplingUnits} / {inspectedBucket.trialsCount}
                     </span>
                   </div>
@@ -910,23 +942,23 @@ export const TeamProductivityHeatmap: React.FC<TeamProductivityHeatmapProps> = (
 
                 {/* Field Captures (Feedback, Coupons, App, Media) */}
                 <div className="space-y-1.5">
-                  <div className="text-[11px] font-semibold text-[#526658]">Field Captures</div>
+                  <div className="text-[11px] font-semibold text-[#425B4B] dark:text-[#A6C0B0]">Field Captures</div>
                   <div className="grid grid-cols-2 gap-y-1 text-[11px]">
-                    <span className="text-[#526658]">Customer Feedback</span>
-                    <span className="text-right font-mono font-semibold text-[#111C14] tabular-nums">
+                    <span className="text-[#425B4B] dark:text-[#A6C0B0]">Customer Feedback</span>
+                    <span className="text-right font-mono font-semibold text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums">
                       {inspectedBucket.feedbackCount} ({inspectedBucket.positiveFeedbackCount} pos /{' '}
                       {inspectedBucket.negativeFeedbackCount} neg)
                     </span>
-                    <span className="text-[#526658]">Farm Visit Coupons</span>
-                    <span className="text-right font-mono text-[#111C14] tabular-nums">
+                    <span className="text-[#425B4B] dark:text-[#A6C0B0]">Farm Visit Coupons</span>
+                    <span className="text-right font-mono text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums">
                       {inspectedBucket.couponsCount} ({inspectedBucket.couponEntries} families)
                     </span>
-                    <span className="text-[#526658]">App Installs / Recharges</span>
-                    <span className="text-right font-mono text-[#111C14] tabular-nums">
+                    <span className="text-[#425B4B] dark:text-[#A6C0B0]">App Installs / Recharges</span>
+                    <span className="text-right font-mono text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums">
                       {inspectedBucket.appInstalls} / INR {inspectedBucket.rechargeAmount.toLocaleString('en-IN')}
                     </span>
-                    <span className="text-[#526658]">Media / Leads / Comp</span>
-                    <span className="text-right font-mono text-[#111C14] tabular-nums">
+                    <span className="text-[#425B4B] dark:text-[#A6C0B0]">Media / Leads / Comp</span>
+                    <span className="text-right font-mono text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums">
                       {inspectedBucket.mediaCount} / {inspectedBucket.leadsCount} / {inspectedBucket.competitorsCount}
                     </span>
                   </div>

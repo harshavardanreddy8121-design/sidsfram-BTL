@@ -5,6 +5,7 @@ import { adminAuth } from '../lib/firebase-admin.ts';
 export interface AuthRequest extends Request {
   user?: DecodedIdToken;
   gmailAccessToken?: string;
+  googleAccessToken?: string;
 }
 
 export const requireAuth = async (req: AuthRequest, res: Response, next: NextFunction) => {
@@ -28,9 +29,11 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
 
   req.user = decodedToken;
 
-  const gmailToken = req.headers['x-gmail-access-token'];
-  if (typeof gmailToken === 'string' && gmailToken.trim().length > 0) {
-    req.gmailAccessToken = gmailToken.trim();
+  const googleTokenHeader = req.headers['x-google-access-token'] || req.headers['x-gmail-access-token'];
+  if (typeof googleTokenHeader === 'string' && googleTokenHeader.trim().length > 0) {
+    const cleanToken = googleTokenHeader.trim();
+    req.googleAccessToken = cleanToken;
+    req.gmailAccessToken = cleanToken;
   }
 
   next();

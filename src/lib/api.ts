@@ -1,37 +1,71 @@
-import { getGmailAccessToken, getIdToken } from './firebase';
+import { clearGoogleWorkspaceAccessToken, getGoogleWorkspaceAccessToken, getIdToken } from './firebase';
 
-export async function apiFetch<T = any>(path: string, options: RequestInit = {}): Promise<T> {
-  const idToken = await getIdToken();
-  if (!idToken) {
-    throw new Error('Authentication required. Please sign in.');
+export interface ApiRequestOptions extends RequestInit {
+  responseType?: 'json' | 'blob';
+}
+
+export async function apiFetch<T = any>(path: string, options: ApiRequestOptions = {}): Promise<T> {
+  const { responseType, ...fetchOptions } = options;
+
+  const makeRequest = async (forceRefresh: boolean) => {
+    const idToken = await getIdToken(forceRefresh);
+    if (!idToken) {
+      throw new Error('Authentication required. Please sign in.');
+    }
+
+    const headers = new Headers(fetchOptions.headers || {});
+    headers.set('Authorization', `Bearer ${idToken}`);
+
+    const googleToken = getGoogleWorkspaceAccessToken();
+    if (googleToken) {
+      headers.set('X-Gmail-Access-Token', googleToken);
+      headers.set('X-Google-Access-Token', googleToken);
+    }
+
+    if (!(fetchOptions.body instanceof FormData) && !headers.has('Content-Type') && fetchOptions.body) {
+      headers.set('Content-Type', 'application/json');
+    }
+
+    return fetch(path, { ...fetchOptions, headers });
+  };
+
+  let res = await makeRequest(false);
+  if (res.status === 401) {
+    const peekText = await res.clone().text().catch(() => '');
+    if (!peekText.includes('DRIVE_AUTH_REQUIRED')) {
+      res = await makeRequest(true);
+    }
   }
 
-  const headers = new Headers(options.headers || {});
-  headers.set('Authorization', `Bearer ${idToken}`);
-
-  const gmailToken = getGmailAccessToken();
-  if (gmailToken) {
-    headers.set('X-Gmail-Access-Token', gmailToken);
-  }
-
-  if (!(options.body instanceof FormData) && !headers.has('Content-Type') && options.body) {
-    headers.set('Content-Type', 'application/json');
-  }
-
-  const res = await fetch(path, { ...options, headers });
   if (!res.ok) {
     let errMsg = `Request failed (${res.status})`;
-    try {
-      const errBody = await res.json();
-      if (errBody?.error) errMsg = errBody.error;
-    } catch {
-      // ignore JSON parse failure
+    let errCode: string | undefined;
+    const rawText = await res.text().catch(() => '');
+    if (rawText) {
+      try {
+        const errBody = JSON.parse(rawText);
+        if (errBody?.error) errMsg = errBody.error;
+        if (errBody?.code) errCode = errBody.code;
+      } catch {
+        errMsg = rawText.slice(0, 220);
+      }
     }
-    throw new Error(errMsg);
+    if (errCode === 'DRIVE_AUTH_REQUIRED') {
+      clearGoogleWorkspaceAccessToken();
+    }
+    const err = new Error(errMsg) as Error & { status?: number; code?: string };
+    err.status = res.status;
+    err.code = errCode;
+    throw err;
   }
 
   const contentType = res.headers.get('content-type') || '';
-  if (contentType.includes('application/pdf')) {
+  if (
+    responseType === 'blob' ||
+    contentType.includes('application/pdf') ||
+    contentType.startsWith('image/') ||
+    contentType.startsWith('video/')
+  ) {
     return (await res.blob()) as unknown as T;
   }
 

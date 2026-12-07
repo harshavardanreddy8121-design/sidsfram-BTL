@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Mic, MicOff, Sparkles } from 'lucide-react';
+import { Check, Copy, Eye, Mic, MicOff, Phone, Sparkles, X } from 'lucide-react';
 import { SIDS_FARM_PRODUCTS } from '../data/sidsFarmCatalog';
 import { apiFetch } from '../lib/api';
 import { createFeedbackFs, listEventsFs, listFeedbackFs, updateFeedbackResolutionFs } from '../lib/firestoreStore';
@@ -48,6 +48,8 @@ export const FeedbackView: React.FC<{ currentUser: DbUser }> = ({ currentUser })
   const [classifying, setClassifying] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [selectedFeedback, setSelectedFeedback] = useState<FeedbackItem | null>(null);
+  const [copiedPhone, setCopiedPhone] = useState(false);
   const recognitionRef = useRef<any>(null);
 
   const loadData = async () => {
@@ -162,6 +164,14 @@ export const FeedbackView: React.FC<{ currentUser: DbUser }> = ({ currentUser })
     }
   };
 
+  const handleCopyPhone = (phone: string) => {
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(phone).catch(() => {});
+    }
+    setCopiedPhone(true);
+    setTimeout(() => setCopiedPhone(false), 1800);
+  };
+
   const filtered = items.filter((item) => {
     if (sentimentFilter !== 'ALL' && item.sentiment !== sentimentFilter) return false;
     if (categoryFilter !== 'ALL' && item.category !== categoryFilter) return false;
@@ -170,7 +180,12 @@ export const FeedbackView: React.FC<{ currentUser: DbUser }> = ({ currentUser })
       return (
         item.feedbackText.toLowerCase().includes(q) ||
         item.product.toLowerCase().includes(q) ||
-        item.location.toLowerCase().includes(q)
+        item.location.toLowerCase().includes(q) ||
+        (item.customerName || '').toLowerCase().includes(q) ||
+        (item.customerContact || '').toLowerCase().includes(q) ||
+        (item.feedbackCode || '').toLowerCase().includes(q) ||
+        (item.eventCode || '').toLowerCase().includes(q) ||
+        (item.eventName || '').toLowerCase().includes(q)
       );
     }
     return true;
@@ -179,13 +194,17 @@ export const FeedbackView: React.FC<{ currentUser: DbUser }> = ({ currentUser })
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
       {/* Mobile-friendly Entry Form */}
-      <form onSubmit={handleSubmit} className="lg:col-span-5 bg-white border border-[#E2EAE3] rounded-xl p-5 space-y-4 text-xs">
-        <h2 className="text-sm font-semibold text-[#111C14]">Record Customer Feedback</h2>
+      <form onSubmit={handleSubmit} className="lg:col-span-5 bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-5 space-y-4 text-xs">
+        <h2 className="text-base font-display font-bold text-[#0C1C12] dark:text-[#ECFDF4]">Record Customer Feedback</h2>
 
-        {error && <div className="p-3 bg-[#FEF2F2] border border-[#FECACA] rounded-lg text-[#991B1B]">{error}</div>}
+        {error && (
+          <div className="p-3 bg-[#FEF2F2] dark:bg-[#2A1215] border border-[#FECACA] dark:border-[#7F1D1D] rounded-xl text-[#991B1B] dark:text-[#FCA5A5]">
+            {error}
+          </div>
+        )}
 
         <div>
-          <label className="block font-medium text-[#111C14] mb-1">Event *</label>
+          <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Event *</label>
           <select
             required
             value={form.eventId}
@@ -193,7 +212,7 @@ export const FeedbackView: React.FC<{ currentUser: DbUser }> = ({ currentUser })
               const ev = events.find((x) => x.id === e.target.value);
               setForm({ ...form, eventId: e.target.value, location: ev?.location || form.location });
             }}
-            className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white"
+            className="w-full px-3 py-2.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
           >
             <option value="">Select event...</option>
             {events.map((ev) => (
@@ -206,11 +225,11 @@ export const FeedbackView: React.FC<{ currentUser: DbUser }> = ({ currentUser })
 
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label className="block font-medium text-[#111C14] mb-1">Product *</label>
+            <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Product *</label>
             <select
               value={form.product}
               onChange={(e) => setForm({ ...form, product: e.target.value })}
-              className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white"
+              className="w-full px-3 py-2.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
             >
               {PRODUCTS.map((p) => (
                 <option key={p} value={p}>{p}</option>
@@ -218,24 +237,26 @@ export const FeedbackView: React.FC<{ currentUser: DbUser }> = ({ currentUser })
             </select>
           </div>
           <div>
-            <label className="block font-medium text-[#111C14] mb-1">Location</label>
+            <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Location</label>
             <input
               value={form.location}
               onChange={(e) => setForm({ ...form, location: e.target.value })}
-              className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg"
+              className="w-full px-3 py-2.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
             />
           </div>
         </div>
 
         <div>
-          <div className="flex items-center justify-between mb-1">
-            <label className="font-medium text-[#111C14]">Customer Feedback (Original Words) *</label>
+          <div className="flex items-center justify-between mb-1.5 gap-2">
+            <label className="font-medium text-[#0C1C12] dark:text-[#ECFDF4]">Customer Feedback (Original Words) *</label>
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={toggleVoiceInput}
-                className={`flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium cursor-pointer ${
-                  recording ? 'bg-[#DC2626] text-white border-[#DC2626]' : 'bg-[#F8FAF8] border-[#E2EAE3] text-[#111C14]'
+                className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-[11px] font-medium cursor-pointer transition-colors ${
+                  recording
+                    ? 'bg-[#DC2626] text-white border-[#DC2626]'
+                    : 'bg-[#FAFDFB] dark:bg-[#122219] border-[#D7E2D8] dark:border-[#223A2C] text-[#0C1C12] dark:text-[#ECFDF4]'
                 }`}
               >
                 {recording ? <MicOff className="w-3 h-3" /> : <Mic className="w-3 h-3" />}
@@ -245,7 +266,7 @@ export const FeedbackView: React.FC<{ currentUser: DbUser }> = ({ currentUser })
                 type="button"
                 onClick={handleAiClassify}
                 disabled={classifying || !form.feedbackText.trim()}
-                className="flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#166534] text-[#166534] text-[11px] font-medium cursor-pointer disabled:opacity-40"
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[#0D6E47] dark:border-[#34D399] text-[#0D6E47] dark:text-[#34D399] text-[11px] font-medium cursor-pointer disabled:opacity-40 hover:bg-[#F0F7F2] dark:hover:bg-[#15261D] transition-colors"
               >
                 <Sparkles className="w-3 h-3" />
                 {classifying ? 'Classifying...' : 'AI Classify'}
@@ -258,17 +279,17 @@ export const FeedbackView: React.FC<{ currentUser: DbUser }> = ({ currentUser })
             value={form.feedbackText}
             onChange={(e) => setForm({ ...form, feedbackText: e.target.value })}
             placeholder="Record exact consumer comments..."
-            className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg"
+            className="w-full px-3 py-2.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
           />
         </div>
 
         <div className="grid grid-cols-3 gap-2">
           <div>
-            <label className="block font-medium text-[#111C14] mb-1">Category</label>
+            <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Category</label>
             <select
               value={form.category}
               onChange={(e) => setForm({ ...form, category: e.target.value })}
-              className="w-full px-2 py-2 border border-[#E2EAE3] rounded-lg bg-white"
+              className="w-full px-2 py-2.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
             >
               {FEEDBACK_CATEGORIES.map((c) => (
                 <option key={c} value={c}>{c}</option>
@@ -276,11 +297,11 @@ export const FeedbackView: React.FC<{ currentUser: DbUser }> = ({ currentUser })
             </select>
           </div>
           <div>
-            <label className="block font-medium text-[#111C14] mb-1">Sentiment</label>
+            <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Sentiment</label>
             <select
               value={form.sentiment}
               onChange={(e) => setForm({ ...form, sentiment: e.target.value })}
-              className="w-full px-2 py-2 border border-[#E2EAE3] rounded-lg bg-white"
+              className="w-full px-2 py-2.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
             >
               <option value="Positive">Positive</option>
               <option value="Neutral">Neutral</option>
@@ -288,11 +309,11 @@ export const FeedbackView: React.FC<{ currentUser: DbUser }> = ({ currentUser })
             </select>
           </div>
           <div>
-            <label className="block font-medium text-[#111C14] mb-1">Severity</label>
+            <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Severity</label>
             <select
               value={form.severity}
               onChange={(e) => setForm({ ...form, severity: e.target.value })}
-              className="w-full px-2 py-2 border border-[#E2EAE3] rounded-lg bg-white"
+              className="w-full px-2 py-2.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
             >
               <option value="Low">Low</option>
               <option value="Medium">Medium</option>
@@ -302,53 +323,62 @@ export const FeedbackView: React.FC<{ currentUser: DbUser }> = ({ currentUser })
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
-            <label className="block font-medium text-[#111C14] mb-1">Customer Name (Optional)</label>
+            <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Customer Name (Optional)</label>
             <input
               value={form.customerName}
               onChange={(e) => setForm({ ...form, customerName: e.target.value })}
-              placeholder="Optional"
-              className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg"
+              placeholder="e.g., Ananya Sharma"
+              className="w-full px-3 py-2.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
             />
           </div>
           <div>
-            <label className="block font-medium text-[#111C14] mb-1">Feedback Date</label>
+            <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Customer Mobile Number</label>
+            <input
+              type="tel"
+              value={form.customerContact}
+              onChange={(e) => {
+                const val = e.target.value;
+                setForm({
+                  ...form,
+                  customerContact: val,
+                  contactConsent: val.trim().length > 0 ? true : form.contactConsent,
+                });
+              }}
+              placeholder="e.g., 9876543210"
+              className="w-full px-3 py-2.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] font-mono placeholder:font-sans placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+          <div>
+            <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Feedback Date</label>
             <input
               type="date"
               value={form.feedbackDate}
               onChange={(e) => setForm({ ...form, feedbackDate: e.target.value })}
-              className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg font-mono"
+              className="w-full px-3 py-2.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] font-mono focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
             />
           </div>
-        </div>
-
-        <div className="p-3 bg-[#F8FAF8] border border-[#E2EAE3] rounded-lg space-y-2">
-          <label className="flex items-center gap-2 text-[#111C14] cursor-pointer">
+          <label className="flex items-center gap-2 pt-4 sm:pt-5 text-[#0C1C12] dark:text-[#ECFDF4] cursor-pointer">
             <input
               type="checkbox"
               checked={form.contactConsent}
               onChange={(e) => setForm({ ...form, contactConsent: e.target.checked })}
-              className="accent-[#166534]"
+              className="accent-[#0D6E47] dark:accent-[#10B981]"
             />
-            Customer gave explicit consent to store contact info for follow-up
+            Customer consented to store mobile for follow-up
           </label>
-          {form.contactConsent && (
-            <input
-              value={form.customerContact}
-              onChange={(e) => setForm({ ...form, customerContact: e.target.value })}
-              placeholder="Phone or email (masked in leadership reports)"
-              className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white"
-            />
-          )}
         </div>
 
-        <label className="flex items-center gap-2 text-[#111C14] cursor-pointer">
+        <label className="flex items-center gap-2 text-[#0C1C12] dark:text-[#ECFDF4] cursor-pointer">
           <input
             type="checkbox"
             checked={form.followUpRequired}
             onChange={(e) => setForm({ ...form, followUpRequired: e.target.checked })}
-            className="accent-[#166534]"
+            className="accent-[#0D6E47] dark:accent-[#10B981]"
           />
           Create follow-up task for team resolution
         </label>
@@ -356,7 +386,7 @@ export const FeedbackView: React.FC<{ currentUser: DbUser }> = ({ currentUser })
         <button
           type="submit"
           disabled={submitting || !form.eventId}
-          className="w-full py-2.5 bg-[#166534] text-white rounded-lg font-medium hover:bg-[#14532D] cursor-pointer disabled:opacity-50"
+          className="w-full py-2.5 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl font-semibold cursor-pointer disabled:opacity-50 transition-colors"
         >
           {submitting ? 'Saving Feedback...' : 'Submit Customer Feedback'}
         </button>
@@ -364,17 +394,17 @@ export const FeedbackView: React.FC<{ currentUser: DbUser }> = ({ currentUser })
 
       {/* Feedback Feed & Follow-up Queue */}
       <div className="lg:col-span-7 space-y-4">
-        <div className="bg-white border border-[#E2EAE3] rounded-xl p-4 flex flex-wrap items-center gap-2 text-xs">
+        <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-4 flex flex-wrap items-center gap-2 text-xs">
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search feedback, product, location..."
-            className="px-3 py-2 border border-[#E2EAE3] rounded-lg flex-1 min-w-[180px]"
+            placeholder="Search feedback, mobile number, customer, product..."
+            className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl flex-1 min-w-[180px] bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
           />
           <select
             value={sentimentFilter}
             onChange={(e) => setSentimentFilter(e.target.value)}
-            className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white"
+            className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
           >
             <option value="ALL">All Sentiments</option>
             <option value="Positive">Positive</option>
@@ -384,7 +414,7 @@ export const FeedbackView: React.FC<{ currentUser: DbUser }> = ({ currentUser })
           <select
             value={categoryFilter}
             onChange={(e) => setCategoryFilter(e.target.value)}
-            className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white"
+            className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
           >
             <option value="ALL">All Categories</option>
             {FEEDBACK_CATEGORIES.map((c) => (
@@ -393,47 +423,77 @@ export const FeedbackView: React.FC<{ currentUser: DbUser }> = ({ currentUser })
           </select>
         </div>
 
-        <div className="bg-white border border-[#E2EAE3] rounded-xl divide-y divide-[#E2EAE3]">
+        <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl divide-y divide-[#D7E2D8] dark:divide-[#1F3528]">
           {loading ? (
-            <div className="p-8 text-center text-xs text-[#526658]">Loading customer feedback...</div>
+            <div className="p-8 text-center text-xs text-[#425B4B] dark:text-[#A6C0B0]">Loading customer feedback...</div>
           ) : filtered.length === 0 ? (
-            <div className="p-8 text-center text-xs text-[#526658]">No customer feedback records match your filter.</div>
+            <div className="p-8 text-center text-xs text-[#425B4B] dark:text-[#A6C0B0]">No customer feedback records match your filter.</div>
           ) : (
             filtered.map((fb) => (
-              <div key={fb.id} className="p-4 text-xs space-y-2">
+              <div
+                key={fb.id}
+                onClick={() => setSelectedFeedback(fb)}
+                className="p-4 text-xs space-y-2 hover:bg-[#FAFDFB] dark:hover:bg-[#122219] cursor-pointer transition-colors"
+              >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="font-medium text-[#111C14]">
-                    <span className="font-mono text-[#166534]">{fb.feedbackCode}</span> · {fb.product} · {fb.category}
+                  <div className="font-medium text-[#0C1C12] dark:text-[#ECFDF4]">
+                    <span className="font-mono text-[#0D6E47] dark:text-[#34D399]">{fb.feedbackCode}</span> · {fb.product} · {fb.category}
                   </div>
                   <div className="flex items-center gap-2">
                     <span
                       className={`font-semibold ${
                         fb.sentiment === 'Positive'
-                          ? 'text-[#16A34A]'
+                          ? 'text-[#0D6E47] dark:text-[#34D399]'
                           : fb.sentiment === 'Negative'
-                            ? 'text-[#DC2626]'
-                            : 'text-[#526658]'
+                            ? 'text-[#DC2626] dark:text-[#FCA5A5]'
+                            : 'text-[#425B4B] dark:text-[#A6C0B0]'
                       }`}
                     >
                       {fb.sentiment}
                     </span>
-                    <span className="text-[#6B7F71]">·</span>
-                    <span className={fb.severity === 'Critical' || fb.severity === 'High' ? 'text-[#DC2626] font-semibold' : 'text-[#526658]'}>
+                    <span className="text-[#617869] dark:text-[#7C9887]">·</span>
+                    <span
+                      className={
+                        fb.severity === 'Critical' || fb.severity === 'High'
+                          ? 'text-[#DC2626] dark:text-[#FCA5A5] font-semibold'
+                          : 'text-[#425B4B] dark:text-[#A6C0B0]'
+                      }
+                    >
                       {fb.severity} Severity
                     </span>
                   </div>
                 </div>
-                <p className="text-[#111C14] leading-relaxed">"{fb.feedbackText}"</p>
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#526658]">
-                  <span>
-                    {fb.eventCode} ({fb.location}) · {fb.feedbackDate} · Customer: {fb.customerName || 'Anonymous'}
-                  </span>
-                  <div className="flex items-center gap-2">
+                <p className="text-[#0C1C12] dark:text-[#ECFDF4] leading-relaxed">"{fb.feedbackText}"</p>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span>
+                      {fb.eventCode} ({fb.location}) · {fb.feedbackDate} · Customer: <strong className="text-[#0C1C12] dark:text-[#ECFDF4]">{fb.customerName || 'Anonymous'}</strong>
+                    </span>
+                    {fb.customerContact && (
+                      <a
+                        href={`tel:${fb.customerContact}`}
+                        onClick={(e) => e.stopPropagation()}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#E8F5ED] dark:bg-[#132E20] border border-[#BFE3CD] dark:border-[#235239] text-[#0D6E47] dark:text-[#34D399] font-mono font-semibold hover:underline"
+                      >
+                        <Phone className="w-3 h-3" />
+                        {fb.customerContact}
+                      </a>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedFeedback(fb)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#D7E2D8] dark:border-[#223A2C] text-[#0D6E47] dark:text-[#34D399] hover:bg-[#F0F7F2] dark:hover:bg-[#15261D] font-medium cursor-pointer"
+                    >
+                      <Eye className="w-3 h-3" />
+                      View
+                    </button>
                     <span>Resolution:</span>
                     <select
                       value={fb.resolutionStatus}
                       onChange={(e) => handleResolutionUpdate(fb.id, e.target.value)}
-                      className="px-2 py-1 border border-[#E2EAE3] rounded bg-white text-[11px]"
+                      className="px-2.5 py-1 border border-[#D7E2D8] dark:border-[#223A2C] rounded-lg bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] text-[11px]"
                     >
                       <option value="Open">Open</option>
                       <option value="In Progress">In Progress</option>
@@ -447,6 +507,133 @@ export const FeedbackView: React.FC<{ currentUser: DbUser }> = ({ currentUser })
           )}
         </div>
       </div>
+
+      {/* Particular Feedback Detail Modal */}
+      {selectedFeedback && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setSelectedFeedback(null)}
+        >
+          <div
+            className="w-full max-w-lg bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl shadow-xl overflow-hidden text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-[#D7E2D8] dark:border-[#1F3528] flex items-center justify-between gap-3">
+              <div>
+                <div className="font-mono text-[11px] font-semibold text-[#0D6E47] dark:text-[#34D399]">
+                  {selectedFeedback.feedbackCode}
+                </div>
+                <h3 className="text-base font-display font-bold text-[#0C1C12] dark:text-[#ECFDF4]">
+                  Customer Feedback Details
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedFeedback(null)}
+                className="p-1.5 rounded-lg text-[#425B4B] dark:text-[#A6C0B0] hover:bg-[#F0F7F2] dark:hover:bg-[#15261D] cursor-pointer"
+                aria-label="Close feedback details"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-[#FAFDFB] dark:bg-[#122219] border border-[#D7E2D8] dark:border-[#1F3528]">
+                <div>
+                  <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">Customer Name</div>
+                  <div className="mt-0.5 font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
+                    {selectedFeedback.customerName || 'Anonymous'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">Customer Mobile Number</div>
+                  {selectedFeedback.customerContact ? (
+                    <div className="mt-0.5 flex items-center gap-2 flex-wrap">
+                      <a
+                        href={`tel:${selectedFeedback.customerContact}`}
+                        className="inline-flex items-center gap-1.5 font-mono font-bold text-sm text-[#0D6E47] dark:text-[#34D399] hover:underline"
+                      >
+                        <Phone className="w-3.5 h-3.5" />
+                        {selectedFeedback.customerContact}
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyPhone(selectedFeedback.customerContact!)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[#D7E2D8] dark:border-[#223A2C] bg-white dark:bg-[#0F1C15] text-[10px] font-medium text-[#0C1C12] dark:text-[#ECFDF4] cursor-pointer"
+                      >
+                        {copiedPhone ? <Check className="w-3 h-3 text-[#16A34A]" /> : <Copy className="w-3 h-3" />}
+                        {copiedPhone ? 'Copied' : 'Copy'}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="mt-0.5 text-[#617869] dark:text-[#7C9887]">
+                      {selectedFeedback.contactConsent ? 'Not accessible or empty' : 'Not provided'}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">Product & Category</div>
+                  <div className="mt-0.5 font-medium text-[#0C1C12] dark:text-[#ECFDF4]">
+                    {selectedFeedback.product} · {selectedFeedback.category}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">Sentiment & Severity</div>
+                  <div className="mt-0.5 font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
+                    {selectedFeedback.sentiment} · {selectedFeedback.severity}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">Event & Location</div>
+                  <div className="mt-0.5 font-medium text-[#0C1C12] dark:text-[#ECFDF4]">
+                    {selectedFeedback.eventCode || ''} {selectedFeedback.eventName ? `— ${selectedFeedback.eventName}` : ''} ({selectedFeedback.location})
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">Date & Recorded By</div>
+                  <div className="mt-0.5 font-medium text-[#0C1C12] dark:text-[#ECFDF4]">
+                    <span className="font-mono">{selectedFeedback.feedbackDate}</span>
+                    {selectedFeedback.assignedMemberName ? ` · ${selectedFeedback.assignedMemberName}` : ''}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <div className="text-[11px] text-[#617869] dark:text-[#7C9887] mb-1">Customer Feedback</div>
+                <div className="p-3.5 rounded-xl bg-[#FAFDFB] dark:bg-[#122219] border border-[#D7E2D8] dark:border-[#1F3528] text-[#0C1C12] dark:text-[#ECFDF4] leading-relaxed">
+                  "{selectedFeedback.feedbackText}"
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between pt-2 border-t border-[#D7E2D8] dark:border-[#1F3528]">
+                <span className="text-[11px] text-[#617869] dark:text-[#7C9887]">
+                  Follow-up Required: <strong className="text-[#0C1C12] dark:text-[#ECFDF4]">{selectedFeedback.followUpRequired ? 'Yes' : 'No'}</strong>
+                </span>
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">Status:</span>
+                  <select
+                    value={selectedFeedback.resolutionStatus}
+                    onChange={async (e) => {
+                      const nextStatus = e.target.value;
+                      setSelectedFeedback({ ...selectedFeedback, resolutionStatus: nextStatus });
+                      await handleResolutionUpdate(selectedFeedback.id, nextStatus);
+                    }}
+                    className="px-2.5 py-1.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-lg bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] text-xs"
+                  >
+                    <option value="Open">Open</option>
+                    <option value="In Progress">In Progress</option>
+                    <option value="Resolved">Resolved</option>
+                    <option value="Closed">Closed</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

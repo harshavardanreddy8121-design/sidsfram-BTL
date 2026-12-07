@@ -1,16 +1,23 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
+  ArrowLeft,
   Calendar,
   Camera,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   ChevronUp,
   Clock,
+  Cloud,
+  Copy,
+  ExternalLink,
   FileText,
   Mail,
   MapPin,
   MessageSquare,
+  Phone,
   Plus,
   Search,
   ShoppingBag,
@@ -24,8 +31,11 @@ import {
 } from 'lucide-react';
 import { apiFetch, downloadReportPdf } from '../lib/api';
 import { compressImageFile } from '../lib/exportUtils';
+import { getGoogleWorkspaceAccessToken } from '../lib/firebase';
 import {
   addEventTeamMemberFs,
+  analyzeMediaItemFs,
+  analyzePendingMediaBatchFs,
   createAppRechargeFs,
   createCompetitorFs,
   createEventFs,
@@ -43,10 +53,12 @@ import {
   saveUploadedMediaFs,
   SelectableTeamMember,
   updateEventStatusOrDetailsFs,
+  withExponentialBackoff,
 } from '../lib/firestoreStore';
 import { getTodayIsoLocal } from '../lib/weekUtils';
 import { SIDS_FARM_PRODUCTS } from '../data/sidsFarmCatalog';
 import { BtlEvent, DbUser, EventAttendanceItem, NavPage, UserRole } from '../types';
+import { DriveMediaImg } from './DriveMediaImg';
 import { TravelAllowanceLedger, TravelEventLauncherPanel } from './TravelRideTracker';
 
 const EVENT_CATEGORIES = [
@@ -253,24 +265,24 @@ export const EventsListView: React.FC<{
 
   return (
     <div className="space-y-5">
-      <div className="bg-white border border-[#E2EAE3] rounded-xl p-3.5 sm:p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+      <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-3.5 sm:p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
         <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 flex-1 min-w-0">
           <div className="relative w-full sm:flex-1 sm:min-w-[240px] sm:max-w-md">
-            <Search className="w-4 h-4 text-[#6B7F71] absolute left-3 top-3 sm:top-2.5 pointer-events-none" />
+            <Search className="w-4 h-4 text-[#617869] dark:text-[#7C9887] absolute left-3 top-3 sm:top-2.5 pointer-events-none" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search by location, date, marketing executive, or event..."
               aria-label="Search events by location, date, or marketing executive"
-              className="w-full min-h-[40px] pl-9 pr-8 py-2 border border-[#E2EAE3] rounded-lg text-xs bg-[#F8FAF8] focus:bg-white focus:outline-none focus:border-[#166534]"
+              className="w-full min-h-[40px] pl-9 pr-8 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl text-xs bg-[#FAFDFB] dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:bg-white dark:focus:bg-[#15261D] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
             />
             {search && (
               <button
                 type="button"
                 onClick={() => setSearch('')}
                 aria-label="Clear search"
-                className="absolute right-2 top-1.5 min-h-[28px] min-w-[28px] flex items-center justify-center text-[#6B7F71] hover:text-[#111C14] cursor-pointer"
+                className="absolute right-2 top-1.5 min-h-[28px] min-w-[28px] flex items-center justify-center text-[#617869] dark:text-[#7C9887] hover:text-[#0C1C12] dark:hover:text-[#ECFDF4] cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -284,14 +296,14 @@ export const EventsListView: React.FC<{
                 value={dateFilter}
                 onChange={(e) => setDateFilter(e.target.value)}
                 aria-label="Filter by event date"
-                className="w-full sm:w-auto min-h-[40px] px-2.5 py-2 border border-[#E2EAE3] rounded-lg text-xs bg-white font-mono text-[#111C14] focus:outline-none focus:border-[#166534]"
+                className="w-full sm:w-auto min-h-[40px] px-2.5 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl text-xs bg-white dark:bg-[#122219] font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
               />
               {dateFilter && (
                 <button
                   type="button"
                   onClick={() => setDateFilter('')}
                   aria-label="Clear date filter"
-                  className="min-h-[40px] min-w-[40px] flex items-center justify-center border border-[#E2EAE3] rounded-lg text-[#6B7F71] hover:text-[#111C14] hover:bg-[#F3F7F4] cursor-pointer shrink-0"
+                  className="min-h-[40px] min-w-[40px] flex items-center justify-center border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl text-[#617869] dark:text-[#7C9887] hover:text-[#0C1C12] dark:hover:text-[#ECFDF4] hover:bg-[#FAFDFB] dark:hover:bg-[#15261D] cursor-pointer shrink-0"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -302,7 +314,7 @@ export const EventsListView: React.FC<{
               value={categoryFilter}
               onChange={(e) => setCategoryFilter(e.target.value)}
               aria-label="Filter by category"
-              className="min-h-[40px] px-3 py-2 border border-[#E2EAE3] rounded-lg text-xs bg-white focus:outline-none focus:border-[#166534]"
+              className="min-h-[40px] px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl text-xs bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
             >
               <option value="ALL">All Categories</option>
               {EVENT_CATEGORIES.map((c) => (
@@ -313,7 +325,7 @@ export const EventsListView: React.FC<{
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
               aria-label="Filter by status"
-              className="min-h-[40px] px-3 py-2 border border-[#E2EAE3] rounded-lg text-xs bg-white focus:outline-none focus:border-[#166534]"
+              className="min-h-[40px] px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl text-xs bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
             >
               <option value="ALL">All Statuses</option>
               <option value="PLANNED">Planned</option>
@@ -325,7 +337,7 @@ export const EventsListView: React.FC<{
               <button
                 type="button"
                 onClick={handleResetFilters}
-                className="col-span-2 sm:col-span-1 min-h-[40px] px-3 py-2 border border-[#E2EAE3] rounded-lg text-xs font-medium text-[#526658] hover:text-[#111C14] hover:bg-[#F3F7F4] cursor-pointer whitespace-nowrap shrink-0"
+                className="col-span-2 sm:col-span-1 min-h-[40px] px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl text-xs font-medium text-[#425B4B] dark:text-[#A6C0B0] hover:text-[#0C1C12] dark:hover:text-[#ECFDF4] hover:bg-[#FAFDFB] dark:hover:bg-[#15261D] cursor-pointer whitespace-nowrap shrink-0"
               >
                 Reset
               </button>
@@ -336,7 +348,7 @@ export const EventsListView: React.FC<{
         {canManageEvents && (
           <button
             onClick={() => onNavigate('create-event')}
-            className="flex items-center justify-center gap-2 min-h-[42px] px-4 py-2 bg-[#166534] text-white rounded-lg text-xs font-medium hover:bg-[#14532D] cursor-pointer shrink-0 whitespace-nowrap"
+            className="flex items-center justify-center gap-2 min-h-[42px] px-4 py-2 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl text-xs font-semibold transition-colors cursor-pointer shrink-0 whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
             Schedule Event
@@ -345,21 +357,21 @@ export const EventsListView: React.FC<{
       </div>
 
       {error && (
-        <div className="p-3 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#991B1B]">{error}</div>
+        <div className="p-3 rounded-xl bg-[#FEF2F2] dark:bg-[#2A1215] border border-[#FECACA] dark:border-[#7F1D1D] text-xs text-[#991B1B] dark:text-[#FCA5A5]">{error}</div>
       )}
 
-      <div className="bg-white border border-[#E2EAE3] rounded-xl overflow-hidden">
+      <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl overflow-hidden">
         {loading ? (
-          <div className="p-8 text-center text-xs text-[#526658]">Loading events...</div>
+          <div className="p-8 text-center text-xs text-[#425B4B] dark:text-[#A6C0B0]">Loading events...</div>
         ) : events.length === 0 ? (
           <div className="p-10 text-center space-y-3">
-            <p className="text-sm font-medium text-[#111C14]">No events match your criteria</p>
+            <p className="font-display text-sm font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">No events match your criteria</p>
             <div className="flex items-center justify-center gap-2">
               {hasActiveFilters && (
                 <button
                   type="button"
                   onClick={handleResetFilters}
-                  className="px-4 py-2 border border-[#E2EAE3] text-[#111C14] rounded-lg text-xs font-medium hover:bg-[#F3F7F4] cursor-pointer"
+                  className="px-4 py-2 border border-[#D7E2D8] dark:border-[#223A2C] text-[#0C1C12] dark:text-[#ECFDF4] rounded-xl text-xs font-medium hover:bg-[#FAFDFB] dark:hover:bg-[#15261D] cursor-pointer"
                 >
                   Clear Filters
                 </button>
@@ -367,7 +379,7 @@ export const EventsListView: React.FC<{
               {canManageEvents && (
                 <button
                   onClick={() => onNavigate('create-event')}
-                  className="px-4 py-2 bg-[#166534] text-white rounded-lg text-xs font-medium cursor-pointer"
+                  className="px-4 py-2 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl text-xs font-semibold cursor-pointer"
                 >
                   Schedule Event
                 </button>
@@ -377,25 +389,25 @@ export const EventsListView: React.FC<{
         ) : (
           <>
             {/* Mobile Card List */}
-            <div className="md:hidden divide-y divide-[#E2EAE3] text-xs">
+            <div className="md:hidden divide-y divide-[#D7E2D8] dark:divide-[#1F3528] text-xs">
               {paginated.map((ev) => (
                 <div
                   key={ev.id}
                   onClick={() => onNavigate('event-details', ev.id)}
-                  className="p-4 space-y-2.5 active:bg-[#F8FAF8] cursor-pointer"
+                  className="p-4 space-y-2.5 active:bg-[#FAFDFB] dark:active:bg-[#15261D] cursor-pointer"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <div className="font-mono text-[#166534] font-semibold truncate">
+                    <div className="font-mono text-[#0D6E47] dark:text-[#34D399] font-semibold truncate">
                       {ev.eventCode}
                       {(ev.fmNumber || ev.smNumber) ? ` · FM ${ev.fmNumber || ev.smNumber}` : ''}
                     </div>
                     <span
                       className={`font-semibold shrink-0 ${
                         ev.status === 'COMPLETED'
-                          ? 'text-[#16A34A]'
+                          ? 'text-[#0D6E47] dark:text-[#34D399]'
                           : ev.status === 'IN_PROGRESS'
-                            ? 'text-[#D97706]'
-                            : 'text-[#526658]'
+                            ? 'text-[#B45309] dark:text-[#FBBF24]'
+                            : 'text-[#425B4B] dark:text-[#A6C0B0]'
                       }`}
                     >
                       {ev.status}
@@ -403,41 +415,41 @@ export const EventsListView: React.FC<{
                   </div>
 
                   <div>
-                    <div className="text-sm font-semibold text-[#111C14] leading-snug">{ev.name}</div>
-                    <div className="text-[11px] text-[#526658] mt-0.5">
+                    <div className="font-display text-sm font-semibold text-[#0C1C12] dark:text-[#ECFDF4] leading-snug">{ev.name}</div>
+                    <div className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0] mt-0.5">
                       {ev.location} · Exec: {ev.pocName || ev.teamLeaderName}
                     </div>
                   </div>
 
                   <div className="grid grid-cols-3 gap-2 pt-1 text-[11px]">
                     <div>
-                      <div className="text-[#6B7F71]">Dates</div>
-                      <div className="font-mono tabular-nums text-[#111C14]">
+                      <div className="text-[#617869] dark:text-[#7C9887]">Dates</div>
+                      <div className="font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">
                         {ev.eventDate}
                       </div>
                     </div>
                     <div>
-                      <div className="text-[#6B7F71]">Footfall</div>
-                      <div className="font-mono tabular-nums font-semibold text-[#111C14]">
+                      <div className="text-[#617869] dark:text-[#7C9887]">Footfall</div>
+                      <div className="font-mono tabular-nums font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
                         {ev.actualFootfall}
                       </div>
                     </div>
                     <div>
-                      <div className="text-[#6B7F71]">Samples</div>
-                      <div className="font-mono tabular-nums font-semibold text-[#111C14]">
+                      <div className="text-[#617869] dark:text-[#7C9887]">Samples</div>
+                      <div className="font-mono tabular-nums font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
                         {ev.samplesDistributed}
                       </div>
                     </div>
                   </div>
 
                   <div
-                    className="flex items-center gap-2 pt-2 border-t border-[#F1F5F2]"
+                    className="flex items-center gap-2 pt-2 border-t border-[#E6EEE7] dark:border-[#1B2F24]"
                     onClick={(e) => e.stopPropagation()}
                   >
                     <button
                       type="button"
                       onClick={() => onNavigate('event-details', ev.id)}
-                      className="flex-1 min-h-[40px] px-3 py-2 bg-[#F0F7F2] text-[#166534] rounded-lg font-semibold text-center cursor-pointer"
+                      className="flex-1 min-h-[40px] px-3 py-2 bg-[#F0F7F2] dark:bg-[#13291E] text-[#0D6E47] dark:text-[#34D399] rounded-xl font-semibold text-center cursor-pointer"
                     >
                       Open Event
                     </button>
@@ -447,7 +459,7 @@ export const EventsListView: React.FC<{
                         onClick={(e) => handleDelete(e, ev.id)}
                         title="Delete event"
                         aria-label={`Delete ${ev.name}`}
-                        className="min-h-[40px] min-w-[44px] flex items-center justify-center border border-[#FECACA] text-[#991B1B] rounded-lg cursor-pointer"
+                        className="min-h-[40px] min-w-[44px] flex items-center justify-center border border-[#FECACA] dark:border-[#7F1D1D] text-[#991B1B] dark:text-[#FCA5A5] rounded-xl cursor-pointer"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -460,7 +472,7 @@ export const EventsListView: React.FC<{
             {/* Desktop Table */}
             <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-left text-xs">
-                <thead className="bg-[#F8FAF8] text-[#526658] border-b border-[#E2EAE3]">
+                <thead className="bg-[#FAFDFB] dark:bg-[#122219] text-[#425B4B] dark:text-[#A6C0B0] border-b border-[#D7E2D8] dark:border-[#1F3528]">
                   <tr>
                     <th className="py-3 px-4 font-medium">Event / FM #</th>
                     <th className="py-3 px-4 font-medium">Event &amp; Location</th>
@@ -473,54 +485,54 @@ export const EventsListView: React.FC<{
                     <th className="py-3 px-4 font-medium text-right">Actions</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#E2EAE3]">
+                <tbody className="divide-y divide-[#D7E2D8] dark:divide-[#1F3528]">
                   {paginated.map((ev) => (
                     <tr
                       key={ev.id}
                       onClick={() => onNavigate('event-details', ev.id)}
-                      className="hover:bg-[#F8FAF8] cursor-pointer transition-colors"
+                      className="hover:bg-[#FAFDFB] dark:hover:bg-[#15261D] cursor-pointer transition-colors"
                     >
                       <td className="py-3 px-4 whitespace-nowrap">
-                        <div className="font-mono text-[#166534] font-medium">{ev.eventCode}</div>
+                        <div className="font-mono text-[#0D6E47] dark:text-[#34D399] font-medium">{ev.eventCode}</div>
                         {(ev.fmNumber || ev.smNumber) && (
-                          <div className="font-mono text-[11px] text-[#526658]">FM {ev.fmNumber || ev.smNumber}</div>
+                          <div className="font-mono text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">FM {ev.fmNumber || ev.smNumber}</div>
                         )}
                       </td>
                       <td className="py-3 px-4">
-                        <div className="font-medium text-[#111C14]">{ev.name}</div>
-                        <div className="text-[11px] text-[#6B7F71]">{ev.location}</div>
+                        <div className="font-medium text-[#0C1C12] dark:text-[#ECFDF4]">{ev.name}</div>
+                        <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">{ev.location}</div>
                       </td>
-                      <td className="py-3 px-4 text-[#526658] whitespace-nowrap">{ev.pocName || ev.teamLeaderName}</td>
+                      <td className="py-3 px-4 text-[#425B4B] dark:text-[#A6C0B0] whitespace-nowrap">{ev.pocName || ev.teamLeaderName}</td>
                       <td className="py-3 px-4 whitespace-nowrap">
-                        <div className="font-mono tabular-nums text-[#111C14]">
+                        <div className="font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">
                           {ev.eventDate}
                           {ev.endDate ? ` – ${ev.endDate}` : ''}
                         </div>
-                        <div className="text-[11px] text-[#6B7F71]">
+                        <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">
                           {ev.startTime}–{ev.endTime}
                           {ev.planningDay ? ` · Planned ${ev.planningDay}` : ''}
                         </div>
                       </td>
-                      <td className="py-3 px-4 font-mono tabular-nums text-right">{ev.actualFootfall}</td>
-                      <td className="py-3 px-4 font-mono tabular-nums text-right">{ev.samplesDistributed}</td>
+                      <td className="py-3 px-4 font-mono tabular-nums text-right text-[#0C1C12] dark:text-[#ECFDF4]">{ev.actualFootfall}</td>
+                      <td className="py-3 px-4 font-mono tabular-nums text-right text-[#0C1C12] dark:text-[#ECFDF4]">{ev.samplesDistributed}</td>
                       <td className="py-3 px-4 font-medium">
                         <span
                           className={
                             ev.status === 'COMPLETED'
-                              ? 'text-[#16A34A]'
+                              ? 'text-[#0D6E47] dark:text-[#34D399]'
                               : ev.status === 'IN_PROGRESS'
-                                ? 'text-[#D97706]'
-                                : 'text-[#526658]'
+                                ? 'text-[#B45309] dark:text-[#FBBF24]'
+                                : 'text-[#425B4B] dark:text-[#A6C0B0]'
                           }
                         >
                           {ev.status}
                         </span>
                       </td>
-                      <td className="py-3 px-4 text-[#526658]">{ev.reportStatus}</td>
+                      <td className="py-3 px-4 text-[#425B4B] dark:text-[#A6C0B0]">{ev.reportStatus}</td>
                       <td className="py-3 px-4 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                         <button
                           onClick={() => onNavigate('event-details', ev.id)}
-                          className="text-xs font-medium text-[#166534] hover:underline mr-3 cursor-pointer"
+                          className="text-xs font-medium text-[#0D6E47] dark:text-[#34D399] hover:underline mr-3 cursor-pointer"
                         >
                           Open
                         </button>
@@ -528,7 +540,7 @@ export const EventsListView: React.FC<{
                           <button
                             onClick={(e) => handleDelete(e, ev.id)}
                             title="Delete event"
-                            className="text-[#991B1B] hover:opacity-75 cursor-pointer align-middle"
+                            className="text-[#991B1B] dark:text-[#FCA5A5] hover:opacity-75 cursor-pointer align-middle"
                           >
                             <Trash2 className="w-3.5 h-3.5 inline" />
                           </button>
@@ -539,7 +551,7 @@ export const EventsListView: React.FC<{
                 </tbody>
               </table>
             </div>
-            <div className="px-4 py-3 border-t border-[#E2EAE3] flex flex-wrap items-center justify-between gap-2 text-xs text-[#526658]">
+            <div className="px-4 py-3 border-t border-[#D7E2D8] dark:border-[#1F3528] flex flex-wrap items-center justify-between gap-2 text-xs text-[#425B4B] dark:text-[#A6C0B0]">
               <span>
                 Showing {(page - 1) * pageSize + 1}–{Math.min(page * pageSize, events.length)} of {events.length}
               </span>
@@ -547,7 +559,7 @@ export const EventsListView: React.FC<{
                 <button
                   disabled={page <= 1}
                   onClick={() => setPage((p) => p - 1)}
-                  className="min-h-[38px] px-3.5 py-1.5 border border-[#E2EAE3] rounded-lg disabled:opacity-40 cursor-pointer"
+                  className="min-h-[38px] px-3.5 py-1.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl text-[#0C1C12] dark:text-[#ECFDF4] hover:bg-[#FAFDFB] dark:hover:bg-[#15261D] disabled:opacity-40 cursor-pointer"
                 >
                   Previous
                 </button>
@@ -557,7 +569,7 @@ export const EventsListView: React.FC<{
                 <button
                   disabled={page >= totalPages}
                   onClick={() => setPage((p) => p + 1)}
-                  className="min-h-[38px] px-3.5 py-1.5 border border-[#E2EAE3] rounded-lg disabled:opacity-40 cursor-pointer"
+                  className="min-h-[38px] px-3.5 py-1.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl text-[#0C1C12] dark:text-[#ECFDF4] hover:bg-[#FAFDFB] dark:hover:bg-[#15261D] disabled:opacity-40 cursor-pointer"
                 >
                   Next
                 </button>
@@ -777,12 +789,12 @@ export const CreateEventView: React.FC<{
 
   if (!canSchedule) {
     return (
-      <div className="bg-white border border-[#E2EAE3] rounded-xl p-8 max-w-xl mx-auto text-center space-y-3 text-xs">
-        <h2 className="text-base font-semibold text-[#111C14]">Marketing Executive Access Required</h2>
+      <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-8 max-w-xl mx-auto text-center space-y-3 text-xs">
+        <h2 className="font-display text-base font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">Marketing Executive Access Required</h2>
         <button
           type="button"
           onClick={onCancel}
-          className="px-4 py-2 bg-[#166534] text-white rounded-lg font-medium cursor-pointer"
+          className="px-4 py-2 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl font-semibold cursor-pointer"
         >
           Back to Events
         </button>
@@ -791,64 +803,64 @@ export const CreateEventView: React.FC<{
   }
 
   return (
-    <form onSubmit={handleSubmit} className="bg-white border border-[#E2EAE3] rounded-xl p-6 max-w-3xl mx-auto space-y-6">
-      <div className="flex items-start justify-between gap-4 border-b border-[#E2EAE3] pb-4">
-        <h2 className="text-base font-semibold text-[#111C14]">Schedule 3-Day Weekend Event</h2>
-        <button type="button" onClick={onCancel} className="text-xs text-[#526658] hover:text-[#111C14] cursor-pointer">
+    <form onSubmit={handleSubmit} className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-5 sm:p-6 max-w-3xl mx-auto space-y-6">
+      <div className="flex items-start justify-between gap-4 border-b border-[#D7E2D8] dark:border-[#1F3528] pb-4">
+        <h2 className="font-display text-base sm:text-lg font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">Schedule 3-Day Weekend Event</h2>
+        <button type="button" onClick={onCancel} className="text-xs text-[#425B4B] dark:text-[#A6C0B0] hover:text-[#0C1C12] dark:hover:text-[#ECFDF4] cursor-pointer">
           Cancel
         </button>
       </div>
 
       {batchMessage && (
-        <div className="p-3 bg-[#F0F7F2] border border-[#BBF7D0] rounded-lg text-xs text-[#166534]">
+        <div className="p-3 bg-[#F0F7F2] dark:bg-[#13291E] border border-[#BBF7D0] dark:border-[#1F3D2C] rounded-xl text-xs text-[#0D6E47] dark:text-[#34D399]">
           {batchMessage}
         </div>
       )}
       {error && (
-        <div className="p-3 bg-[#FEF2F2] border border-[#FECACA] rounded-lg text-xs text-[#991B1B]">{error}</div>
+        <div className="p-3 bg-[#FEF2F2] dark:bg-[#2A1215] border border-[#FECACA] dark:border-[#7F1D1D] rounded-xl text-xs text-[#991B1B] dark:text-[#FCA5A5]">{error}</div>
       )}
 
       {/* Primary Thursday Scheduling Fields */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
         <div>
-          <label className="block font-medium text-[#111C14] mb-1.5">Event Name *</label>
+          <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1.5">Event Name *</label>
           <input
             required
             value={form.name}
             onChange={(e) => setForm({ ...form, name: e.target.value })}
             placeholder="e.g., My Home Avatar Weekend Activation"
-            className="w-full min-h-[40px] px-3 py-2 border border-[#E2EAE3] rounded-lg focus:outline-none focus:border-[#166534]"
+            className="w-full min-h-[40px] px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
           />
         </div>
         <div>
-          <label className="block font-medium text-[#111C14] mb-1.5">Event Location *</label>
+          <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1.5">Event Location *</label>
           <input
             required
             value={form.location}
             onChange={(e) => setForm({ ...form, location: e.target.value })}
             placeholder="e.g., Puppalaguda, Hyderabad"
-            className="w-full min-h-[40px] px-3 py-2 border border-[#E2EAE3] rounded-lg focus:outline-none focus:border-[#166534]"
+            className="w-full min-h-[40px] px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
           />
         </div>
         <div>
-          <label className="block font-medium text-[#111C14] mb-1.5">FM Number (Facility Manager) *</label>
+          <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1.5">FM Number (Facility Manager) *</label>
           <input
             required
             value={form.fmNumber}
             onChange={(e) => setForm({ ...form, fmNumber: e.target.value })}
             placeholder="e.g., FM-1042 or Facility Manager number"
-            className="w-full min-h-[40px] px-3 py-2 border border-[#E2EAE3] rounded-lg font-mono focus:outline-none focus:border-[#166534]"
+            className="w-full min-h-[40px] px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] font-mono focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
           />
         </div>
         <div>
-          <label className="block font-medium text-[#111C14] mb-1.5">POC (Event Point of Contact) *</label>
+          <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1.5">POC (Event Point of Contact) *</label>
           <input
             required
             list="poc-roster-options"
             value={form.teamLeaderName}
             onChange={(e) => setForm({ ...form, teamLeaderName: e.target.value })}
             placeholder="Name of the team lead managing this event"
-            className="w-full min-h-[40px] px-3 py-2 border border-[#E2EAE3] rounded-lg focus:outline-none focus:border-[#166534]"
+            className="w-full min-h-[40px] px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
           />
           <datalist id="poc-roster-options">
             {fullTimerPocNames.map((n) => (
@@ -858,13 +870,13 @@ export const CreateEventView: React.FC<{
         </div>
         <div className="md:col-span-2 space-y-2">
           <div className="flex items-center justify-between gap-2">
-            <label className="block font-medium text-[#111C14]">
+            <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4]">
               Team Allotted * ({selectedRosterMembers.length} selected from roster)
             </label>
             <button
               type="button"
               onClick={() => setTeamDropdownOpen((o) => !o)}
-              className="flex items-center gap-1 text-[11px] font-medium text-[#166534] hover:underline cursor-pointer"
+              className="flex items-center gap-1 text-[11px] font-medium text-[#0D6E47] dark:text-[#34D399] hover:underline cursor-pointer"
             >
               {teamDropdownOpen ? 'Collapse scroll list' : 'Select Interns & Team'}
               {teamDropdownOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
@@ -874,21 +886,21 @@ export const CreateEventView: React.FC<{
           {/* Dropdown trigger & selected chips */}
           <div
             onClick={() => !teamDropdownOpen && setTeamDropdownOpen(true)}
-            className="w-full min-h-[40px] px-3 py-2 border border-[#E2EAE3] rounded-lg bg-[#FAFDFB] flex flex-wrap items-center justify-between gap-2 cursor-pointer"
+            className="w-full min-h-[40px] px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-[#FAFDFB] dark:bg-[#122219] flex flex-wrap items-center justify-between gap-2 cursor-pointer"
           >
             <div className="flex flex-wrap items-center gap-1.5 flex-1">
               {selectedRosterMembers.length === 0 ? (
-                <span className="text-[#6B7F71]">
+                <span className="text-[#617869] dark:text-[#7C9887]">
                   Select added Interns or Marketing Executives...
                 </span>
               ) : (
                 selectedRosterMembers.map((m) => (
                   <span
                     key={m.id}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#EBF5ED] border border-[#BBF7D0] text-[#111C14] font-medium"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#EBF5ED] dark:bg-[#13291E] border border-[#BBF7D0] dark:border-[#1F3D2C] text-[#0C1C12] dark:text-[#ECFDF4] font-medium"
                   >
                     <span>{m.name}</span>
-                    <span className="text-[10px] text-[#166534]">
+                    <span className="text-[10px] text-[#0D6E47] dark:text-[#34D399]">
                       {m.memberTier === 'Full-Timer' ? 'Marketing Executive' : m.memberTier}
                     </span>
                     <button
@@ -897,7 +909,7 @@ export const CreateEventView: React.FC<{
                         e.stopPropagation();
                         toggleRosterMember(m);
                       }}
-                      className="text-[#526658] hover:text-[#991B1B] cursor-pointer font-bold leading-none"
+                      className="text-[#425B4B] dark:text-[#A6C0B0] hover:text-[#991B1B] dark:hover:text-[#FCA5A5] cursor-pointer font-bold leading-none"
                       aria-label={`Remove ${m.name}`}
                     >
                       ×
@@ -906,30 +918,30 @@ export const CreateEventView: React.FC<{
                 ))
               )}
             </div>
-            <ChevronDown className={`w-4 h-4 text-[#526658] shrink-0 transition-transform ${teamDropdownOpen ? 'rotate-180' : ''}`} />
+            <ChevronDown className={`w-4 h-4 text-[#425B4B] dark:text-[#A6C0B0] shrink-0 transition-transform ${teamDropdownOpen ? 'rotate-180' : ''}`} />
           </div>
 
           {/* Scrollable Intern & Team Picker */}
           {teamDropdownOpen && (
-            <div className="border border-[#E2EAE3] rounded-lg bg-white overflow-hidden">
-              <div className="p-2 border-b border-[#E2EAE3] bg-[#F8FAF8] flex flex-wrap items-center justify-between gap-2">
+            <div className="border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl bg-white dark:bg-[#0F1C15] overflow-hidden">
+              <div className="p-2 border-b border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219] flex flex-wrap items-center justify-between gap-2">
                 <input
                   type="text"
                   value={teamSearch}
                   onChange={(e) => setTeamSearch(e.target.value)}
                   placeholder="Search added interns or executives..."
-                  className="flex-1 min-w-[180px] px-2.5 py-1.5 border border-[#E2EAE3] rounded-md bg-white text-xs focus:outline-none focus:border-[#166534]"
+                  className="flex-1 min-w-[180px] px-2.5 py-1.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-lg bg-white dark:bg-[#0F1C15] text-xs text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                 />
-                <div className="flex items-center gap-1 p-0.5 bg-[#EAEFEA] rounded-md">
+                <div className="flex items-center gap-1 p-0.5 bg-[#E8F0E9] dark:bg-[#0B1610] rounded-lg">
                   {(['ALL', 'Intern', 'Full-Timer'] as const).map((tier) => (
                     <button
                       key={tier}
                       type="button"
                       onClick={() => setTeamTierFilter(tier)}
-                      className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer ${
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-colors ${
                         teamTierFilter === tier
-                          ? 'bg-white text-[#166534] shadow-xs font-semibold'
-                          : 'text-[#526658] hover:text-[#111C14]'
+                          ? 'bg-white dark:bg-[#1B3124] text-[#0D6E47] dark:text-[#34D399] shadow-xs font-semibold'
+                          : 'text-[#425B4B] dark:text-[#A6C0B0] hover:text-[#0C1C12] dark:hover:text-[#ECFDF4]'
                       }`}
                     >
                       {tier === 'ALL' ? `All (${roster.length})` : tier === 'Intern' ? 'Interns' : 'Marketing Executives'}
@@ -938,13 +950,13 @@ export const CreateEventView: React.FC<{
                 </div>
               </div>
 
-              <div className="max-h-52 overflow-y-auto divide-y divide-[#E2EAE3]">
+              <div className="max-h-52 overflow-y-auto divide-y divide-[#D7E2D8] dark:divide-[#1F3528]">
                 {rosterLoading ? (
-                  <div className="p-3 text-[#526658]">Loading added interns &amp; team members...</div>
+                  <div className="p-3 text-[#425B4B] dark:text-[#A6C0B0]">Loading added interns &amp; team members...</div>
                 ) : filteredRoster.length === 0 ? (
-                  <div className="p-3 text-[#526658]">
+                  <div className="p-3 text-[#425B4B] dark:text-[#A6C0B0]">
                     {roster.length === 0
-                      ? 'No added interns or team members yet. Add interns in Interns & Team Access or type names below.'
+                      ? 'No added interns or executives yet. Add team members in Team & Executive Access or type names below.'
                       : 'No team members match your search.'}
                   </div>
                 ) : (
@@ -954,7 +966,7 @@ export const CreateEventView: React.FC<{
                       <label
                         key={member.id}
                         className={`flex items-center justify-between gap-3 px-3 py-2 cursor-pointer transition-colors ${
-                          checked ? 'bg-[#F0F7F2]' : 'hover:bg-[#FAFDFB]'
+                          checked ? 'bg-[#F0F7F2] dark:bg-[#13291E]' : 'hover:bg-[#FAFDFB] dark:hover:bg-[#15261D]'
                         }`}
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
@@ -962,22 +974,22 @@ export const CreateEventView: React.FC<{
                             type="checkbox"
                             checked={checked}
                             onChange={() => toggleRosterMember(member)}
-                            className="accent-[#166534] shrink-0"
+                            className="accent-[#0D6E47] dark:accent-[#10B981] shrink-0"
                           />
                           <div className="min-w-0">
-                            <div className="font-medium text-[#111C14] truncate">{member.name}</div>
+                            <div className="font-medium text-[#0C1C12] dark:text-[#ECFDF4] truncate">{member.name}</div>
                             {member.email && (
-                              <div className="text-[11px] text-[#6B7F71] truncate">{member.email}</div>
+                              <div className="text-[11px] text-[#617869] dark:text-[#7C9887] truncate">{member.email}</div>
                             )}
                           </div>
                         </div>
                         <div className="flex items-center gap-2 shrink-0 text-[11px]">
-                          <span className="text-[#6B7F71] hidden sm:inline">{member.region}</span>
+                          <span className="text-[#617869] dark:text-[#7C9887] hidden sm:inline">{member.region}</span>
                           <span
-                            className={`px-2 py-0.5 rounded font-medium ${
+                            className={`px-2 py-0.5 rounded-md font-medium ${
                               member.memberTier === 'Intern'
-                                ? 'bg-[#FEF3C7] text-[#92400E]'
-                                : 'bg-[#DCFCE7] text-[#166534]'
+                                ? 'bg-[#FEF3C7] dark:bg-[#241A08] text-[#92400E] dark:text-[#FDE68A]'
+                                : 'bg-[#DCFCE7] dark:bg-[#13291E] text-[#0D6E47] dark:text-[#34D399]'
                             }`}
                           >
                             {member.memberTier === 'Full-Timer' ? 'Marketing Executive' : member.memberTier}
@@ -995,20 +1007,20 @@ export const CreateEventView: React.FC<{
             value={teamMembersText}
             onChange={(e) => setTeamMembersText(e.target.value)}
             placeholder="Optional additional names (comma-separated): e.g., Guest Volunteer"
-            className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg focus:outline-none focus:border-[#166534]"
+            className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
           />
         </div>
       </div>
 
       {/* Planning Record & Fri–Sun Dates */}
-      <div className="pt-5 border-t border-[#E2EAE3] space-y-4 text-xs">
+      <div className="pt-5 border-t border-[#D7E2D8] dark:border-[#1F3528] space-y-4 text-xs">
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
           <div>
-            <label className="block font-medium text-[#111C14] mb-1.5">Planning Day</label>
+            <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1.5">Planning Day</label>
             <select
               value={form.planningDay}
               onChange={(e) => setForm({ ...form, planningDay: e.target.value as PlanningDay })}
-              className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white"
+              className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
             >
               <option value="Monday">Monday</option>
               <option value="Wednesday">Wednesday</option>
@@ -1017,39 +1029,39 @@ export const CreateEventView: React.FC<{
             </select>
           </div>
           <div>
-            <label className="block font-medium text-[#111C14] mb-1.5">Planned Date</label>
+            <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1.5">Planned Date</label>
             <input
               type="date"
               required
               value={form.plannedDate}
               onChange={(e) => setForm({ ...form, plannedDate: e.target.value })}
-              className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg font-mono"
+              className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] font-mono tabular-nums focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
             />
           </div>
           <div>
-            <label className="block font-medium text-[#111C14] mb-1.5">Friday Start *</label>
+            <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1.5">Friday Start *</label>
             <input
               type="date"
               required
               value={form.eventDate}
               onChange={(e) => handleFridayDateChange(e.target.value)}
-              className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg font-mono"
+              className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] font-mono tabular-nums focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
             />
           </div>
           <div>
-            <label className="block font-medium text-[#111C14] mb-1.5">Sunday End *</label>
+            <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1.5">Sunday End *</label>
             <input
               type="date"
               required
               value={form.endDate}
               onChange={(e) => setForm({ ...form, endDate: e.target.value })}
-              className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg font-mono"
+              className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] font-mono tabular-nums focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
             />
           </div>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-1 p-1 bg-[#F3F7F4] rounded-lg">
+          <div className="flex items-center gap-1 p-1 bg-[#E8F0E9] dark:bg-[#122219] rounded-xl">
             {WEEKEND_DAYS.map((day) => {
               const active = selectedDays.includes(day);
               return (
@@ -1057,11 +1069,13 @@ export const CreateEventView: React.FC<{
                   key={day}
                   type="button"
                   onClick={() => toggleWeekendDay(day)}
-                  className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                    active ? 'bg-white text-[#166534] shadow-xs' : 'text-[#6B7F71] hover:text-[#111C14]'
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    active
+                      ? 'bg-white dark:bg-[#1B3124] text-[#0D6E47] dark:text-[#34D399] shadow-xs font-semibold'
+                      : 'text-[#617869] dark:text-[#7C9887] hover:text-[#0C1C12] dark:hover:text-[#ECFDF4]'
                   }`}
                 >
-                  {day.slice(0, 3)} · <span className="font-mono">{weekendDates[day].slice(5)}</span>
+                  {day.slice(0, 3)} · <span className="font-mono tabular-nums">{weekendDates[day].slice(5)}</span>
                 </button>
               );
             })}
@@ -1071,7 +1085,7 @@ export const CreateEventView: React.FC<{
             <select
               value={form.category}
               onChange={(e) => setForm({ ...form, category: e.target.value })}
-              className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white"
+              className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
             >
               {EVENT_CATEGORIES.map((c) => (
                 <option key={c} value={c}>{c}</option>
@@ -1082,11 +1096,11 @@ export const CreateEventView: React.FC<{
       </div>
 
       {/* Collapsible Optional Details */}
-      <div className="pt-4 border-t border-[#E2EAE3]">
+      <div className="pt-4 border-t border-[#D7E2D8] dark:border-[#1F3528]">
         <button
           type="button"
           onClick={() => setShowAdvanced((s) => !s)}
-          className="flex items-center gap-1.5 text-xs font-medium text-[#166534] hover:underline cursor-pointer"
+          className="flex items-center gap-1.5 text-xs font-medium text-[#0D6E47] dark:text-[#34D399] hover:underline cursor-pointer"
         >
           {showAdvanced ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
           {showAdvanced ? 'Hide optional venue, products & budget' : 'Add optional venue, products & budget'}
@@ -1096,37 +1110,37 @@ export const CreateEventView: React.FC<{
           <div className="mt-4 space-y-4 text-xs">
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div>
-                <label className="block font-medium text-[#111C14] mb-1">Venue / Society Name</label>
+                <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Venue / Society Name</label>
                 <input
                   value={form.venueName}
                   onChange={(e) => setForm({ ...form, venueName: e.target.value })}
                   placeholder="Defaults to Event Location"
-                  className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg"
+                  className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                 />
               </div>
               <div>
-                <label className="block font-medium text-[#111C14] mb-1">Event Category</label>
-                <div className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-[#F8FAF8] text-[#526658]">
+                <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Event Category</label>
+                <div className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-[#FAFDFB] dark:bg-[#122219] text-[#425B4B] dark:text-[#A6C0B0]">
                   {form.category}
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="block font-medium text-[#111C14] mb-1">Start</label>
+                  <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Start</label>
                   <input
                     type="time"
                     value={form.startTime}
                     onChange={(e) => setForm({ ...form, startTime: e.target.value })}
-                    className="w-full px-2.5 py-2 border border-[#E2EAE3] rounded-lg font-mono"
+                    className="w-full px-2.5 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] font-mono focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-[#111C14] mb-1">End</label>
+                  <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">End</label>
                   <input
                     type="time"
                     value={form.endTime}
                     onChange={(e) => setForm({ ...form, endTime: e.target.value })}
-                    className="w-full px-2.5 py-2 border border-[#E2EAE3] rounded-lg font-mono"
+                    className="w-full px-2.5 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] font-mono focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                   />
                 </div>
               </div>
@@ -1134,50 +1148,50 @@ export const CreateEventView: React.FC<{
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div>
-                <label className="block font-medium text-[#111C14] mb-1">Target Audience</label>
+                <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Target Audience</label>
                 <input
                   value={form.targetAudience}
                   onChange={(e) => setForm({ ...form, targetAudience: e.target.value })}
                   placeholder="e.g., Community families"
-                  className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg"
+                  className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                 />
               </div>
               <div>
-                <label className="block font-medium text-[#111C14] mb-1">Samples Allocated</label>
+                <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Samples Allocated</label>
                 <input
                   type="number"
                   min={0}
                   value={form.samplesDistributed}
                   onChange={(e) => setForm({ ...form, samplesDistributed: Number(e.target.value) })}
-                  className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg font-mono"
+                  className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] font-mono tabular-nums focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                 />
               </div>
               <div>
-                <label className="block font-medium text-[#111C14] mb-1">Event Budget (INR)</label>
+                <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Event Budget (INR)</label>
                 <input
                   type="number"
                   min={0}
                   value={form.eventBudget}
                   onChange={(e) => setForm({ ...form, eventBudget: Number(e.target.value) })}
-                  className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg font-mono"
+                  className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] font-mono tabular-nums focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                 />
               </div>
             </div>
 
             <div>
-              <label className="block font-medium text-[#111C14] mb-1.5">
+              <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1.5">
                 Products Promoted ({selectedProducts.length} selected)
               </label>
-              <div className="max-h-36 overflow-y-auto border border-[#E2EAE3] rounded-lg p-2.5 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-1.5">
+              <div className="max-h-36 overflow-y-auto border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl bg-[#FAFDFB] dark:bg-[#122219] p-2.5 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-1.5">
                 {SIDS_PRODUCTS.map((p) => {
                   const active = selectedProducts.includes(p.name);
                   return (
-                    <label key={p.name} className="flex items-center gap-2 px-1.5 py-1 rounded hover:bg-[#F8FAF8] cursor-pointer">
+                    <label key={p.name} className="flex items-center gap-2 px-1.5 py-1 rounded-lg hover:bg-white dark:hover:bg-[#15261D] text-[#0C1C12] dark:text-[#ECFDF4] cursor-pointer">
                       <input
                         type="checkbox"
                         checked={active}
                         onChange={() => toggleProduct(p.name)}
-                        className="accent-[#166534]"
+                        className="accent-[#0D6E47] dark:accent-[#10B981]"
                       />
                       <span className="truncate">{p.name}</span>
                     </label>
@@ -1188,23 +1202,23 @@ export const CreateEventView: React.FC<{
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
-                <label className="block font-medium text-[#111C14] mb-1">Objectives</label>
+                <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Objectives</label>
                 <textarea
                   rows={2}
                   value={form.objectives}
                   onChange={(e) => setForm({ ...form, objectives: e.target.value })}
                   placeholder="Sampling & subscription targets..."
-                  className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg"
+                  className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                 />
               </div>
               <div>
-                <label className="block font-medium text-[#111C14] mb-1">Execution Notes</label>
+                <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Execution Notes</label>
                 <textarea
                   rows={2}
                   value={form.description}
                   onChange={(e) => setForm({ ...form, description: e.target.value })}
                   placeholder="Booth setup or point-of-contact notes..."
-                  className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg"
+                  className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                 />
               </div>
             </div>
@@ -1212,11 +1226,11 @@ export const CreateEventView: React.FC<{
         )}
       </div>
 
-      <div className="flex flex-wrap justify-end gap-3 pt-4 border-t border-[#E2EAE3]">
+      <div className="flex flex-wrap justify-end gap-3 pt-4 border-t border-[#D7E2D8] dark:border-[#1F3528]">
         <button
           type="button"
           onClick={onCancel}
-          className="px-4 py-2 border border-[#E2EAE3] rounded-lg text-xs font-medium cursor-pointer"
+          className="px-4 py-2 border border-[#D7E2D8] dark:border-[#223A2C] text-[#0C1C12] dark:text-[#ECFDF4] hover:bg-[#FAFDFB] dark:hover:bg-[#15261D] rounded-xl text-xs font-medium cursor-pointer"
         >
           Cancel
         </button>
@@ -1224,14 +1238,14 @@ export const CreateEventView: React.FC<{
           type="button"
           disabled={submitting}
           onClick={() => saveEventRecord(true)}
-          className="px-4 py-2 border border-[#166534] text-[#166534] rounded-lg text-xs font-medium hover:bg-[#F0F7F2] cursor-pointer disabled:opacity-60 whitespace-nowrap"
+          className="px-4 py-2 border border-[#0D6E47] dark:border-[#34D399] text-[#0D6E47] dark:text-[#34D399] rounded-xl text-xs font-medium hover:bg-[#F0F7F2] dark:hover:bg-[#15261D] cursor-pointer disabled:opacity-60 whitespace-nowrap"
         >
           {submitting ? 'Saving...' : 'Save & Schedule Another'}
         </button>
         <button
           type="submit"
           disabled={submitting}
-          className="px-5 py-2 bg-[#166534] text-white rounded-lg text-xs font-medium hover:bg-[#14532D] cursor-pointer disabled:opacity-60 whitespace-nowrap"
+          className="px-5 py-2 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
         >
           {submitting ? 'Saving...' : 'Save Event'}
         </button>
@@ -1256,7 +1270,10 @@ export const EventDetailsView: React.FC<{
 
   // Attendance drafts keyed by `${day}::${memberName}`
   const [attDrafts, setAttDrafts] = useState<
-    Record<string, { status: 'Present' | 'Late' | 'Absent' | 'Pending'; checkInTime: string; notes: string }>
+    Record<
+      string,
+      { status: 'Present' | 'Late' | 'Absent' | 'Pending'; checkInTime: string; checkOutTime: string; notes: string }
+    >
   >({});
   const [savingMemberKey, setSavingMemberKey] = useState<string | null>(null);
   const [selectedMemberName, setSelectedMemberName] = useState<string | null>(null);
@@ -1292,9 +1309,12 @@ export const EventDetailsView: React.FC<{
   });
   const [savingFb, setSavingFb] = useState(false);
   const [classifyingFb, setClassifyingFb] = useState(false);
+  const [selectedEventFeedback, setSelectedEventFeedback] = useState<any | null>(null);
+  const [copiedFbPhone, setCopiedFbPhone] = useState(false);
 
   // Inline Sales form
   const [saleForm, setSaleForm] = useState({
+    customerName: '',
     productName: SIDS_PRODUCTS[0].name,
     recordType: 'promotional_sale' as 'sampling' | 'promotional_sale' | 'confirmed_order',
     unitsSold: 10,
@@ -1318,6 +1338,7 @@ export const EventDetailsView: React.FC<{
   const [showRechargeForm, setShowRechargeForm] = useState(false);
   const [rechargeForm, setRechargeForm] = useState({
     customerName: '',
+    mobileNumber: '',
     appInstalled: true,
     recharged: true,
     rechargeAmount: 1000,
@@ -1331,6 +1352,9 @@ export const EventDetailsView: React.FC<{
   const [tabMediaDay, setTabMediaDay] = useState<string>('Friday');
   const [tabMediaFiles, setTabMediaFiles] = useState<File[]>([]);
   const [uploadingTabMedia, setUploadingTabMedia] = useState(false);
+  const [analyzingMediaId, setAnalyzingMediaId] = useState<string | null>(null);
+  const [batchAnalyzingMedia, setBatchAnalyzingMedia] = useState(false);
+  const [batchAnalyzeProgress, setBatchAnalyzeProgress] = useState<string | null>(null);
 
   // Inline Competitor form
   const [compForm, setCompForm] = useState({
@@ -1349,6 +1373,10 @@ export const EventDetailsView: React.FC<{
     setError(null);
     try {
       const res = await getEventBundleFs(eventId, currentUser);
+      if (!res) {
+        setBundle(null);
+        return;
+      }
       setBundle(res);
       const days: string[] =
         Array.isArray(res.event?.weekendDays) && res.event.weekendDays.length > 0
@@ -1358,7 +1386,16 @@ export const EventDetailsView: React.FC<{
         setActiveDay(days[0] as WeekendDay);
       }
     } catch (err: any) {
-      setError(err.message);
+      let msg = String(err?.message || 'Unable to load event details.');
+      try {
+        const parsed = JSON.parse(msg);
+        if (parsed && typeof parsed.error === 'string') {
+          msg = parsed.error;
+        }
+      } catch {
+        // plain error message
+      }
+      setError(msg);
     } finally {
       setLoading(false);
     }
@@ -1434,18 +1471,36 @@ export const EventDetailsView: React.FC<{
     memberName: string,
     roleInEvent: string,
     existingRecord: EventAttendanceItem | undefined,
-    overrideNow = false
+    mode: 'checkIn' | 'checkOut' | 'save' = 'save'
   ) => {
     if (!bundle) return;
     const key = `${activeDay}::${memberName}`;
     const draft = attDrafts[key];
     const dayDates = getWeekendDatesMap(bundle.event.eventDate);
-    const nextStatus = overrideNow
-      ? 'Present'
-      : draft?.status || existingRecord?.status || 'Present';
-    const nextTime = overrideNow
-      ? getCurrentTimeHHMM()
-      : draft?.checkInTime || existingRecord?.checkInTime || getCurrentTimeHHMM();
+    const nowTime = getCurrentTimeHHMM();
+
+    const currentStatus = draft?.status || existingRecord?.status || 'Present';
+    const nextStatus =
+      mode === 'checkIn'
+        ? 'Present'
+        : mode === 'checkOut'
+        ? currentStatus === 'Pending' || currentStatus === 'Absent'
+          ? 'Present'
+          : currentStatus
+        : currentStatus;
+
+    const nextCheckInTime =
+      mode === 'checkIn'
+        ? nowTime
+        : draft?.checkInTime || existingRecord?.checkInTime || bundle.event.startTime || nowTime;
+
+    const nextCheckOutTime =
+      mode === 'checkOut'
+        ? nowTime
+        : draft?.checkOutTime !== undefined
+        ? draft.checkOutTime
+        : existingRecord?.checkOutTime || '';
+
     const nextNotes = draft?.notes ?? existingRecord?.notes ?? '';
 
     setSavingMemberKey(key);
@@ -1458,11 +1513,25 @@ export const EventDetailsView: React.FC<{
         memberName,
         roleInEvent,
         status: nextStatus,
-        checkInTime: nextTime,
+        checkInTime: nextCheckInTime,
+        checkOutTime: nextCheckOutTime || null,
         notes: nextNotes || null,
       });
+      setAttDrafts((prev) => ({
+        ...prev,
+        [key]: {
+          status: nextStatus,
+          checkInTime: nextCheckInTime,
+          checkOutTime: nextCheckOutTime,
+          notes: nextNotes,
+        },
+      }));
       await loadDetails();
-      setStatusMsg(`${memberName} marked ${nextStatus} at ${nextTime} (${activeDay}).`);
+      setStatusMsg(
+        mode === 'checkOut'
+          ? `${memberName} checked out at ${nextCheckOutTime} (${activeDay}).`
+          : `${memberName} marked ${nextStatus} at ${nextCheckInTime} (${activeDay}).`
+      );
     } catch (err: any) {
       setError(err.message || 'Failed to save attendance.');
     } finally {
@@ -1516,26 +1585,64 @@ export const EventDetailsView: React.FC<{
     if (!bundle || dayPhotoFiles.length === 0) return;
     setUploadingDayPhotos(true);
     setError(null);
+    setStatusMsg(null);
     try {
-      const formData = new FormData();
-      formData.append('eventName', bundle.event.name);
-      formData.append('eventCategory', bundle.event.category);
-      formData.append('venueName', bundle.event.venueName || bundle.event.location);
-      formData.append('category', dayPhotoCategory);
-      formData.append('runAiAnalysis', 'true');
-      for (const file of dayPhotoFiles) {
-        const compressed = await compressImageFile(file);
-        formData.append('files', compressed);
+      const BATCH_SIZE = 6;
+      const allUploaded: any[] = [];
+      const canAutoDrive = isUserFullTimerOrLeader(currentUser) && Boolean(getGoogleWorkspaceAccessToken());
+      let driveSyncedTotal = 0;
+
+      for (let i = 0; i < dayPhotoFiles.length; i += BATCH_SIZE) {
+        const chunk = dayPhotoFiles.slice(i, i + BATCH_SIZE);
+        const formData = new FormData();
+        formData.append('eventName', bundle.event.name);
+        formData.append('eventCode', bundle.event.eventCode || '');
+        formData.append('eventCategory', bundle.event.category);
+        formData.append('venueName', bundle.event.venueName || bundle.event.location);
+        formData.append('category', dayPhotoCategory);
+        formData.append('runAiAnalysis', 'true');
+        formData.append('syncToDrive', String(canAutoDrive));
+        for (const file of chunk) {
+          const compressed = await compressImageFile(file);
+          formData.append('files', compressed);
+        }
+        const uploaded = await withExponentialBackoff(
+          async () => {
+            return await apiFetch<{ files: any[]; driveSyncedCount?: number }>('/api/media/upload', {
+              method: 'POST',
+              body: formData,
+            });
+          },
+          {
+            maxRetries: 3,
+            initialDelayMs: 800,
+          }
+        );
+        allUploaded.push(...(uploaded.files || []));
+        driveSyncedTotal += Number(uploaded.driveSyncedCount || 0);
       }
-      const uploaded = await apiFetch<{ files: any[] }>('/api/media/upload', { method: 'POST', body: formData });
-      await saveUploadedMediaFs(
+
+      const savedItems = await saveUploadedMediaFs(
         currentUser,
         bundle.event,
-        (uploaded.files || []).map((f: any) => ({ ...f, eventDay: activeDay }))
+        allUploaded.map((f: any) => ({ ...f, eventDay: activeDay }))
       );
+
+      const pendingImages = savedItems.filter((item) => item.mediaType === 'image' && !item.aiAnalysis?.summary);
+      let retryErrors: string[] = [];
+      if (pendingImages.length > 0) {
+        const retryRes = await analyzePendingMediaBatchFs(pendingImages);
+        retryErrors = retryRes.errors;
+      }
+
       setDayPhotoFiles([]);
       await loadDetails();
-      setStatusMsg(`${dayPhotoCategory} uploaded for ${activeDay}.`);
+      const driveNote = driveSyncedTotal > 0 ? ` (${driveSyncedTotal} backed up to Google Drive)` : '';
+      if (retryErrors.length > 0) {
+        setError(`${dayPhotoCategory} uploaded for ${activeDay}${driveNote}, but ${retryErrors.length} photo(s) failed AI analysis: ${retryErrors[0]}`);
+      } else {
+        setStatusMsg(`${savedItems.length} ${dayPhotoCategory}(s) uploaded and analyzed by AI for ${activeDay}${driveNote}.`);
+      }
     } catch (err: any) {
       setError(err.message || 'Failed to upload photo.');
     } finally {
@@ -1582,7 +1689,7 @@ export const EventDetailsView: React.FC<{
         location: bundle.event.location,
         feedbackDate: getWeekendDatesMap(bundle.event.eventDate)[activeDay] || bundle.event.eventDate,
       });
-      setFbForm((prev) => ({ ...prev, customerName: '', feedbackText: '', customerContact: '' }));
+      setFbForm((prev) => ({ ...prev, customerName: '', feedbackText: '', customerContact: '', contactConsent: false }));
       setShowFbForm(false);
       await loadDetails();
       setStatusMsg('Customer feedback recorded.');
@@ -1602,6 +1709,7 @@ export const EventDetailsView: React.FC<{
       const meta = SIDS_PRODUCTS.find((p) => p.name === saleForm.productName);
       await createSaleFs(currentUser, {
         eventId: bundle.event.id,
+        customerName: saleForm.customerName,
         productName: saleForm.productName,
         productCategory: meta?.category || 'Milk',
         recordType: saleForm.recordType,
@@ -1612,6 +1720,7 @@ export const EventDetailsView: React.FC<{
         salesDate: getWeekendDatesMap(bundle.event.eventDate)[activeDay] || bundle.event.eventDate,
         salesLocation: bundle.event.location,
       });
+      setSaleForm((p) => ({ ...p, customerName: '' }));
       setShowSaleForm(false);
       await loadDetails();
       setStatusMsg('Sales entry recorded.');
@@ -1655,7 +1764,7 @@ export const EventDetailsView: React.FC<{
         ...rechargeForm,
         rechargeDate: getWeekendDatesMap(bundle.event.eventDate)[activeDay] || getTodayIsoLocal(),
       });
-      setRechargeForm((p) => ({ ...p, customerName: '', rechargeAmount: 1000, notes: '' }));
+      setRechargeForm((p) => ({ ...p, customerName: '', mobileNumber: '', rechargeAmount: 1000, notes: '' }));
       setShowRechargeForm(false);
       await loadDetails();
       setStatusMsg('App install & recharge recorded.');
@@ -1671,31 +1780,123 @@ export const EventDetailsView: React.FC<{
     if (!bundle || tabMediaFiles.length === 0) return;
     setUploadingTabMedia(true);
     setError(null);
+    setStatusMsg(null);
     try {
-      const formData = new FormData();
-      formData.append('eventName', bundle.event.name);
-      formData.append('eventCategory', bundle.event.category);
-      formData.append('venueName', bundle.event.venueName || bundle.event.location);
-      formData.append('category', tabMediaCategory);
-      formData.append('runAiAnalysis', 'true');
-      for (const file of tabMediaFiles) {
-        const compressed = await compressImageFile(file);
-        formData.append('files', compressed);
+      const BATCH_SIZE = 6;
+      const allUploaded: any[] = [];
+      const canAutoDrive = isUserFullTimerOrLeader(currentUser) && Boolean(getGoogleWorkspaceAccessToken());
+      let driveSyncedTotal = 0;
+
+      for (let i = 0; i < tabMediaFiles.length; i += BATCH_SIZE) {
+        const chunk = tabMediaFiles.slice(i, i + BATCH_SIZE);
+        const formData = new FormData();
+        formData.append('eventName', bundle.event.name);
+        formData.append('eventCode', bundle.event.eventCode || '');
+        formData.append('eventCategory', bundle.event.category);
+        formData.append('venueName', bundle.event.venueName || bundle.event.location);
+        formData.append('category', tabMediaCategory);
+        formData.append('runAiAnalysis', 'true');
+        formData.append('syncToDrive', String(canAutoDrive));
+        for (const file of chunk) {
+          const compressed = await compressImageFile(file);
+          formData.append('files', compressed);
+        }
+        const uploaded = await withExponentialBackoff(
+          async () => {
+            return await apiFetch<{ files: any[]; driveSyncedCount?: number }>('/api/media/upload', {
+              method: 'POST',
+              body: formData,
+            });
+          },
+          {
+            maxRetries: 3,
+            initialDelayMs: 800,
+          }
+        );
+        allUploaded.push(...(uploaded.files || []));
+        driveSyncedTotal += Number(uploaded.driveSyncedCount || 0);
       }
-      const uploaded = await apiFetch<{ files: any[] }>('/api/media/upload', { method: 'POST', body: formData });
-      await saveUploadedMediaFs(
+
+      const savedItems = await saveUploadedMediaFs(
         currentUser,
         bundle.event,
-        (uploaded.files || []).map((f: any) => ({ ...f, eventDay: tabMediaDay || null }))
+        allUploaded.map((f: any) => ({ ...f, eventDay: tabMediaDay || null }))
       );
+
+      const pendingImages = savedItems.filter((item) => item.mediaType === 'image' && !item.aiAnalysis?.summary);
+      let retryErrors: string[] = [];
+      if (pendingImages.length > 0) {
+        const retryRes = await analyzePendingMediaBatchFs(pendingImages);
+        retryErrors = retryRes.errors;
+      }
+
       setTabMediaFiles([]);
       setShowMediaForm(false);
       await loadDetails();
-      setStatusMsg('Media uploaded.');
+      const driveNote = driveSyncedTotal > 0 ? ` (${driveSyncedTotal} backed up to Google Drive)` : '';
+      if (retryErrors.length > 0) {
+        setError(`Uploaded ${savedItems.length} file(s)${driveNote}, but ${retryErrors.length} photo(s) failed AI analysis: ${retryErrors[0]}`);
+      } else {
+        setStatusMsg(`${savedItems.length} media file(s) uploaded and analyzed by AI${driveNote}.`);
+      }
     } catch (err: any) {
       setError(err.message || 'Media upload failed.');
     } finally {
       setUploadingTabMedia(false);
+    }
+  };
+
+  const handleAnalyzeSingleMedia = async (item: any) => {
+    if (!bundle || !item) return;
+    setAnalyzingMediaId(item.id);
+    setError(null);
+    setStatusMsg(null);
+    try {
+      await analyzeMediaItemFs({
+        ...item,
+        eventName: bundle.event.name,
+        eventCode: bundle.event.eventCode,
+        eventLocation: bundle.event.location || bundle.event.venueName,
+      });
+      await loadDetails();
+      setStatusMsg(`AI visual inspection completed for ${item.fileName || item.category}.`);
+    } catch (err: any) {
+      setError(err.message || 'AI photo analysis failed.');
+    } finally {
+      setAnalyzingMediaId(null);
+    }
+  };
+
+  const handleAnalyzePendingMedia = async (targetItems: any[]) => {
+    if (!bundle) return;
+    const enriched = targetItems
+      .filter((m: any) => m.mediaType === 'image' && (!m.aiAnalysis || !m.aiAnalysis.summary))
+      .map((m: any) => ({
+        ...m,
+        eventName: bundle.event.name,
+        eventCode: bundle.event.eventCode,
+        eventLocation: bundle.event.location || bundle.event.venueName,
+      }));
+    if (enriched.length === 0) return;
+
+    setBatchAnalyzingMedia(true);
+    setError(null);
+    setStatusMsg(null);
+    try {
+      const res = await analyzePendingMediaBatchFs(enriched, (done, total) => {
+        setBatchAnalyzeProgress(`Analyzing ${done} / ${total}...`);
+      });
+      await loadDetails();
+      if (res.failedCount > 0) {
+        setError(`Analyzed ${res.analyzedCount} photo(s), ${res.failedCount} failed: ${res.errors[0] || 'Check Gemini API key or image file.'}`);
+      } else {
+        setStatusMsg(`AI visual inspection completed for all ${res.analyzedCount} photo(s).`);
+      }
+    } catch (err: any) {
+      setError(err.message || 'Batch AI photo analysis failed.');
+    } finally {
+      setBatchAnalyzingMedia(false);
+      setBatchAnalyzeProgress(null);
     }
   };
 
@@ -1729,8 +1930,40 @@ export const EventDetailsView: React.FC<{
     }
   };
 
-  if (loading) return <div className="p-8 text-xs text-[#526658]">Loading event profile...</div>;
-  if (!bundle) return <div className="p-8 text-xs text-[#991B1B]">{error || 'Event not found'}</div>;
+  if (loading) {
+    return (
+      <div className="p-8 text-xs text-[#425B4B] dark:text-[#A6C0B0]">
+        Loading event profile...
+      </div>
+    );
+  }
+  if (!bundle) {
+    return (
+      <div className="max-w-xl mx-auto mt-6 bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-6 sm:p-8 text-center space-y-4">
+        <div className="w-11 h-11 rounded-full bg-[#FEF2F2] dark:bg-[#2A1215] border border-[#FECACA] dark:border-[#7F1D1D] flex items-center justify-center mx-auto text-[#991B1B] dark:text-[#FCA5A5]">
+          <AlertCircle className="w-5 h-5" />
+        </div>
+        <div className="space-y-1.5">
+          <h3 className="font-display text-lg font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
+            {error ? 'Unable to Open Event' : 'Event Not Found'}
+          </h3>
+          <p className="text-xs text-[#425B4B] dark:text-[#A6C0B0] leading-relaxed">
+            {error || 'This event may have been deleted or removed from the workspace schedule.'}
+          </p>
+        </div>
+        <div className="pt-1 flex justify-center">
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex items-center gap-2 min-h-[42px] px-5 py-2.5 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl text-xs font-semibold cursor-pointer transition-colors"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            Back to Events
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const {
     event,
@@ -1941,11 +2174,11 @@ export const EventDetailsView: React.FC<{
   return (
     <div className="space-y-6">
       {/* Header Card */}
-      <div className="bg-white border border-[#E2EAE3] rounded-xl p-4 sm:p-6 space-y-5">
+      <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-4 sm:p-6 space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2 text-xs text-[#526658]">
-              <button onClick={onBack} className="text-[#166534] font-medium hover:underline cursor-pointer py-1">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-[#425B4B] dark:text-[#A6C0B0]">
+              <button onClick={onBack} className="text-[#0D6E47] dark:text-[#34D399] font-medium hover:underline cursor-pointer py-1">
                 Events
               </button>
               <span aria-hidden="true">/</span>
@@ -1953,23 +2186,23 @@ export const EventDetailsView: React.FC<{
               {(event.fmNumber || event.smNumber) && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span className="font-mono font-medium text-[#111C14]">FM {event.fmNumber || event.smNumber}</span>
+                  <span className="font-mono font-medium text-[#0C1C12] dark:text-[#ECFDF4]">FM {event.fmNumber || event.smNumber}</span>
                 </>
               )}
               <span aria-hidden="true">·</span>
               <span>{event.category}</span>
               <span aria-hidden="true">·</span>
-              <span className="font-medium text-[#111C14]">{event.status}</span>
+              <span className="font-medium text-[#0C1C12] dark:text-[#ECFDF4]">{event.status}</span>
             </div>
-            <h2 className="text-lg sm:text-xl font-bold text-[#111C14]">{event.name}</h2>
-            <div className="text-xs text-[#526658] flex flex-wrap items-center gap-x-2 gap-y-1">
+            <h2 className="font-display text-lg sm:text-xl font-bold text-[#0C1C12] dark:text-[#ECFDF4]">{event.name}</h2>
+            <div className="text-xs text-[#425B4B] dark:text-[#A6C0B0] flex flex-wrap items-center gap-x-2 gap-y-1">
               <span className="inline-flex items-center gap-1">
-                <MapPin className="w-3.5 h-3.5 text-[#166534]" />
+                <MapPin className="w-3.5 h-3.5 text-[#0D6E47] dark:text-[#34D399]" />
                 {event.location}
               </span>
               <span aria-hidden="true">·</span>
-              <span className="inline-flex items-center gap-1 font-mono">
-                <Calendar className="w-3.5 h-3.5 text-[#166534]" />
+              <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+                <Calendar className="w-3.5 h-3.5 text-[#0D6E47] dark:text-[#34D399]" />
                 {event.eventDate}
                 {event.endDate ? ` – ${event.endDate}` : ''}
               </span>
@@ -1988,7 +2221,7 @@ export const EventDetailsView: React.FC<{
                 <button
                   onClick={handleMarkCompletedAndReport}
                   disabled={runningReport}
-                  className="flex items-center justify-center gap-1.5 min-h-[40px] px-4 py-2 bg-[#166534] text-white rounded-lg text-xs font-medium hover:bg-[#14532D] cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                  className="flex items-center justify-center gap-1.5 min-h-[40px] px-4 py-2 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
                 >
                   <CheckCircle2 className="w-4 h-4" />
                   {runningReport ? 'Processing...' : 'Complete & Run AI Report'}
@@ -1997,7 +2230,7 @@ export const EventDetailsView: React.FC<{
               <button
                 onClick={handleGenerateReportOnly}
                 disabled={runningReport}
-                className="flex items-center justify-center gap-1.5 min-h-[40px] px-4 py-2 border border-[#166534] text-[#166534] rounded-lg text-xs font-medium hover:bg-[#F0F7F2] cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                className="flex items-center justify-center gap-1.5 min-h-[40px] px-4 py-2 border border-[#0D6E47] dark:border-[#34D399] text-[#0D6E47] dark:text-[#34D399] rounded-xl text-xs font-medium hover:bg-[#F0F7F2] dark:hover:bg-[#15261D] transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
               >
                 <Sparkles className="w-4 h-4" />
                 {runningReport ? 'Analyzing...' : 'Generate AI Report'}
@@ -2007,41 +2240,41 @@ export const EventDetailsView: React.FC<{
         </div>
 
         {statusMsg && (
-          <div className="p-3 rounded-lg bg-[#F0F7F2] border border-[#BBF7D0] text-xs text-[#166534]">
+          <div className="p-3 rounded-xl bg-[#F0F7F2] dark:bg-[#13291E] border border-[#BBF7D0] dark:border-[#1F3D2C] text-xs text-[#0D6E47] dark:text-[#34D399]">
             {statusMsg}
           </div>
         )}
         {error && (
-          <div className="p-3 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#991B1B]">
+          <div className="p-3 rounded-xl bg-[#FEF2F2] dark:bg-[#2A1215] border border-[#FECACA] dark:border-[#7F1D1D] text-xs text-[#991B1B] dark:text-[#FCA5A5]">
             {error}
           </div>
         )}
 
         {/* Clean 5-metric summary row */}
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-4 pt-4 border-t border-[#E2EAE3] text-xs">
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-4 pt-4 border-t border-[#D7E2D8] dark:border-[#1F3528] text-xs">
           <div>
-            <div className="text-[#526658]">Team Allotted</div>
-            <div className="text-lg font-bold font-mono tabular-nums text-[#111C14]">{memberRoster.length}</div>
+            <div className="text-[#425B4B] dark:text-[#A6C0B0]">Team Allotted</div>
+            <div className="text-lg font-bold font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">{memberRoster.length}</div>
           </div>
           <div>
-            <div className="text-[#526658]">Attendance Logs</div>
-            <div className="text-lg font-bold font-mono tabular-nums text-[#111C14]">{attendance.length}</div>
+            <div className="text-[#425B4B] dark:text-[#A6C0B0]">Attendance Logs</div>
+            <div className="text-lg font-bold font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">{attendance.length}</div>
           </div>
           <div>
-            <div className="text-[#526658]">Footfall / Samples</div>
-            <div className="text-lg font-bold font-mono tabular-nums text-[#111C14]">
+            <div className="text-[#425B4B] dark:text-[#A6C0B0]">Footfall / Samples</div>
+            <div className="text-lg font-bold font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">
               {event.actualFootfall} / {event.samplesDistributed}
             </div>
           </div>
           <div>
-            <div className="text-[#526658]">Revenue</div>
-            <div className="text-lg font-bold font-mono tabular-nums text-[#111C14]">
+            <div className="text-[#425B4B] dark:text-[#A6C0B0]">Revenue</div>
+            <div className="text-lg font-bold font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">
               INR {totalRevenue.toLocaleString('en-IN')}
             </div>
           </div>
           <div>
-            <div className="text-[#526658]">Feedback / Media</div>
-            <div className="text-lg font-bold font-mono tabular-nums text-[#111C14]">
+            <div className="text-[#425B4B] dark:text-[#A6C0B0]">Feedback / Media</div>
+            <div className="text-lg font-bold font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">
               {feedback.length} / {media.length}
             </div>
           </div>
@@ -2049,7 +2282,7 @@ export const EventDetailsView: React.FC<{
       </div>
 
       {/* Single-Line Workflow Tabs */}
-      <div className="border-b border-[#E2EAE3] overflow-x-auto">
+      <div className="border-b border-[#D7E2D8] dark:border-[#1F3528] overflow-x-auto">
         <div className="flex items-center gap-4 sm:gap-6 text-xs font-medium min-w-max">
           {[
             { id: 'overview', label: '1. Attendance & Photos' },
@@ -2064,8 +2297,8 @@ export const EventDetailsView: React.FC<{
               onClick={() => setTab(t.id as any)}
               className={`min-h-[42px] pb-2.5 pt-1 border-b-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 tab === t.id
-                  ? 'border-[#166534] text-[#166534] font-semibold'
-                  : 'border-transparent text-[#526658] hover:text-[#111C14]'
+                  ? 'border-[#0D6E47] dark:border-[#34D399] text-[#0D6E47] dark:text-[#34D399] font-semibold'
+                  : 'border-transparent text-[#425B4B] dark:text-[#A6C0B0] hover:text-[#0C1C12] dark:hover:text-[#ECFDF4]'
               }`}
             >
               {t.label}
@@ -2079,7 +2312,7 @@ export const EventDetailsView: React.FC<{
         <div className="space-y-6">
           {/* Clean Segmented Day Selector */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-1 p-1 bg-[#EAEFEA] rounded-lg w-fit">
+            <div className="flex items-center gap-1 p-1 bg-[#E8F0E9] dark:bg-[#122219] rounded-xl w-fit">
               {eventDaysList.map((day) => {
                 const isActive = activeDay === day;
                 return (
@@ -2087,16 +2320,18 @@ export const EventDetailsView: React.FC<{
                     key={day}
                     type="button"
                     onClick={() => setActiveDay(day)}
-                    className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                      isActive ? 'bg-white text-[#166534] shadow-xs font-semibold' : 'text-[#526658] hover:text-[#111C14]'
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                      isActive
+                        ? 'bg-white dark:bg-[#1B3124] text-[#0D6E47] dark:text-[#34D399] shadow-xs font-semibold'
+                        : 'text-[#425B4B] dark:text-[#A6C0B0] hover:text-[#0C1C12] dark:hover:text-[#ECFDF4]'
                     }`}
                   >
-                    {day} · <span className="font-mono">{dayDates[day].slice(5)}</span>
+                    {day} · <span className="font-mono tabular-nums">{dayDates[day].slice(5)}</span>
                   </button>
                 );
               })}
             </div>
-            <div className="text-xs text-[#526658] font-mono tabular-nums">
+            <div className="text-xs text-[#425B4B] dark:text-[#A6C0B0] font-mono tabular-nums">
               {dayAttendance.filter((a) => a.status === 'Present' || a.status === 'Late').length}/{memberRoster.length} checked in
               {' · '}
               {dayPhotos.length} photo(s) on {activeDay}
@@ -2105,15 +2340,15 @@ export const EventDetailsView: React.FC<{
 
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 items-start">
             {/* Team Attendance Table */}
-            <div className="bg-white border border-[#E2EAE3] rounded-xl overflow-hidden text-xs">
-              <div className="px-5 py-4 border-b border-[#E2EAE3] flex items-center justify-between">
-                <h3 className="text-sm font-semibold text-[#111C14]">
+            <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl overflow-hidden text-xs">
+              <div className="px-5 py-4 border-b border-[#D7E2D8] dark:border-[#1F3528] flex items-center justify-between">
+                <h3 className="font-display text-sm font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
                   Team Attendance · {activeDay} ({dayDates[activeDay]})
                 </h3>
               </div>
 
               {/* Mobile Attendance Cards */}
-              <div className="md:hidden divide-y divide-[#E2EAE3]">
+              <div className="md:hidden divide-y divide-[#D7E2D8] dark:divide-[#1F3528]">
                 {memberRoster.map((member) => {
                   const existingRecord = dayAttendance.find(
                     (a) => a.memberName.trim().toLowerCase() === member.memberName.trim().toLowerCase()
@@ -2122,6 +2357,7 @@ export const EventDetailsView: React.FC<{
                   const draft = attDrafts[key] || {
                     status: existingRecord?.status || 'Pending',
                     checkInTime: existingRecord?.checkInTime || event.startTime || '06:30',
+                    checkOutTime: existingRecord?.checkOutTime || '',
                     notes: existingRecord?.notes || '',
                   };
                   const isSaving = savingMemberKey === key;
@@ -2144,20 +2380,20 @@ export const EventDetailsView: React.FC<{
                         }
                       }}
                       className={`p-4 space-y-3 cursor-pointer transition-colors ${
-                        isSelected ? 'bg-[#F0F7F2]' : ''
+                        isSelected ? 'bg-[#F0F7F2] dark:bg-[#13291E]' : ''
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 font-semibold text-sm text-[#111C14]">
-                            <span className={isSelected ? 'text-[#166534]' : ''}>{member.memberName}</span>
+                          <div className="flex items-center gap-1.5 font-semibold text-sm text-[#0C1C12] dark:text-[#ECFDF4]">
+                            <span className={isSelected ? 'text-[#0D6E47] dark:text-[#34D399]' : ''}>{member.memberName}</span>
                             <ChevronRight
                               className={`w-4 h-4 transition-transform ${
-                                isSelected ? 'text-[#166534] rotate-90' : 'text-[#8FA395]'
+                                isSelected ? 'text-[#0D6E47] dark:text-[#34D399] rotate-90' : 'text-[#617869] dark:text-[#7C9887]'
                               }`}
                             />
                           </div>
-                          <div className="text-[11px] text-[#6B7F71]">
+                          <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">
                             {member.roleInEvent}
                             {member.memberTier && (
                               <span>
@@ -2167,13 +2403,13 @@ export const EventDetailsView: React.FC<{
                             )}
                           </div>
                         </div>
-                        <div className="text-[11px] font-mono tabular-nums text-[#526658] text-right shrink-0">
+                        <div className="text-[11px] font-mono tabular-nums text-[#425B4B] dark:text-[#A6C0B0] text-right shrink-0">
                           {previewStats.daysPresent}/{eventDaysList.length}d · {previewStats.memberFeedback.length} fb · INR{' '}
                           {previewStats.salesRevenue.toLocaleString('en-IN')}
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-2 gap-2" onClick={(e) => e.stopPropagation()}>
+                      <div className="grid grid-cols-3 gap-2" onClick={(e) => e.stopPropagation()}>
                         <select
                           value={draft.status}
                           onChange={(e) =>
@@ -2182,15 +2418,15 @@ export const EventDetailsView: React.FC<{
                               [key]: { ...draft, status: e.target.value as any },
                             }))
                           }
-                          className="min-h-[40px] px-2.5 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs"
+                          className="min-h-[40px] px-2 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] text-xs focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                         >
                           <option value="Pending">Pending</option>
                           <option value="Present">Present</option>
                           <option value="Late">Late</option>
                           <option value="Absent">Absent</option>
                         </select>
-                        <div className="min-h-[40px] flex items-center gap-1.5 border border-[#E2EAE3] rounded-lg px-2.5 py-1.5 bg-[#F8FAF8]">
-                          <Clock className="w-3.5 h-3.5 text-[#6B7F71] shrink-0" />
+                        <div className="min-h-[40px] flex flex-col justify-center border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl px-2 py-1 bg-[#FAFDFB] dark:bg-[#122219]">
+                          <span className="text-[9px] uppercase text-[#617869] dark:text-[#7C9887] leading-none">In</span>
                           <input
                             type="time"
                             value={draft.checkInTime}
@@ -2200,25 +2436,47 @@ export const EventDetailsView: React.FC<{
                                 [key]: { ...draft, checkInTime: e.target.value },
                               }))
                             }
-                            className="bg-transparent font-mono text-xs w-full focus:outline-none"
+                            className="bg-transparent font-mono text-xs text-[#0C1C12] dark:text-[#ECFDF4] w-full focus:outline-none"
+                          />
+                        </div>
+                        <div className="min-h-[40px] flex flex-col justify-center border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl px-2 py-1 bg-[#FAFDFB] dark:bg-[#122219]">
+                          <span className="text-[9px] uppercase text-[#617869] dark:text-[#7C9887] leading-none">Out</span>
+                          <input
+                            type="time"
+                            value={draft.checkOutTime}
+                            onChange={(e) =>
+                              setAttDrafts((prev) => ({
+                                ...prev,
+                                [key]: { ...draft, checkOutTime: e.target.value },
+                              }))
+                            }
+                            className="bg-transparent font-mono text-xs text-[#0C1C12] dark:text-[#ECFDF4] w-full focus:outline-none"
                           />
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-2 gap-2" onClick={(e) => e.stopPropagation()}>
+                      <div className="grid grid-cols-3 gap-2" onClick={(e) => e.stopPropagation()}>
                         <button
                           type="button"
                           disabled={isSaving}
-                          onClick={() => handleSaveMemberAttendance(member.memberName, member.roleInEvent, existingRecord, true)}
-                          className="min-h-[40px] px-3 py-2 bg-[#166534] text-white rounded-lg font-medium hover:bg-[#14532D] cursor-pointer disabled:opacity-50"
+                          onClick={() => handleSaveMemberAttendance(member.memberName, member.roleInEvent, existingRecord, 'checkIn')}
+                          className="min-h-[40px] px-2.5 py-2 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl font-semibold cursor-pointer disabled:opacity-50"
                         >
-                          {isSaving ? '...' : existingRecord ? 'Check In' : 'Check In Now'}
+                          {isSaving ? '...' : existingRecord?.checkInTime ? 'Check In' : 'Check In'}
                         </button>
                         <button
                           type="button"
                           disabled={isSaving}
-                          onClick={() => handleSaveMemberAttendance(member.memberName, member.roleInEvent, existingRecord, false)}
-                          className="min-h-[40px] px-3 py-2 border border-[#E2EAE3] bg-white rounded-lg font-medium hover:bg-[#F3F7F4] cursor-pointer disabled:opacity-50"
+                          onClick={() => handleSaveMemberAttendance(member.memberName, member.roleInEvent, existingRecord, 'checkOut')}
+                          className="min-h-[40px] px-2.5 py-2 border border-[#0D6E47] dark:border-[#34D399] text-[#0D6E47] dark:text-[#34D399] bg-white dark:bg-[#0F1C15] rounded-xl font-semibold hover:bg-[#F0F7F2] dark:hover:bg-[#15261D] cursor-pointer disabled:opacity-50"
+                        >
+                          {isSaving ? '...' : 'Check Out'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isSaving}
+                          onClick={() => handleSaveMemberAttendance(member.memberName, member.roleInEvent, existingRecord, 'save')}
+                          className="min-h-[40px] px-2.5 py-2 border border-[#D7E2D8] dark:border-[#223A2C] bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] rounded-xl font-medium hover:bg-[#FAFDFB] dark:hover:bg-[#15261D] cursor-pointer disabled:opacity-50"
                         >
                           Save
                         </button>
@@ -2231,15 +2489,16 @@ export const EventDetailsView: React.FC<{
               {/* Desktop Attendance Table */}
               <div className="hidden md:block overflow-x-auto">
                 <table className="w-full text-left">
-                  <thead className="bg-[#F8FAF8] text-[#526658] border-b border-[#E2EAE3]">
+                  <thead className="bg-[#FAFDFB] dark:bg-[#122219] text-[#425B4B] dark:text-[#A6C0B0] border-b border-[#D7E2D8] dark:border-[#1F3528]">
                     <tr>
                       <th className="py-2.5 px-4 font-medium">Member</th>
                       <th className="py-2.5 px-3 font-medium">Status</th>
-                      <th className="py-2.5 px-3 font-medium">Time</th>
+                      <th className="py-2.5 px-3 font-medium">Check In</th>
+                      <th className="py-2.5 px-3 font-medium">Check Out</th>
                       <th className="py-2.5 px-4 font-medium text-right">Action</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#E2EAE3]">
+                  <tbody className="divide-y divide-[#D7E2D8] dark:divide-[#1F3528]">
                     {memberRoster.map((member) => {
                       const existingRecord = dayAttendance.find(
                         (a) => a.memberName.trim().toLowerCase() === member.memberName.trim().toLowerCase()
@@ -2248,6 +2507,7 @@ export const EventDetailsView: React.FC<{
                       const draft = attDrafts[key] || {
                         status: existingRecord?.status || 'Pending',
                         checkInTime: existingRecord?.checkInTime || event.startTime || '06:30',
+                        checkOutTime: existingRecord?.checkOutTime || '',
                         notes: existingRecord?.notes || '',
                       };
                       const isSaving = savingMemberKey === key;
@@ -2270,21 +2530,21 @@ export const EventDetailsView: React.FC<{
                             }
                           }}
                           className={`cursor-pointer transition-colors ${
-                            isSelected ? 'bg-[#F0F7F2]' : 'hover:bg-[#FAFDFB]'
+                            isSelected ? 'bg-[#F0F7F2] dark:bg-[#13291E]' : 'hover:bg-[#FAFDFB] dark:hover:bg-[#15261D]'
                           }`}
                         >
                           <td className="py-2.5 px-4">
-                            <div className="flex items-center gap-1.5 font-medium text-[#111C14]">
-                              <span className={isSelected ? 'text-[#166534] font-semibold' : ''}>
+                            <div className="flex items-center gap-1.5 font-medium text-[#0C1C12] dark:text-[#ECFDF4]">
+                              <span className={isSelected ? 'text-[#0D6E47] dark:text-[#34D399] font-semibold' : ''}>
                                 {member.memberName}
                               </span>
                               <ChevronRight
                                 className={`w-3.5 h-3.5 transition-transform ${
-                                  isSelected ? 'text-[#166534] rotate-90' : 'text-[#8FA395]'
+                                  isSelected ? 'text-[#0D6E47] dark:text-[#34D399] rotate-90' : 'text-[#617869] dark:text-[#7C9887]'
                                 }`}
                               />
                             </div>
-                            <div className="text-[11px] text-[#6B7F71]">
+                            <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">
                               {member.roleInEvent}
                               {member.memberTier && (
                                 <span>
@@ -2293,7 +2553,7 @@ export const EventDetailsView: React.FC<{
                                 </span>
                               )}
                             </div>
-                            <div className="mt-0.5 text-[10px] font-mono text-[#526658]">
+                            <div className="mt-0.5 text-[10px] font-mono tabular-nums text-[#425B4B] dark:text-[#A6C0B0]">
                               {previewStats.daysPresent}/{eventDaysList.length}d · {previewStats.memberFeedback.length} fb · INR{' '}
                               {previewStats.salesRevenue.toLocaleString('en-IN')}
                             </div>
@@ -2307,7 +2567,7 @@ export const EventDetailsView: React.FC<{
                                   [key]: { ...draft, status: e.target.value as any },
                                 }))
                               }
-                              className="px-2 py-1.5 border border-[#E2EAE3] rounded-lg bg-white text-xs"
+                              className="px-2 py-1.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-lg bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] text-xs focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                             >
                               <option value="Pending">Pending</option>
                               <option value="Present">Present</option>
@@ -2316,8 +2576,8 @@ export const EventDetailsView: React.FC<{
                             </select>
                           </td>
                           <td className="py-2.5 px-3" onClick={(e) => e.stopPropagation()}>
-                            <div className="inline-flex items-center gap-1 border border-[#E2EAE3] rounded-lg px-2 py-1 bg-[#F8FAF8]">
-                              <Clock className="w-3 h-3 text-[#6B7F71]" />
+                            <div className="inline-flex items-center gap-1 border border-[#D7E2D8] dark:border-[#223A2C] rounded-lg px-2 py-1 bg-[#FAFDFB] dark:bg-[#122219]">
+                              <Clock className="w-3 h-3 text-[#617869] dark:text-[#7C9887]" />
                               <input
                                 type="time"
                                 value={draft.checkInTime}
@@ -2327,27 +2587,51 @@ export const EventDetailsView: React.FC<{
                                     [key]: { ...draft, checkInTime: e.target.value },
                                   }))
                                 }
-                                className="bg-transparent font-mono text-xs focus:outline-none"
+                                className="bg-transparent font-mono text-xs text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none"
+                              />
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3" onClick={(e) => e.stopPropagation()}>
+                            <div className="inline-flex items-center gap-1 border border-[#D7E2D8] dark:border-[#223A2C] rounded-lg px-2 py-1 bg-[#FAFDFB] dark:bg-[#122219]">
+                              <Clock className="w-3 h-3 text-[#617869] dark:text-[#7C9887]" />
+                              <input
+                                type="time"
+                                value={draft.checkOutTime}
+                                onChange={(e) =>
+                                  setAttDrafts((prev) => ({
+                                    ...prev,
+                                    [key]: { ...draft, checkOutTime: e.target.value },
+                                  }))
+                                }
+                                className="bg-transparent font-mono text-xs text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none"
                               />
                             </div>
                           </td>
                           <td
-                            className="py-2.5 px-4 text-right whitespace-nowrap space-x-2"
+                            className="py-2.5 px-4 text-right whitespace-nowrap space-x-1.5"
                             onClick={(e) => e.stopPropagation()}
                           >
                             <button
                               type="button"
                               disabled={isSaving}
-                              onClick={() => handleSaveMemberAttendance(member.memberName, member.roleInEvent, existingRecord, true)}
-                              className="px-2.5 py-1.5 bg-[#166534] text-white rounded-lg font-medium hover:bg-[#14532D] cursor-pointer disabled:opacity-50"
+                              onClick={() => handleSaveMemberAttendance(member.memberName, member.roleInEvent, existingRecord, 'checkIn')}
+                              className="px-2.5 py-1.5 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-lg font-semibold cursor-pointer disabled:opacity-50"
                             >
-                              {isSaving ? '...' : existingRecord ? 'Check In' : 'Check In Now'}
+                              {isSaving ? '...' : 'Check In'}
                             </button>
                             <button
                               type="button"
                               disabled={isSaving}
-                              onClick={() => handleSaveMemberAttendance(member.memberName, member.roleInEvent, existingRecord, false)}
-                              className="px-2.5 py-1.5 border border-[#E2EAE3] rounded-lg font-medium hover:bg-[#F3F7F4] cursor-pointer disabled:opacity-50"
+                              onClick={() => handleSaveMemberAttendance(member.memberName, member.roleInEvent, existingRecord, 'checkOut')}
+                              className="px-2.5 py-1.5 border border-[#0D6E47] dark:border-[#34D399] text-[#0D6E47] dark:text-[#34D399] rounded-lg font-semibold hover:bg-[#F0F7F2] dark:hover:bg-[#15261D] cursor-pointer disabled:opacity-50"
+                            >
+                              {isSaving ? '...' : 'Check Out'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isSaving}
+                              onClick={() => handleSaveMemberAttendance(member.memberName, member.roleInEvent, existingRecord, 'save')}
+                              className="px-2.5 py-1.5 border border-[#D7E2D8] dark:border-[#223A2C] text-[#0C1C12] dark:text-[#ECFDF4] rounded-lg font-medium hover:bg-[#FAFDFB] dark:hover:bg-[#15261D] cursor-pointer disabled:opacity-50"
                             >
                               Save
                             </button>
@@ -2359,7 +2643,7 @@ export const EventDetailsView: React.FC<{
                 </table>
               </div>
 
-              <form onSubmit={handleAddEventMember} className="px-4 py-3 border-t border-[#E2EAE3] bg-[#FAFDFB] flex flex-wrap gap-2">
+              <form onSubmit={handleAddEventMember} className="px-4 py-3 border-t border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219] flex flex-wrap gap-2">
                 {roster.length > 0 && (
                   <select
                     value={selectedRosterId}
@@ -2372,7 +2656,7 @@ export const EventDetailsView: React.FC<{
                         setNewMemberRole(picked.memberTier === 'Intern' ? 'Intern' : 'Field Executive');
                       }
                     }}
-                    className="flex-1 min-w-[200px] px-3 py-1.5 border border-[#E2EAE3] rounded-lg bg-white text-xs"
+                    className="flex-1 min-w-[200px] px-3 py-1.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#0F1C15] text-[#0C1C12] dark:text-[#ECFDF4] text-xs focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                   >
                     <option value="">Select added intern or team member...</option>
                     {roster.some((m) => m.memberTier === 'Intern') && (
@@ -2404,19 +2688,19 @@ export const EventDetailsView: React.FC<{
                     value={newMemberName}
                     onChange={(e) => setNewMemberName(e.target.value)}
                     placeholder={roster.length > 0 ? 'Or type custom name...' : 'Add member name...'}
-                    className="flex-1 min-w-[140px] px-3 py-1.5 border border-[#E2EAE3] rounded-lg bg-white"
+                    className="flex-1 min-w-[140px] px-3 py-1.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#0F1C15] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                   />
                 )}
                 <input
                   value={newMemberRole}
                   onChange={(e) => setNewMemberRole(e.target.value)}
                   placeholder="Role"
-                  className="w-32 px-3 py-1.5 border border-[#E2EAE3] rounded-lg bg-white"
+                  className="w-32 px-3 py-1.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#0F1C15] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                 />
                 <button
                   type="submit"
                   disabled={!selectedRosterId && !newMemberName.trim()}
-                  className="px-3 py-1.5 border border-[#166534] text-[#166534] rounded-lg font-medium hover:bg-[#F0F7F2] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                  className="px-3 py-1.5 border border-[#0D6E47] dark:border-[#34D399] text-[#0D6E47] dark:text-[#34D399] rounded-xl font-medium hover:bg-[#F0F7F2] dark:hover:bg-[#15261D] disabled:opacity-50 cursor-pointer whitespace-nowrap"
                 >
                   Add &amp; Check In
                 </button>
@@ -2424,69 +2708,139 @@ export const EventDetailsView: React.FC<{
             </div>
 
             {/* Stall & Group Photo Capture */}
-            <div className="bg-white border border-[#E2EAE3] rounded-xl overflow-hidden text-xs">
-              <div className="px-5 py-4 border-b border-[#E2EAE3] flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold text-[#111C14]">
+            <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl overflow-hidden text-xs">
+              <div className="px-5 py-4 border-b border-[#D7E2D8] dark:border-[#1F3528] flex flex-wrap items-center justify-between gap-2">
+                <h3 className="font-display text-sm font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
                   Stall &amp; Group Photos · {activeDay}
                 </h3>
-                <div className="flex items-center gap-1 p-1 bg-[#F3F7F4] rounded-lg">
-                  {(['Stall Photo', 'Group Photo'] as const).map((cat) => (
+                <div className="flex flex-wrap items-center gap-2">
+                  {dayPhotos.some((m: any) => m.mediaType === 'image' && !m.aiAnalysis?.summary) && (
                     <button
-                      key={cat}
                       type="button"
-                      onClick={() => setDayPhotoCategory(cat)}
-                      className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap ${
-                        dayPhotoCategory === cat ? 'bg-white text-[#166534] shadow-xs font-semibold' : 'text-[#526658]'
-                      }`}
+                      onClick={() => handleAnalyzePendingMedia(dayPhotos)}
+                      disabled={batchAnalyzingMedia}
+                      className="flex items-center gap-1 px-2.5 py-1.5 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-lg text-[11px] font-semibold disabled:opacity-50 cursor-pointer whitespace-nowrap"
                     >
-                      {cat}
+                      <Sparkles className="w-3 h-3" />
+                      {batchAnalyzingMedia
+                        ? (batchAnalyzeProgress || 'Analyzing...')
+                        : `Analyze Pending (${dayPhotos.filter((m: any) => m.mediaType === 'image' && !m.aiAnalysis?.summary).length})`}
                     </button>
-                  ))}
+                  )}
+                  <div className="flex items-center gap-1 p-1 bg-[#E8F0E9] dark:bg-[#122219] rounded-xl">
+                    {(['Stall Photo', 'Group Photo'] as const).map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setDayPhotoCategory(cat)}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-medium cursor-pointer whitespace-nowrap transition-colors ${
+                          dayPhotoCategory === cat
+                            ? 'bg-white dark:bg-[#1B3124] text-[#0D6E47] dark:text-[#34D399] shadow-xs font-semibold'
+                            : 'text-[#425B4B] dark:text-[#A6C0B0]'
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
 
-              <form onSubmit={handleUploadDayPhotos} className="px-5 py-3.5 border-b border-[#E2EAE3] flex flex-wrap items-center gap-2">
+              <form onSubmit={handleUploadDayPhotos} className="px-5 py-3.5 border-b border-[#D7E2D8] dark:border-[#1F3528] flex flex-wrap items-center gap-2">
                 <input
                   type="file"
                   multiple
                   accept="image/*"
                   capture="environment"
                   onChange={(e) => setDayPhotoFiles(Array.from(e.target.files || []))}
-                  className="flex-1 min-w-[180px] text-xs file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border file:border-[#E2EAE3] file:bg-[#F8FAF8] file:text-xs file:font-medium"
+                  className="flex-1 min-w-[180px] text-xs text-[#425B4B] dark:text-[#A6C0B0] file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border file:border-[#D7E2D8] dark:file:border-[#223A2C] file:bg-[#FAFDFB] dark:file:bg-[#15261D] file:text-[#0C1C12] dark:file:text-[#ECFDF4] file:text-xs file:font-medium"
                 />
                 <button
                   type="submit"
                   disabled={uploadingDayPhotos || dayPhotoFiles.length === 0}
-                  className="flex items-center gap-1.5 px-3.5 py-2 bg-[#166534] text-white rounded-lg font-medium hover:bg-[#14532D] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                  className="flex items-center gap-1.5 px-3.5 py-2 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl font-semibold disabled:opacity-50 cursor-pointer whitespace-nowrap"
                 >
                   <Upload className="w-3.5 h-3.5" />
-                  {uploadingDayPhotos ? 'Uploading...' : `Upload ${dayPhotoCategory}`}
+                  {uploadingDayPhotos ? 'Uploading & Analyzing...' : `Upload ${dayPhotoCategory}`}
                 </button>
               </form>
 
               <div className="p-5">
                 {dayPhotos.length === 0 ? (
-                  <div className="py-8 text-center text-[#526658] space-y-2">
-                    <Camera className="w-6 h-6 text-[#6B7F71] mx-auto" />
+                  <div className="py-8 text-center text-[#425B4B] dark:text-[#A6C0B0] space-y-2">
+                    <Camera className="w-6 h-6 text-[#617869] dark:text-[#7C9887] mx-auto" />
                     <p>No Stall Photo or Group Photo uploaded for {activeDay} yet.</p>
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     {dayPhotos.map((m: any) => (
-                      <div key={m.id} className="border border-[#E2EAE3] rounded-lg overflow-hidden">
+                      <div key={m.id} className="border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl overflow-hidden bg-[#FAFDFB] dark:bg-[#122219] flex flex-col">
                         {m.mediaType === 'video' ? (
-                          <video src={m.fileUrl} controls className="w-full h-36 object-cover bg-[#F3F7F4]" />
+                          <video src={m.fileUrl} controls className="w-full h-36 object-cover bg-[#E8F0E9] dark:bg-[#0B1610]" />
                         ) : (
-                          <img
-                            src={m.fileUrl}
+                          <DriveMediaImg
+                            fileUrl={m.fileUrl}
                             alt={m.fileName}
-                            referrerPolicy="no-referrer"
-                            className="w-full h-36 object-cover bg-[#F3F7F4]"
+                            driveFileId={m.driveFileId}
+                            driveWebViewLink={m.driveWebViewLink}
+                            className="w-full h-36 object-cover bg-[#E8F0E9] dark:bg-[#0B1610]"
                           />
                         )}
-                        <div className="p-2.5 flex items-center justify-between text-[11px]">
-                          <span className="font-medium text-[#111C14]">{m.category}</span>
-                          <span className="text-[#6B7F71]">{m.uploadedByName}</span>
+                        <div className="p-2.5 space-y-1.5 flex-1 flex flex-col justify-between">
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="font-medium text-[#0C1C12] dark:text-[#ECFDF4]">{m.category}</span>
+                            <div className="flex items-center gap-2 shrink-0">
+                              {m.driveWebViewLink && (
+                                <a
+                                  href={m.driveWebViewLink}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-0.5 text-[#0D6E47] dark:text-[#34D399] font-medium hover:underline"
+                                >
+                                  <Cloud className="w-3 h-3" />
+                                  Drive
+                                </a>
+                              )}
+                              <span className="text-[#617869] dark:text-[#7C9887]">{m.uploadedByName}</span>
+                            </div>
+                          </div>
+                          {m.aiAnalysis?.summary ? (
+                            <div className="space-y-1.5 text-[11px]">
+                              <p className="text-[#0D6E47] dark:text-[#34D399] leading-snug">
+                                {m.aiAnalysis.summary}
+                              </p>
+                              {Array.isArray(m.aiAnalysis.arrangementMistakes) && m.aiAnalysis.arrangementMistakes.length > 0 && (
+                                <div className="p-1.5 rounded bg-[#FEF2F2] dark:bg-[#2A1215] border border-[#FECACA] dark:border-[#7F1D1D] text-[#991B1B] dark:text-[#FCA5A5]">
+                                  <div className="font-semibold">Mistakes Flagged:</div>
+                                  <ul className="list-disc pl-3.5">
+                                    {m.aiAnalysis.arrangementMistakes.map((mistake: string, idx: number) => (
+                                      <li key={idx}>{mistake}</li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+                              {m.aiAnalysis.attireCompliance && (
+                                <div className="text-[#425B4B] dark:text-[#A6C0B0]">
+                                  <span className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">Attire:</span> {m.aiAnalysis.attireCompliance}
+                                  {m.aiAnalysis.tshirtCheck ? ` · T-Shirt: ${m.aiAnalysis.tshirtCheck}` : ''}
+                                  {m.aiAnalysis.idCardCheck ? ` · ID: ${m.aiAnalysis.idCardCheck}` : ''}
+                                  {m.aiAnalysis.footwearCheck ? ` · Shoes: ${m.aiAnalysis.footwearCheck}` : ''}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            m.mediaType === 'image' && (
+                              <button
+                                type="button"
+                                onClick={() => handleAnalyzeSingleMedia(m)}
+                                disabled={analyzingMediaId === m.id || batchAnalyzingMedia}
+                                className="w-full flex items-center justify-center gap-1 px-2 py-1.5 border border-[#0D6E47] dark:border-[#34D399] text-[#0D6E47] dark:text-[#34D399] rounded-lg text-[11px] font-medium hover:bg-[#F0F7F2] dark:hover:bg-[#15261D] disabled:opacity-50 cursor-pointer"
+                              >
+                                <Sparkles className="w-3 h-3" />
+                                {analyzingMediaId === m.id ? 'Analyzing...' : 'Run AI Analysis'}
+                              </button>
+                            )
+                          )}
                         </div>
                       </div>
                     ))}
@@ -2500,30 +2854,30 @@ export const EventDetailsView: React.FC<{
           {selectedMemberProfile && (
             <div
               ref={memberPanelRef}
-              className="bg-white border-2 border-[#166534]/30 rounded-xl overflow-hidden text-xs shadow-xs"
+              className="bg-white dark:bg-[#0F1C15] border-2 border-[#0D6E47]/30 dark:border-[#34D399]/30 rounded-2xl overflow-hidden text-xs shadow-xs"
             >
-              <div className="px-5 py-4 bg-[#F4F8F4] border-b border-[#E2EAE3] flex flex-wrap items-center justify-between gap-3">
+              <div className="px-5 py-4 bg-[#FAFDFB] dark:bg-[#122219] border-b border-[#D7E2D8] dark:border-[#1F3528] flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-lg bg-[#166534] text-white flex items-center justify-center shrink-0">
+                  <div className="w-9 h-9 rounded-xl bg-[#0D6E47] dark:bg-[#10B981] text-white dark:text-[#04120B] flex items-center justify-center shrink-0">
                     <UserCheck className="w-4 h-4" />
                   </div>
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
-                      <h4 className="text-sm font-bold text-[#111C14]">
+                      <h4 className="font-display text-sm font-bold text-[#0C1C12] dark:text-[#ECFDF4]">
                         {selectedMemberProfile.member.memberName}
                       </h4>
-                      <span className="px-2 py-0.5 rounded bg-white border border-[#DCE5DD] text-[11px] font-medium text-[#166534]">
+                      <span className="px-2 py-0.5 rounded-md bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#223A2C] text-[11px] font-medium text-[#0D6E47] dark:text-[#34D399]">
                         {selectedMemberProfile.member.roleInEvent}
                       </span>
                       {selectedMemberProfile.member.memberTier && (
-                        <span className="px-2 py-0.5 rounded bg-[#EAEFEA] text-[11px] font-medium text-[#3B5241]">
+                        <span className="px-2 py-0.5 rounded-md bg-[#E8F0E9] dark:bg-[#15261D] text-[11px] font-medium text-[#425B4B] dark:text-[#A6C0B0]">
                           {selectedMemberProfile.member.memberTier === 'Full-Timer'
                             ? 'Marketing Executive'
                             : 'Intern'}
                         </span>
                       )}
                     </div>
-                    <div className="text-[11px] text-[#526658] flex flex-wrap items-center gap-x-2 mt-0.5">
+                    <div className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0] flex flex-wrap items-center gap-x-2 mt-0.5">
                       <span>
                         Attendance: {selectedMemberProfile.daysPresent}/{eventDaysList.length} days present
                       </span>
@@ -2545,7 +2899,7 @@ export const EventDetailsView: React.FC<{
                 <button
                   type="button"
                   onClick={() => setSelectedMemberName(null)}
-                  className="p-1.5 rounded-lg border border-[#E2EAE3] bg-white text-[#526658] hover:text-[#111C14] hover:bg-[#F3F7F4] cursor-pointer"
+                  className="p-1.5 rounded-xl border border-[#D7E2D8] dark:border-[#223A2C] bg-white dark:bg-[#0F1C15] text-[#425B4B] dark:text-[#A6C0B0] hover:text-[#0C1C12] dark:hover:text-[#ECFDF4] hover:bg-[#FAFDFB] dark:hover:bg-[#15261D] cursor-pointer"
                   aria-label="Close member details"
                 >
                   <X className="w-4 h-4" />
@@ -2555,45 +2909,45 @@ export const EventDetailsView: React.FC<{
               <div className="p-5 space-y-5">
                 {/* 1. Multi-day Attendance Summary */}
                 <div className="space-y-2">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#526658]">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#425B4B] dark:text-[#A6C0B0]">
                     Attendance Record ({eventDaysList.length} Days)
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     {selectedMemberProfile.attByDay.map((d) => {
                       const badgeCls =
                         d.status === 'Present'
-                          ? 'bg-[#DCFCE7] text-[#166534] border-[#BBF7D0]'
+                          ? 'bg-[#DCFCE7] dark:bg-[#13291E] text-[#0D6E47] dark:text-[#34D399] border-[#BBF7D0] dark:border-[#1F3D2C]'
                           : d.status === 'Late'
-                          ? 'bg-[#FEF3C7] text-[#92400E] border-[#FDE68A]'
+                          ? 'bg-[#FEF3C7] dark:bg-[#241A08] text-[#92400E] dark:text-[#FDE68A] border-[#FDE68A] dark:border-[#92400E]'
                           : d.status === 'Absent'
-                          ? 'bg-[#FEE2E2] text-[#991B1B] border-[#FECACA]'
-                          : 'bg-[#F3F4F6] text-[#4B5563] border-[#E5E7EB]';
+                          ? 'bg-[#FEE2E2] dark:bg-[#2A1215] text-[#991B1B] dark:text-[#FCA5A5] border-[#FECACA] dark:border-[#7F1D1D]'
+                          : 'bg-[#F3F4F6] dark:bg-[#15261D] text-[#425B4B] dark:text-[#A6C0B0] border-[#D7E2D8] dark:border-[#223A2C]';
                       return (
                         <div
                           key={d.day}
-                          className="p-3 rounded-lg border border-[#E2EAE3] bg-[#FAFDFB] space-y-1.5"
+                          className="p-3 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219] space-y-1.5"
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <span className="font-semibold text-[#111C14]">
-                              {d.day} <span className="font-mono text-[11px] text-[#526658]">({d.date})</span>
+                            <span className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
+                              {d.day} <span className="font-mono text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">({d.date})</span>
                             </span>
-                            <span className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${badgeCls}`}>
+                            <span className={`px-2 py-0.5 rounded-md border text-[11px] font-semibold ${badgeCls}`}>
                               {d.status}
                             </span>
                           </div>
                           {d.record ? (
-                            <div className="text-[11px] text-[#526658] space-y-0.5">
-                              <div className="font-mono">
+                            <div className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0] space-y-0.5">
+                              <div className="font-mono tabular-nums">
                                 In: {d.record.checkInTime || '--:--'}
                                 {d.record.checkOutTime ? ` · Out: ${d.record.checkOutTime}` : ''}
                               </div>
-                              {d.record.notes && <div className="text-[#111C14]">{d.record.notes}</div>}
+                              {d.record.notes && <div className="text-[#0C1C12] dark:text-[#ECFDF4]">{d.record.notes}</div>}
                               {d.record.recordedByName && (
-                                <div className="text-[10px] text-[#6B7F71]">Logged by {d.record.recordedByName}</div>
+                                <div className="text-[10px] text-[#617869] dark:text-[#7C9887]">Logged by {d.record.recordedByName}</div>
                               )}
                             </div>
                           ) : (
-                            <div className="text-[11px] text-[#6B7F71]">Not checked in yet</div>
+                            <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">Not checked in yet</div>
                           )}
                         </div>
                       );
@@ -2603,88 +2957,88 @@ export const EventDetailsView: React.FC<{
 
                 {/* 2. Member Contribution KPI Strip */}
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-                  <div className="p-3 rounded-lg border border-[#E2EAE3] bg-[#F8FAF8]">
-                    <div className="flex items-center gap-1.5 text-[11px] text-[#526658]">
-                      <ShoppingBag className="w-3.5 h-3.5 text-[#166534]" />
+                  <div className="p-3 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219]">
+                    <div className="flex items-center gap-1.5 text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">
+                      <ShoppingBag className="w-3.5 h-3.5 text-[#0D6E47] dark:text-[#34D399]" />
                       Total Sales
                     </div>
-                    <div className="mt-1 text-base font-bold font-mono tabular-nums text-[#111C14]">
+                    <div className="mt-1 text-base font-bold font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">
                       INR {selectedMemberProfile.salesRevenue.toLocaleString('en-IN')}
                     </div>
-                    <div className="text-[10px] text-[#6B7F71] font-mono">
+                    <div className="text-[10px] text-[#617869] dark:text-[#7C9887] font-mono tabular-nums">
                       {selectedMemberProfile.unitsSold} units · {selectedMemberProfile.purchasersCount} buyers
                     </div>
                   </div>
 
-                  <div className="p-3 rounded-lg border border-[#E2EAE3] bg-[#F8FAF8]">
-                    <div className="flex items-center gap-1.5 text-[11px] text-[#526658]">
-                      <MessageSquare className="w-3.5 h-3.5 text-[#166534]" />
+                  <div className="p-3 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219]">
+                    <div className="flex items-center gap-1.5 text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">
+                      <MessageSquare className="w-3.5 h-3.5 text-[#0D6E47] dark:text-[#34D399]" />
                       Feedbacks Taken
                     </div>
-                    <div className="mt-1 text-base font-bold font-mono tabular-nums text-[#111C14]">
+                    <div className="mt-1 text-base font-bold font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">
                       {selectedMemberProfile.memberFeedback.length}
                     </div>
-                    <div className="text-[10px] text-[#6B7F71] font-mono">
+                    <div className="text-[10px] text-[#617869] dark:text-[#7C9887] font-mono tabular-nums">
                       {selectedMemberProfile.memberFeedback.filter((f: any) => f.sentiment === 'Positive').length} pos ·{' '}
                       {selectedMemberProfile.memberFeedback.filter((f: any) => f.sentiment === 'Negative').length} neg
                     </div>
                   </div>
 
-                  <div className="p-3 rounded-lg border border-[#E2EAE3] bg-[#F8FAF8]">
-                    <div className="flex items-center gap-1.5 text-[11px] text-[#526658]">
-                      <Ticket className="w-3.5 h-3.5 text-[#166534]" />
+                  <div className="p-3 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219]">
+                    <div className="flex items-center gap-1.5 text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">
+                      <Ticket className="w-3.5 h-3.5 text-[#0D6E47] dark:text-[#34D399]" />
                       Farm Coupons
                     </div>
-                    <div className="mt-1 text-base font-bold font-mono tabular-nums text-[#111C14]">
+                    <div className="mt-1 text-base font-bold font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">
                       {selectedMemberProfile.totalCouponsGiven}
                     </div>
-                    <div className="text-[10px] text-[#6B7F71] font-mono">
+                    <div className="text-[10px] text-[#617869] dark:text-[#7C9887] font-mono tabular-nums">
                       {selectedMemberProfile.memberCoupons.length} families
                     </div>
                   </div>
 
-                  <div className="p-3 rounded-lg border border-[#E2EAE3] bg-[#F8FAF8]">
-                    <div className="flex items-center gap-1.5 text-[11px] text-[#526658]">
-                      <Smartphone className="w-3.5 h-3.5 text-[#166534]" />
+                  <div className="p-3 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219]">
+                    <div className="flex items-center gap-1.5 text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">
+                      <Smartphone className="w-3.5 h-3.5 text-[#0D6E47] dark:text-[#34D399]" />
                       App Recharges
                     </div>
-                    <div className="mt-1 text-base font-bold font-mono tabular-nums text-[#111C14]">
+                    <div className="mt-1 text-base font-bold font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">
                       INR {selectedMemberProfile.rechargeAmountTotal.toLocaleString('en-IN')}
                     </div>
-                    <div className="text-[10px] text-[#6B7F71] font-mono">
+                    <div className="text-[10px] text-[#617869] dark:text-[#7C9887] font-mono tabular-nums">
                       {selectedMemberProfile.appInstallsCount} installs · {selectedMemberProfile.rechargesCount} paid
                     </div>
                   </div>
 
-                  <div className="p-3 rounded-lg border border-[#E2EAE3] bg-[#F8FAF8]">
-                    <div className="flex items-center gap-1.5 text-[11px] text-[#526658]">
-                      <Camera className="w-3.5 h-3.5 text-[#166534]" />
+                  <div className="p-3 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219]">
+                    <div className="flex items-center gap-1.5 text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">
+                      <Camera className="w-3.5 h-3.5 text-[#0D6E47] dark:text-[#34D399]" />
                       Media &amp; Trials
                     </div>
-                    <div className="mt-1 text-base font-bold font-mono tabular-nums text-[#111C14]">
+                    <div className="mt-1 text-base font-bold font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">
                       {selectedMemberProfile.memberMedia.length} / {selectedMemberProfile.trialsTotal}
                     </div>
-                    <div className="text-[10px] text-[#6B7F71] font-mono">
+                    <div className="text-[10px] text-[#617869] dark:text-[#7C9887] font-mono tabular-nums">
                       photos · {selectedMemberProfile.trialsConverted} converted
                     </div>
                   </div>
 
-                  <div className="p-3 rounded-lg border border-[#E2EAE3] bg-[#F8FAF8]">
-                    <div className="flex items-center gap-1.5 text-[11px] text-[#526658]">
-                      <FileText className="w-3.5 h-3.5 text-[#166534]" />
+                  <div className="p-3 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219]">
+                    <div className="flex items-center gap-1.5 text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">
+                      <FileText className="w-3.5 h-3.5 text-[#0D6E47] dark:text-[#34D399]" />
                       Leads &amp; Comp
                     </div>
-                    <div className="mt-1 text-base font-bold font-mono tabular-nums text-[#111C14]">
+                    <div className="mt-1 text-base font-bold font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">
                       {selectedMemberProfile.memberLeads.length} / {selectedMemberProfile.memberCompetitors.length}
                     </div>
-                    <div className="text-[10px] text-[#6B7F71] font-mono">
+                    <div className="text-[10px] text-[#617869] dark:text-[#7C9887] font-mono tabular-nums">
                       {selectedMemberProfile.samplingUnits} sampling units
                     </div>
                   </div>
                 </div>
 
-                {/* 3. Filter Pills for Member Activity */}
-                <div className="flex flex-wrap items-center gap-1.5 border-b border-[#E2EAE3] pb-3">
+                {/* 3. Filter Tabs for Member Activity */}
+                <div className="flex flex-wrap items-center gap-1.5 border-b border-[#D7E2D8] dark:border-[#1F3528] pb-3">
                   {[
                     { id: 'all', label: 'All Activity' },
                     { id: 'sales', label: `Sales (${selectedMemberProfile.memberSales.length})` },
@@ -2709,10 +3063,10 @@ export const EventDetailsView: React.FC<{
                       key={item.id}
                       type="button"
                       onClick={() => setMemberDetailTab(item.id as any)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                      className={`px-3 py-1.5 rounded-xl text-xs font-medium cursor-pointer transition-colors ${
                         memberDetailTab === item.id
-                          ? 'bg-[#166534] text-white'
-                          : 'bg-[#F3F7F4] text-[#526658] hover:text-[#111C14]'
+                          ? 'bg-[#0D6E47] dark:bg-[#10B981] text-white dark:text-[#04120B] font-semibold'
+                          : 'bg-[#E8F0E9] dark:bg-[#122219] text-[#425B4B] dark:text-[#A6C0B0] hover:text-[#0C1C12] dark:hover:text-[#ECFDF4]'
                       }`}
                     >
                       {item.label}
@@ -2725,17 +3079,17 @@ export const EventDetailsView: React.FC<{
                   {/* Sales Breakdown */}
                   {(memberDetailTab === 'all' || memberDetailTab === 'sales') && (
                     <div className="space-y-2">
-                      <div className="font-semibold text-[#111C14]">
+                      <div className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
                         Sales &amp; Sampling Records ({selectedMemberProfile.memberSales.length})
                       </div>
                       {selectedMemberProfile.memberSales.length === 0 ? (
-                        <div className="p-3 rounded-lg border border-[#E2EAE3] text-[#6B7F71]">
+                        <div className="p-3 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] text-[#617869] dark:text-[#7C9887]">
                           No sales or sampling records logged by {selectedMemberProfile.member.memberName}.
                         </div>
                       ) : (
-                        <div className="border border-[#E2EAE3] rounded-lg overflow-x-auto">
+                        <div className="border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl overflow-x-auto">
                           <table className="w-full text-left">
-                            <thead className="bg-[#F8FAF8] text-[#526658] border-b border-[#E2EAE3]">
+                            <thead className="bg-[#FAFDFB] dark:bg-[#122219] text-[#425B4B] dark:text-[#A6C0B0] border-b border-[#D7E2D8] dark:border-[#1F3528]">
                               <tr>
                                 <th className="py-2 px-3 font-medium">Date</th>
                                 <th className="py-2 px-3 font-medium">Product</th>
@@ -2745,17 +3099,17 @@ export const EventDetailsView: React.FC<{
                                 <th className="py-2 px-3 font-medium text-right">Revenue</th>
                               </tr>
                             </thead>
-                            <tbody className="divide-y divide-[#E2EAE3]">
+                            <tbody className="divide-y divide-[#D7E2D8] dark:divide-[#1F3528]">
                               {selectedMemberProfile.memberSales.map((s: any) => (
-                                <tr key={s.id}>
-                                  <td className="py-2 px-3 font-mono text-[#526658]">{s.salesDate}</td>
-                                  <td className="py-2 px-3 font-medium text-[#111C14]">{s.productName}</td>
-                                  <td className="py-2 px-3 capitalize text-[#526658]">
+                                <tr key={s.id} className="hover:bg-[#FAFDFB] dark:hover:bg-[#15261D]">
+                                  <td className="py-2 px-3 font-mono tabular-nums text-[#425B4B] dark:text-[#A6C0B0]">{s.salesDate}</td>
+                                  <td className="py-2 px-3 font-medium text-[#0C1C12] dark:text-[#ECFDF4]">{s.productName}</td>
+                                  <td className="py-2 px-3 capitalize text-[#425B4B] dark:text-[#A6C0B0]">
                                     {String(s.recordType || '').replace('_', ' ')}
                                   </td>
-                                  <td className="py-2 px-3 text-right font-mono">{s.unitsSold}</td>
-                                  <td className="py-2 px-3 text-right font-mono">{s.purchasersCount}</td>
-                                  <td className="py-2 px-3 text-right font-mono font-semibold text-[#111C14]">
+                                  <td className="py-2 px-3 text-right font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">{s.unitsSold}</td>
+                                  <td className="py-2 px-3 text-right font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">{s.purchasersCount}</td>
+                                  <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
                                     INR {Number(s.totalRevenue || 0).toLocaleString('en-IN')}
                                   </td>
                                 </tr>
@@ -2770,28 +3124,28 @@ export const EventDetailsView: React.FC<{
                   {/* Feedbacks Breakdown */}
                   {(memberDetailTab === 'all' || memberDetailTab === 'feedback') && (
                     <div className="space-y-2">
-                      <div className="font-semibold text-[#111C14]">
+                      <div className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
                         Customer Feedbacks Collected ({selectedMemberProfile.memberFeedback.length})
                       </div>
                       {selectedMemberProfile.memberFeedback.length === 0 ? (
-                        <div className="p-3 rounded-lg border border-[#E2EAE3] text-[#6B7F71]">
+                        <div className="p-3 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] text-[#617869] dark:text-[#7C9887]">
                           No customer feedback entries logged by {selectedMemberProfile.member.memberName}.
                         </div>
                       ) : (
-                        <div className="border border-[#E2EAE3] rounded-lg divide-y divide-[#E2EAE3]">
+                        <div className="border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl divide-y divide-[#D7E2D8] dark:divide-[#1F3528]">
                           {selectedMemberProfile.memberFeedback.map((f: any) => (
                             <div key={f.id} className="p-3 space-y-1">
                               <div className="flex flex-wrap items-center justify-between gap-2">
-                                <span className="font-medium text-[#111C14]">
-                                  <span className="font-mono text-[#166534]">{f.feedbackCode}</span> · {f.product} ·{' '}
+                                <span className="font-medium text-[#0C1C12] dark:text-[#ECFDF4]">
+                                  <span className="font-mono text-[#0D6E47] dark:text-[#34D399]">{f.feedbackCode}</span> · {f.product} ·{' '}
                                   {f.category}
                                 </span>
-                                <span className="text-[11px] font-medium text-[#526658]">
+                                <span className="text-[11px] font-medium text-[#425B4B] dark:text-[#A6C0B0]">
                                   {f.sentiment} · {f.severity} · {f.resolutionStatus}
                                 </span>
                               </div>
-                              <div className="text-[#111C14]">"{f.feedbackText}"</div>
-                              <div className="text-[11px] text-[#6B7F71]">
+                              <div className="text-[#0C1C12] dark:text-[#ECFDF4]">"{f.feedbackText}"</div>
+                              <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">
                                 Customer: {f.customerName || 'Anonymous'} · Date: {f.feedbackDate}
                               </div>
                             </div>
@@ -2805,30 +3159,30 @@ export const EventDetailsView: React.FC<{
                   {(memberDetailTab === 'all' || memberDetailTab === 'coupons') && (
                     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                       <div className="space-y-2">
-                        <div className="font-semibold text-[#111C14]">
+                        <div className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
                           Farm Visit Coupons ({selectedMemberProfile.memberCoupons.length} ·{' '}
                           {selectedMemberProfile.totalCouponsGiven} coupons)
                         </div>
                         {selectedMemberProfile.memberCoupons.length === 0 ? (
-                          <div className="p-3 rounded-lg border border-[#E2EAE3] text-[#6B7F71]">
+                          <div className="p-3 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] text-[#617869] dark:text-[#7C9887]">
                             No farm visit coupons issued.
                           </div>
                         ) : (
-                          <div className="border border-[#E2EAE3] rounded-lg divide-y divide-[#E2EAE3]">
+                          <div className="border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl divide-y divide-[#D7E2D8] dark:divide-[#1F3528]">
                             {selectedMemberProfile.memberCoupons.map((c: any) => (
                               <div key={c.id} className="p-3 space-y-1">
                                 <div className="flex items-center justify-between">
-                                  <span className="font-medium text-[#111C14]">
+                                  <span className="font-medium text-[#0C1C12] dark:text-[#ECFDF4]">
                                     {c.customerName || 'Customer'} ({c.mobileMasked})
                                   </span>
-                                  <span className="font-mono font-semibold text-[#166534]">
+                                  <span className="font-mono tabular-nums font-semibold text-[#0D6E47] dark:text-[#34D399]">
                                     {c.couponsCount} coupon(s)
                                   </span>
                                 </div>
-                                <div className="text-[11px] text-[#526658] font-mono">
+                                <div className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0] font-mono tabular-nums">
                                   Visit: {c.preferredVisitDate} · Issued: {c.issuedDate}
                                 </div>
-                                {c.notes && <div className="text-[11px] text-[#526658]">{c.notes}</div>}
+                                {c.notes && <div className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">{c.notes}</div>}
                               </div>
                             ))}
                           </div>
@@ -2836,31 +3190,31 @@ export const EventDetailsView: React.FC<{
                       </div>
 
                       <div className="space-y-2">
-                        <div className="font-semibold text-[#111C14]">
+                        <div className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
                           App Installs &amp; Recharges ({selectedMemberProfile.memberRecharges.length})
                         </div>
                         {selectedMemberProfile.memberRecharges.length === 0 ? (
-                          <div className="p-3 rounded-lg border border-[#E2EAE3] text-[#6B7F71]">
+                          <div className="p-3 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] text-[#617869] dark:text-[#7C9887]">
                             No app installs or recharges logged.
                           </div>
                         ) : (
-                          <div className="border border-[#E2EAE3] rounded-lg divide-y divide-[#E2EAE3]">
+                          <div className="border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl divide-y divide-[#D7E2D8] dark:divide-[#1F3528]">
                             {selectedMemberProfile.memberRecharges.map((r: any) => (
                               <div key={r.id} className="p-3 space-y-1">
                                 <div className="flex items-center justify-between">
-                                  <span className="font-medium text-[#111C14]">
+                                  <span className="font-medium text-[#0C1C12] dark:text-[#ECFDF4]">
                                     {r.customerName || 'App User'} {r.planType ? `· ${r.planType}` : ''}
                                   </span>
-                                  <span className="font-mono font-semibold text-[#166534]">
+                                  <span className="font-mono tabular-nums font-semibold text-[#0D6E47] dark:text-[#34D399]">
                                     INR {Number(r.rechargeAmount || 0).toLocaleString('en-IN')}
                                   </span>
                                 </div>
-                                <div className="text-[11px] text-[#526658]">
+                                <div className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">
                                   {r.appInstalled ? 'App Installed' : 'Existing User'} ·{' '}
                                   {r.recharged ? 'Recharged' : 'Install Only'} ·{' '}
-                                  <span className="font-mono">{r.rechargeDate}</span>
+                                  <span className="font-mono tabular-nums">{r.rechargeDate}</span>
                                 </div>
-                                {r.notes && <div className="text-[11px] text-[#526658]">{r.notes}</div>}
+                                {r.notes && <div className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">{r.notes}</div>}
                               </div>
                             ))}
                           </div>
@@ -2873,30 +3227,31 @@ export const EventDetailsView: React.FC<{
                   {(memberDetailTab === 'all' || memberDetailTab === 'media') && (
                     <div className="space-y-4">
                       <div className="space-y-2">
-                        <div className="font-semibold text-[#111C14]">
+                        <div className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
                           Photos &amp; Videos Uploaded ({selectedMemberProfile.memberMedia.length})
                         </div>
                         {selectedMemberProfile.memberMedia.length === 0 ? (
-                          <div className="p-3 rounded-lg border border-[#E2EAE3] text-[#6B7F71]">
+                          <div className="p-3 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] text-[#617869] dark:text-[#7C9887]">
                             No photos or videos uploaded by {selectedMemberProfile.member.memberName}.
                           </div>
                         ) : (
                           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                             {selectedMemberProfile.memberMedia.map((m: any) => (
-                              <div key={m.id} className="border border-[#E2EAE3] rounded-lg overflow-hidden">
+                              <div key={m.id} className="border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl overflow-hidden bg-[#FAFDFB] dark:bg-[#122219]">
                                 {m.mediaType === 'video' ? (
-                                  <video src={m.fileUrl} controls className="w-full h-32 object-cover bg-[#F3F7F4]" />
+                                  <video src={m.fileUrl} controls className="w-full h-32 object-cover bg-[#E8F0E9] dark:bg-[#0B1610]" />
                                 ) : (
-                                  <img
-                                    src={m.fileUrl}
+                                  <DriveMediaImg
+                                    fileUrl={m.fileUrl}
                                     alt={m.fileName}
-                                    referrerPolicy="no-referrer"
-                                    className="w-full h-32 object-cover bg-[#F3F7F4]"
+                                    driveFileId={m.driveFileId}
+                                    driveWebViewLink={m.driveWebViewLink}
+                                    className="w-full h-32 object-cover bg-[#E8F0E9] dark:bg-[#0B1610]"
                                   />
                                 )}
                                 <div className="p-2 text-[11px] flex items-center justify-between gap-2">
-                                  <span className="font-medium text-[#111C14] truncate">{m.category}</span>
-                                  <span className="text-[#6B7F71] shrink-0">{m.eventDay || 'Event'}</span>
+                                  <span className="font-medium text-[#0C1C12] dark:text-[#ECFDF4] truncate">{m.category}</span>
+                                  <span className="text-[#617869] dark:text-[#7C9887] shrink-0">{m.eventDay || 'Event'}</span>
                                 </div>
                               </div>
                             ))}
@@ -2909,14 +3264,14 @@ export const EventDetailsView: React.FC<{
                         selectedMemberProfile.memberCompetitors.length > 0) && (
                         <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
                           {selectedMemberProfile.memberTrials.length > 0 && (
-                            <div className="border border-[#E2EAE3] rounded-lg p-3 space-y-2">
-                              <div className="font-semibold text-[#111C14]">
+                            <div className="border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl p-3 space-y-2 bg-[#FAFDFB] dark:bg-[#122219]">
+                              <div className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
                                 Product Trials ({selectedMemberProfile.memberTrials.length})
                               </div>
                               {selectedMemberProfile.memberTrials.map((t: any) => (
-                                <div key={t.id} className="text-[11px] flex justify-between border-t border-[#F1F5F2] pt-1.5">
-                                  <span className="text-[#111C14]">{t.productName}</span>
-                                  <span className="font-mono text-[#526658]">
+                                <div key={t.id} className="text-[11px] flex justify-between border-t border-[#D7E2D8] dark:border-[#1F3528] pt-1.5">
+                                  <span className="text-[#0C1C12] dark:text-[#ECFDF4]">{t.productName}</span>
+                                  <span className="font-mono tabular-nums text-[#425B4B] dark:text-[#A6C0B0]">
                                     {t.convertedCount}/{t.trialsCount}
                                   </span>
                                 </div>
@@ -2925,14 +3280,14 @@ export const EventDetailsView: React.FC<{
                           )}
 
                           {selectedMemberProfile.memberLeads.length > 0 && (
-                            <div className="border border-[#E2EAE3] rounded-lg p-3 space-y-2">
-                              <div className="font-semibold text-[#111C14]">
+                            <div className="border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl p-3 space-y-2 bg-[#FAFDFB] dark:bg-[#122219]">
+                              <div className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
                                 Leads Captured ({selectedMemberProfile.memberLeads.length})
                               </div>
                               {selectedMemberProfile.memberLeads.map((l: any) => (
-                                <div key={l.id} className="text-[11px] border-t border-[#F1F5F2] pt-1.5">
-                                  <div className="font-medium text-[#111C14]">{l.leadName}</div>
-                                  <div className="text-[#6B7F71]">
+                                <div key={l.id} className="text-[11px] border-t border-[#D7E2D8] dark:border-[#1F3528] pt-1.5">
+                                  <div className="font-medium text-[#0C1C12] dark:text-[#ECFDF4]">{l.leadName}</div>
+                                  <div className="text-[#617869] dark:text-[#7C9887]">
                                     {l.leadType} · {l.status}
                                   </div>
                                 </div>
@@ -2941,16 +3296,16 @@ export const EventDetailsView: React.FC<{
                           )}
 
                           {selectedMemberProfile.memberCompetitors.length > 0 && (
-                            <div className="border border-[#E2EAE3] rounded-lg p-3 space-y-2">
-                              <div className="font-semibold text-[#111C14]">
+                            <div className="border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl p-3 space-y-2 bg-[#FAFDFB] dark:bg-[#122219]">
+                              <div className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
                                 Competitor Observations ({selectedMemberProfile.memberCompetitors.length})
                               </div>
                               {selectedMemberProfile.memberCompetitors.map((c: any) => (
-                                <div key={c.id} className="text-[11px] border-t border-[#F1F5F2] pt-1.5">
-                                  <div className="font-medium text-[#111C14]">
+                                <div key={c.id} className="text-[11px] border-t border-[#D7E2D8] dark:border-[#1F3528] pt-1.5">
+                                  <div className="font-medium text-[#0C1C12] dark:text-[#ECFDF4]">
                                     {c.competitorBrand} · {c.competitorProduct}
                                   </div>
-                                  <div className="font-mono text-[#526658]">INR {c.competitorPrice}</div>
+                                  <div className="font-mono tabular-nums text-[#425B4B] dark:text-[#A6C0B0]">INR {c.competitorPrice}</div>
                                 </div>
                               ))}
                             </div>
@@ -2980,28 +3335,28 @@ export const EventDetailsView: React.FC<{
           />
 
           {/* Quiet Event Brief */}
-          <div className="bg-white border border-[#E2EAE3] rounded-xl p-5 grid grid-cols-1 lg:grid-cols-2 gap-6 text-xs">
+          <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-5 grid grid-cols-1 lg:grid-cols-2 gap-6 text-xs">
             <div className="space-y-2">
-              <h3 className="text-sm font-semibold text-[#111C14]">Objectives &amp; Execution Notes</h3>
-              <p className="text-[#111C14] leading-relaxed">{event.objectives || 'No objectives recorded.'}</p>
-              <p className="text-[#526658] leading-relaxed">{event.description || 'No execution notes provided.'}</p>
-              <div className="pt-2 text-[#526658]">
-                Target Audience: <span className="text-[#111C14]">{event.targetAudience}</span>
+              <h3 className="font-display text-sm font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">Objectives &amp; Execution Notes</h3>
+              <p className="text-[#0C1C12] dark:text-[#ECFDF4] leading-relaxed">{event.objectives || 'No objectives recorded.'}</p>
+              <p className="text-[#425B4B] dark:text-[#A6C0B0] leading-relaxed">{event.description || 'No execution notes provided.'}</p>
+              <div className="pt-2 text-[#425B4B] dark:text-[#A6C0B0]">
+                Target Audience: <span className="text-[#0C1C12] dark:text-[#ECFDF4]">{event.targetAudience}</span>
                 {' · '}
-                Budget: <span className="font-mono text-[#111C14]">INR {event.eventBudget}</span>
+                Budget: <span className="font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">INR {event.eventBudget}</span>
               </div>
             </div>
 
             <div className="space-y-2">
-              <h3 className="text-sm font-semibold text-[#111C14]">Promoted Products ({products.length})</h3>
+              <h3 className="font-display text-sm font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">Promoted Products ({products.length})</h3>
               {products.length === 0 ? (
-                <p className="text-[#526658]">No products tagged on this event.</p>
+                <p className="text-[#425B4B] dark:text-[#A6C0B0]">No products tagged on this event.</p>
               ) : (
-                <div className="divide-y divide-[#F1F5F2]">
+                <div className="divide-y divide-[#D7E2D8] dark:divide-[#1F3528]">
                   {products.map((p: any) => (
                     <div key={p.id} className="flex justify-between py-1.5">
-                      <span className="font-medium text-[#111C14]">{p.productName}</span>
-                      <span className="font-mono tabular-nums text-[#526658]">
+                      <span className="font-medium text-[#0C1C12] dark:text-[#ECFDF4]">{p.productName}</span>
+                      <span className="font-mono tabular-nums text-[#425B4B] dark:text-[#A6C0B0]">
                         {p.samplesDistributed} / {p.samplesAllocated} samples
                       </span>
                     </div>
@@ -3017,11 +3372,11 @@ export const EventDetailsView: React.FC<{
       {tab === 'feedback' && (
         <div className="space-y-4">
           <div className="flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-[#111C14]">Customer Feedback ({feedback.length})</h3>
+            <h3 className="font-display text-sm font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">Customer Feedback ({feedback.length})</h3>
             <button
               type="button"
               onClick={() => setShowFbForm((s) => !s)}
-              className="flex items-center gap-1.5 px-3.5 py-2 bg-[#166534] text-white rounded-lg text-xs font-medium hover:bg-[#14532D] cursor-pointer whitespace-nowrap"
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5" />
               {showFbForm ? 'Close Form' : 'Record Feedback'}
@@ -3029,14 +3384,14 @@ export const EventDetailsView: React.FC<{
           </div>
 
           {(showFbForm || feedback.length === 0) && (
-            <form onSubmit={handleSaveInlineFeedback} className="bg-white border border-[#E2EAE3] rounded-xl p-5 space-y-4 text-xs">
+            <form onSubmit={handleSaveInlineFeedback} className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-5 space-y-4 text-xs">
               <div className="flex items-center justify-between">
-                <span className="font-semibold text-[#111C14]">New Customer Feedback</span>
+                <span className="font-display font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">New Customer Feedback</span>
                 <button
                   type="button"
                   onClick={handleClassifyFb}
                   disabled={classifyingFb || !fbForm.feedbackText.trim()}
-                  className="flex items-center gap-1.5 px-3 py-1.5 border border-[#166534] text-[#166534] rounded-lg font-medium hover:bg-[#F0F7F2] disabled:opacity-50 cursor-pointer"
+                  className="flex items-center gap-1.5 px-3 py-1.5 border border-[#0D6E47] dark:border-[#34D399] text-[#0D6E47] dark:text-[#34D399] rounded-xl font-medium hover:bg-[#F0F7F2] dark:hover:bg-[#15261D] disabled:opacity-50 cursor-pointer"
                 >
                   <Sparkles className="w-3.5 h-3.5" />
                   {classifyingFb ? 'Classifying...' : 'Auto-Classify'}
@@ -3046,7 +3401,7 @@ export const EventDetailsView: React.FC<{
                 <select
                   value={fbForm.product}
                   onChange={(e) => setFbForm({ ...fbForm, product: e.target.value })}
-                  className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white"
+                  className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                 >
                   {SIDS_PRODUCTS.map((p) => (
                     <option key={p.name} value={p.name}>{p.name}</option>
@@ -3055,7 +3410,7 @@ export const EventDetailsView: React.FC<{
                 <select
                   value={fbForm.category}
                   onChange={(e) => setFbForm({ ...fbForm, category: e.target.value })}
-                  className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white"
+                  className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                 >
                   {FEEDBACK_CATEGORIES.map((c) => (
                     <option key={c} value={c}>{c}</option>
@@ -3064,7 +3419,7 @@ export const EventDetailsView: React.FC<{
                 <select
                   value={fbForm.sentiment}
                   onChange={(e) => setFbForm({ ...fbForm, sentiment: e.target.value as any })}
-                  className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white"
+                  className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                 >
                   <option value="Positive">Positive</option>
                   <option value="Neutral">Neutral</option>
@@ -3073,7 +3428,7 @@ export const EventDetailsView: React.FC<{
                 <select
                   value={fbForm.severity}
                   onChange={(e) => setFbForm({ ...fbForm, severity: e.target.value as any })}
-                  className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white"
+                  className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                 >
                   <option value="Low">Low</option>
                   <option value="Medium">Medium</option>
@@ -3081,29 +3436,43 @@ export const EventDetailsView: React.FC<{
                   <option value="Critical">Critical</option>
                 </select>
               </div>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <input
                   value={fbForm.customerName}
                   onChange={(e) => setFbForm({ ...fbForm, customerName: e.target.value })}
                   placeholder="Customer Name (optional)"
-                  className="px-3 py-2 border border-[#E2EAE3] rounded-lg"
+                  className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                 />
                 <input
-                  required
-                  value={fbForm.feedbackText}
-                  onChange={(e) => setFbForm({ ...fbForm, feedbackText: e.target.value })}
-                  placeholder="Customer feedback, complaint, or suggestion..."
-                  className="md:col-span-2 px-3 py-2 border border-[#E2EAE3] rounded-lg"
+                  type="tel"
+                  value={fbForm.customerContact}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setFbForm({
+                      ...fbForm,
+                      customerContact: val,
+                      contactConsent: val.trim().length > 0 ? true : fbForm.contactConsent,
+                    });
+                  }}
+                  placeholder="Customer Mobile Number (optional)"
+                  className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] font-mono placeholder:font-sans placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                 />
               </div>
+              <input
+                required
+                value={fbForm.feedbackText}
+                onChange={(e) => setFbForm({ ...fbForm, feedbackText: e.target.value })}
+                placeholder="Customer feedback, complaint, or suggestion..."
+                className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
+              />
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-4">
+                <div className="flex flex-wrap items-center gap-4 text-[#0C1C12] dark:text-[#ECFDF4]">
                   <label className="flex items-center gap-1.5 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={fbForm.followUpRequired}
                       onChange={(e) => setFbForm({ ...fbForm, followUpRequired: e.target.checked })}
-                      className="accent-[#166534]"
+                      className="accent-[#0D6E47] dark:accent-[#10B981]"
                     />
                     Follow-up required
                   </label>
@@ -3112,23 +3481,15 @@ export const EventDetailsView: React.FC<{
                       type="checkbox"
                       checked={fbForm.contactConsent}
                       onChange={(e) => setFbForm({ ...fbForm, contactConsent: e.target.checked })}
-                      className="accent-[#166534]"
+                      className="accent-[#0D6E47] dark:accent-[#10B981]"
                     />
                     Contact consent given
                   </label>
-                  {fbForm.contactConsent && (
-                    <input
-                      value={fbForm.customerContact}
-                      onChange={(e) => setFbForm({ ...fbForm, customerContact: e.target.value })}
-                      placeholder="Phone / Email (private)"
-                      className="px-3 py-1.5 border border-[#E2EAE3] rounded-lg"
-                    />
-                  )}
                 </div>
                 <button
                   type="submit"
                   disabled={savingFb || !fbForm.feedbackText.trim()}
-                  className="px-4 py-2 bg-[#166534] text-white rounded-lg font-medium hover:bg-[#14532D] disabled:opacity-50 cursor-pointer"
+                  className="px-4 py-2 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl font-semibold disabled:opacity-50 cursor-pointer"
                 >
                   {savingFb ? 'Saving...' : 'Save Feedback'}
                 </button>
@@ -3137,23 +3498,133 @@ export const EventDetailsView: React.FC<{
           )}
 
           {feedback.length > 0 && (
-            <div className="bg-white border border-[#E2EAE3] rounded-xl divide-y divide-[#E2EAE3]">
+            <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl divide-y divide-[#D7E2D8] dark:divide-[#1F3528]">
               {feedback.map((f: any) => (
-                <div key={f.id} className="p-4 text-xs space-y-1.5">
+                <div
+                  key={f.id}
+                  onClick={() => setSelectedEventFeedback(f)}
+                  className="p-4 text-xs space-y-1.5 hover:bg-[#FAFDFB] dark:hover:bg-[#122219] cursor-pointer transition-colors"
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="font-medium text-[#111C14]">
-                      <span className="font-mono text-[#166534]">{f.feedbackCode}</span> · {f.product} · {f.category}
+                    <div className="font-medium text-[#0C1C12] dark:text-[#ECFDF4]">
+                      <span className="font-mono text-[#0D6E47] dark:text-[#34D399]">{f.feedbackCode}</span> · {f.product} · {f.category}
                     </div>
-                    <div className="text-[#526658]">
+                    <div className="text-[#425B4B] dark:text-[#A6C0B0]">
                       {f.sentiment} · {f.severity} · {f.resolutionStatus}
                     </div>
                   </div>
-                  <p className="text-[#111C14] leading-relaxed">"{f.feedbackText}"</p>
-                  <div className="text-[11px] text-[#6B7F71]">
-                    Customer: {f.customerName || 'Anonymous'} · Consent: {f.contactConsent ? 'Yes' : 'No'}
+                  <p className="text-[#0C1C12] dark:text-[#ECFDF4] leading-relaxed">"{f.feedbackText}"</p>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#617869] dark:text-[#7C9887]">
+                    <span>
+                      Customer: <strong className="text-[#0C1C12] dark:text-[#ECFDF4]">{f.customerName || 'Anonymous'}</strong>
+                    </span>
+                    {f.customerContact && (
+                      <a
+                        href={`tel:${f.customerContact}`}
+                        onClick={(e) => e.stopPropagation()}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#E8F5ED] dark:bg-[#132E20] border border-[#BFE3CD] dark:border-[#235239] text-[#0D6E47] dark:text-[#34D399] font-mono font-semibold hover:underline"
+                      >
+                        <Phone className="w-3 h-3" />
+                        {f.customerContact}
+                      </a>
+                    )}
+                    <span>· Consent: {f.contactConsent ? 'Yes' : 'No'}</span>
                   </div>
                 </div>
               ))}
+            </div>
+          )}
+
+          {selectedEventFeedback && (
+            <div
+              className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+              onClick={() => setSelectedEventFeedback(null)}
+            >
+              <div
+                className="w-full max-w-md bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl shadow-xl overflow-hidden text-xs"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="px-5 py-3.5 border-b border-[#D7E2D8] dark:border-[#1F3528] flex items-center justify-between gap-2">
+                  <div>
+                    <div className="font-mono text-[11px] font-semibold text-[#0D6E47] dark:text-[#34D399]">
+                      {selectedEventFeedback.feedbackCode}
+                    </div>
+                    <h4 className="font-display text-sm font-bold text-[#0C1C12] dark:text-[#ECFDF4]">
+                      Customer Feedback Details
+                    </h4>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedEventFeedback(null)}
+                    className="p-1.5 rounded-lg text-[#425B4B] dark:text-[#A6C0B0] hover:bg-[#F0F7F2] dark:hover:bg-[#15261D] cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="p-5 space-y-3.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-[#FAFDFB] dark:bg-[#122219] border border-[#D7E2D8] dark:border-[#1F3528]">
+                    <div>
+                      <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">Customer Name</div>
+                      <div className="mt-0.5 font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
+                        {selectedEventFeedback.customerName || 'Anonymous'}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">Mobile Number</div>
+                      {selectedEventFeedback.customerContact ? (
+                        <div className="mt-0.5 flex items-center gap-2 flex-wrap">
+                          <a
+                            href={`tel:${selectedEventFeedback.customerContact}`}
+                            className="inline-flex items-center gap-1 font-mono font-bold text-[#0D6E47] dark:text-[#34D399] hover:underline"
+                          >
+                            <Phone className="w-3.5 h-3.5" />
+                            {selectedEventFeedback.customerContact}
+                          </a>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (navigator.clipboard) {
+                                navigator.clipboard.writeText(selectedEventFeedback.customerContact).catch(() => {});
+                              }
+                              setCopiedFbPhone(true);
+                              setTimeout(() => setCopiedFbPhone(false), 1800);
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[#D7E2D8] dark:border-[#223A2C] bg-white dark:bg-[#0F1C15] text-[10px] font-medium cursor-pointer"
+                          >
+                            {copiedFbPhone ? <Check className="w-3 h-3 text-[#16A34A]" /> : <Copy className="w-3 h-3" />}
+                            {copiedFbPhone ? 'Copied' : 'Copy'}
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="mt-0.5 text-[#617869] dark:text-[#7C9887]">Not provided</div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3 text-[11px]">
+                    <div>
+                      <span className="text-[#617869] dark:text-[#7C9887]">Product:</span>{' '}
+                      <strong className="text-[#0C1C12] dark:text-[#ECFDF4]">{selectedEventFeedback.product}</strong>
+                    </div>
+                    <div>
+                      <span className="text-[#617869] dark:text-[#7C9887]">Category:</span>{' '}
+                      <strong className="text-[#0C1C12] dark:text-[#ECFDF4]">{selectedEventFeedback.category}</strong>
+                    </div>
+                    <div>
+                      <span className="text-[#617869] dark:text-[#7C9887]">Sentiment:</span>{' '}
+                      <strong className="text-[#0C1C12] dark:text-[#ECFDF4]">
+                        {selectedEventFeedback.sentiment} ({selectedEventFeedback.severity})
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-[#617869] dark:text-[#7C9887]">Recorded By:</span>{' '}
+                      <strong className="text-[#0C1C12] dark:text-[#ECFDF4]">{selectedEventFeedback.actorName || 'Field Team'}</strong>
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-[#FAFDFB] dark:bg-[#122219] border border-[#D7E2D8] dark:border-[#1F3528] text-[#0C1C12] dark:text-[#ECFDF4] leading-relaxed">
+                    "{selectedEventFeedback.feedbackText}"
+                  </div>
+                </div>
+              </div>
             </div>
           )}
         </div>
@@ -3163,11 +3634,11 @@ export const EventDetailsView: React.FC<{
       {tab === 'sales' && (
         <div className="space-y-4">
           <div className="flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-[#111C14]">Sales &amp; Sampling ({sales.length})</h3>
+            <h3 className="font-display text-sm font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">Sales &amp; Sampling ({sales.length})</h3>
             <button
               type="button"
               onClick={() => setShowSaleForm((s) => !s)}
-              className="flex items-center gap-1.5 px-3.5 py-2 bg-[#166534] text-white rounded-lg text-xs font-medium hover:bg-[#14532D] cursor-pointer whitespace-nowrap"
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5" />
               {showSaleForm ? 'Close Form' : 'Log Sale'}
@@ -3175,10 +3646,19 @@ export const EventDetailsView: React.FC<{
           </div>
 
           {(showSaleForm || sales.length === 0) && (
-            <form onSubmit={handleSaveInlineSale} className="bg-white border border-[#E2EAE3] rounded-xl p-5 space-y-4 text-xs">
+            <form onSubmit={handleSaveInlineSale} className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-5 space-y-4 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
                 <div className="lg:col-span-2">
-                  <label className="block font-medium mb-1">Product</label>
+                  <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Customer Name (optional)</label>
+                  <input
+                    value={saleForm.customerName}
+                    onChange={(e) => setSaleForm({ ...saleForm, customerName: e.target.value })}
+                    placeholder="e.g., Ananya Sharma (adds to footfall)"
+                    className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
+                  />
+                </div>
+                <div className="lg:col-span-2">
+                  <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Product</label>
                   <select
                     value={saleForm.productName}
                     onChange={(e) => {
@@ -3189,53 +3669,53 @@ export const EventDetailsView: React.FC<{
                         unitPrice: meta?.priceInr ?? saleForm.unitPrice,
                       });
                     }}
-                    className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white"
+                    className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                   >
                     {SIDS_PRODUCTS.map((p) => (
                       <option key={p.name} value={p.name}>{p.name}</option>
                     ))}
                   </select>
                 </div>
-                <div>
-                  <label className="block font-medium mb-1">Type</label>
+                <div className="lg:col-span-2">
+                  <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Type</label>
                   <select
                     value={saleForm.recordType}
                     onChange={(e) => setSaleForm({ ...saleForm, recordType: e.target.value as any })}
-                    className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white"
+                    className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                   >
                     <option value="promotional_sale">Promotional Sale</option>
                     <option value="confirmed_order">Confirmed Order</option>
                     <option value="sampling">Free Sampling</option>
                   </select>
                 </div>
-                <div>
-                  <label className="block font-medium mb-1">Units</label>
+                <div className="lg:col-span-2">
+                  <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Units</label>
                   <input
                     type="number"
                     min={0}
                     value={saleForm.unitsSold}
                     onChange={(e) => setSaleForm({ ...saleForm, unitsSold: Number(e.target.value) })}
-                    className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg font-mono"
+                    className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] font-mono tabular-nums focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                   />
                 </div>
-                <div>
-                  <label className="block font-medium mb-1">Price (INR)</label>
+                <div className="lg:col-span-2">
+                  <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Price (INR)</label>
                   <input
                     type="number"
                     min={0}
                     value={saleForm.unitPrice}
                     onChange={(e) => setSaleForm({ ...saleForm, unitPrice: Number(e.target.value) })}
-                    className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg font-mono"
+                    className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] font-mono tabular-nums focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                   />
                 </div>
-                <div>
-                  <label className="block font-medium mb-1">Purchasers</label>
+                <div className="lg:col-span-2">
+                  <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Purchasers</label>
                   <input
                     type="number"
                     min={0}
                     value={saleForm.purchasersCount}
                     onChange={(e) => setSaleForm({ ...saleForm, purchasersCount: Number(e.target.value) })}
-                    className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg font-mono"
+                    className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] font-mono tabular-nums focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                   />
                 </div>
               </div>
@@ -3243,7 +3723,7 @@ export const EventDetailsView: React.FC<{
                 <button
                   type="submit"
                   disabled={savingSale}
-                  className="px-4 py-2 bg-[#166534] text-white rounded-lg font-medium hover:bg-[#14532D] disabled:opacity-50 cursor-pointer"
+                  className="px-4 py-2 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl font-semibold disabled:opacity-50 cursor-pointer"
                 >
                   {savingSale ? 'Saving...' : 'Save Sales Entry'}
                 </button>
@@ -3252,25 +3732,30 @@ export const EventDetailsView: React.FC<{
           )}
 
           {sales.length > 0 && (
-            <div className="bg-white border border-[#E2EAE3] rounded-xl overflow-hidden text-xs">
+            <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl overflow-hidden text-xs">
               <table className="w-full text-left">
-                <thead className="bg-[#F8FAF8] border-b border-[#E2EAE3] text-[#526658]">
+                <thead className="bg-[#FAFDFB] dark:bg-[#122219] border-b border-[#D7E2D8] dark:border-[#1F3528] text-[#425B4B] dark:text-[#A6C0B0]">
                   <tr>
-                    <th className="py-2.5 px-4">Product</th>
-                    <th className="py-2.5 px-4">Type</th>
-                    <th className="py-2.5 px-4 text-right">Units</th>
-                    <th className="py-2.5 px-4 text-right">Revenue (INR)</th>
-                    <th className="py-2.5 px-4 text-right">Purchasers</th>
+                    <th className="py-2.5 px-4 font-medium">Product</th>
+                    <th className="py-2.5 px-4 font-medium">Type</th>
+                    <th className="py-2.5 px-4 font-medium text-right">Units</th>
+                    <th className="py-2.5 px-4 font-medium text-right">Revenue (INR)</th>
+                    <th className="py-2.5 px-4 font-medium text-right">Purchasers</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#E2EAE3]">
+                <tbody className="divide-y divide-[#D7E2D8] dark:divide-[#1F3528]">
                   {sales.map((s: any) => (
-                    <tr key={s.id}>
-                      <td className="py-2.5 px-4 font-medium">{s.productName}</td>
-                      <td className="py-2.5 px-4 text-[#526658]">{s.recordType}</td>
-                      <td className="py-2.5 px-4 text-right font-mono tabular-nums">{s.unitsSold}</td>
-                      <td className="py-2.5 px-4 text-right font-mono tabular-nums">{s.totalRevenue}</td>
-                      <td className="py-2.5 px-4 text-right font-mono tabular-nums">{s.purchasersCount}</td>
+                    <tr key={s.id} className="hover:bg-[#FAFDFB] dark:hover:bg-[#15261D]">
+                      <td className="py-2.5 px-4 font-medium text-[#0C1C12] dark:text-[#ECFDF4]">
+                        <div>{s.productName}</div>
+                        {s.customerName && (
+                          <div className="text-[11px] text-[#0D6E47] dark:text-[#34D399]">Customer: {s.customerName}</div>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-4 text-[#425B4B] dark:text-[#A6C0B0]">{s.recordType}</td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">{s.unitsSold}</td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">{s.totalRevenue}</td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">{s.purchasersCount}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -3279,21 +3764,21 @@ export const EventDetailsView: React.FC<{
           )}
 
           {/* Farm Visit Coupons & App Installs / Recharges */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 pt-4 border-t border-[#E2EAE3]">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 pt-4 border-t border-[#D7E2D8] dark:border-[#1F3528]">
             <div className="space-y-3">
               <div className="flex items-center justify-between">
-                <h3 className="text-sm font-semibold text-[#111C14]">Farm Visit Coupons ({coupons.length})</h3>
+                <h3 className="font-display text-sm font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">Farm Visit Coupons ({coupons.length})</h3>
                 <button
                   type="button"
                   onClick={() => setShowCouponForm((s) => !s)}
-                  className="flex items-center gap-1 px-3 py-1.5 border border-[#166534] text-[#166534] rounded-lg text-xs font-medium hover:bg-[#F0F7F2] cursor-pointer"
+                  className="flex items-center gap-1 px-3 py-1.5 border border-[#0D6E47] dark:border-[#34D399] text-[#0D6E47] dark:text-[#34D399] rounded-xl text-xs font-medium hover:bg-[#F0F7F2] dark:hover:bg-[#15261D] cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   {showCouponForm ? 'Close' : 'Issue Coupon'}
                 </button>
               </div>
               {showCouponForm && (
-                <form onSubmit={handleSaveInlineCoupon} className="bg-white border border-[#E2EAE3] rounded-xl p-4 space-y-2.5 text-xs">
+                <form onSubmit={handleSaveInlineCoupon} className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-4 space-y-2.5 text-xs">
                   <div className="grid grid-cols-2 gap-2">
                     <input
                       required
@@ -3301,7 +3786,7 @@ export const EventDetailsView: React.FC<{
                       value={couponForm.mobileNumber}
                       onChange={(e) => setCouponForm({ ...couponForm, mobileNumber: e.target.value })}
                       placeholder="Customer Mobile *"
-                      className="px-3 py-2 border border-[#E2EAE3] rounded-lg font-mono"
+                      className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] font-mono focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                     />
                     <input
                       required
@@ -3310,7 +3795,7 @@ export const EventDetailsView: React.FC<{
                       value={couponForm.couponsCount}
                       onChange={(e) => setCouponForm({ ...couponForm, couponsCount: Math.max(1, Number(e.target.value)) })}
                       placeholder="Coupons *"
-                      className="px-3 py-2 border border-[#E2EAE3] rounded-lg font-mono"
+                      className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] font-mono tabular-nums focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                     />
                   </div>
                   <div className="grid grid-cols-2 gap-2">
@@ -3319,20 +3804,20 @@ export const EventDetailsView: React.FC<{
                       type="date"
                       value={couponForm.preferredVisitDate}
                       onChange={(e) => setCouponForm({ ...couponForm, preferredVisitDate: e.target.value })}
-                      className="px-3 py-2 border border-[#E2EAE3] rounded-lg font-mono"
+                      className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] font-mono tabular-nums focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                     />
                     <input
                       value={couponForm.customerName}
                       onChange={(e) => setCouponForm({ ...couponForm, customerName: e.target.value })}
                       placeholder="Customer Name (optional)"
-                      className="px-3 py-2 border border-[#E2EAE3] rounded-lg"
+                      className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                     />
                   </div>
                   <div className="flex justify-end">
                     <button
                       type="submit"
                       disabled={savingCoupon}
-                      className="px-4 py-1.5 bg-[#166534] text-white rounded-lg font-medium cursor-pointer"
+                      className="px-4 py-1.5 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl font-semibold cursor-pointer"
                     >
                       {savingCoupon ? 'Saving...' : 'Save Coupon'}
                     </button>
@@ -3340,23 +3825,25 @@ export const EventDetailsView: React.FC<{
                 </form>
               )}
               {coupons.length > 0 && (
-                <div className="bg-white border border-[#E2EAE3] rounded-xl overflow-hidden text-xs">
+                <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl overflow-hidden text-xs">
                   <table className="w-full text-left">
-                    <thead className="bg-[#F8FAF8] border-b border-[#E2EAE3] text-[#526658]">
+                    <thead className="bg-[#FAFDFB] dark:bg-[#122219] border-b border-[#D7E2D8] dark:border-[#1F3528] text-[#425B4B] dark:text-[#A6C0B0]">
                       <tr>
-                        <th className="py-2 px-3">Customer</th>
-                        <th className="py-2 px-3">Mobile</th>
-                        <th className="py-2 px-3 text-right">Coupons</th>
-                        <th className="py-2 px-3">Visit Date</th>
+                        <th className="py-2 px-3 font-medium">Customer</th>
+                        <th className="py-2 px-3 font-medium">Mobile</th>
+                        <th className="py-2 px-3 font-medium text-right">Coupons</th>
+                        <th className="py-2 px-3 font-medium">Visit Date</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#E2EAE3]">
+                    <tbody className="divide-y divide-[#D7E2D8] dark:divide-[#1F3528]">
                       {coupons.map((c: any) => (
-                        <tr key={c.id}>
-                          <td className="py-2 px-3 font-medium">{c.customerName || 'Walk-in'}</td>
-                          <td className="py-2 px-3 font-mono text-[#526658]">{c.mobileMasked}</td>
-                          <td className="py-2 px-3 text-right font-mono font-semibold text-[#166534]">{c.couponsCount}</td>
-                          <td className="py-2 px-3 font-mono">{c.preferredVisitDate}</td>
+                        <tr key={c.id} className="hover:bg-[#FAFDFB] dark:hover:bg-[#15261D]">
+                          <td className="py-2 px-3 font-medium text-[#0C1C12] dark:text-[#ECFDF4]">{c.customerName || 'Walk-in'}</td>
+                          <td className="py-2 px-3 font-mono text-[#0D6E47] dark:text-[#34D399] font-semibold">
+                            {c.fullMobile || c.mobileMasked}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-[#0D6E47] dark:text-[#34D399]">{c.couponsCount}</td>
+                          <td className="py-2 px-3 font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">{c.preferredVisitDate}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -3367,24 +3854,31 @@ export const EventDetailsView: React.FC<{
 
             <div className="space-y-3">
               <div className="flex items-center justify-between">
-                <h3 className="text-sm font-semibold text-[#111C14]">App Installs &amp; Recharges ({recharges.length})</h3>
+                <h3 className="font-display text-sm font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">App Installs &amp; Recharges ({recharges.length})</h3>
                 <button
                   type="button"
                   onClick={() => setShowRechargeForm((s) => !s)}
-                  className="flex items-center gap-1 px-3 py-1.5 border border-[#166534] text-[#166534] rounded-lg text-xs font-medium hover:bg-[#F0F7F2] cursor-pointer"
+                  className="flex items-center gap-1 px-3 py-1.5 border border-[#0D6E47] dark:border-[#34D399] text-[#0D6E47] dark:text-[#34D399] rounded-xl text-xs font-medium hover:bg-[#F0F7F2] dark:hover:bg-[#15261D] cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   {showRechargeForm ? 'Close' : 'Log App Recharge'}
                 </button>
               </div>
               {showRechargeForm && (
-                <form onSubmit={handleSaveInlineRecharge} className="bg-white border border-[#E2EAE3] rounded-xl p-4 space-y-2.5 text-xs">
-                  <div className="grid grid-cols-2 gap-2">
+                <form onSubmit={handleSaveInlineRecharge} className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-4 space-y-2.5 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <input
                       value={rechargeForm.customerName}
                       onChange={(e) => setRechargeForm({ ...rechargeForm, customerName: e.target.value })}
                       placeholder="Customer Name (optional)"
-                      className="px-3 py-2 border border-[#E2EAE3] rounded-lg"
+                      className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
+                    />
+                    <input
+                      type="tel"
+                      value={rechargeForm.mobileNumber}
+                      onChange={(e) => setRechargeForm({ ...rechargeForm, mobileNumber: e.target.value })}
+                      placeholder="Customer Mobile (optional)"
+                      className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] font-mono focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                     />
                     <input
                       type="number"
@@ -3392,17 +3886,17 @@ export const EventDetailsView: React.FC<{
                       value={rechargeForm.rechargeAmount}
                       onChange={(e) => setRechargeForm({ ...rechargeForm, rechargeAmount: Number(e.target.value) })}
                       placeholder="Recharge INR"
-                      className="px-3 py-2 border border-[#E2EAE3] rounded-lg font-mono"
+                      className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] font-mono tabular-nums focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                     />
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-3 text-[#0C1C12] dark:text-[#ECFDF4]">
                       <label className="flex items-center gap-1.5 cursor-pointer">
                         <input
                           type="checkbox"
                           checked={rechargeForm.appInstalled}
                           onChange={(e) => setRechargeForm({ ...rechargeForm, appInstalled: e.target.checked })}
-                          className="accent-[#166534]"
+                          className="accent-[#0D6E47] dark:accent-[#10B981]"
                         />
                         App Installed
                       </label>
@@ -3411,7 +3905,7 @@ export const EventDetailsView: React.FC<{
                           type="checkbox"
                           checked={rechargeForm.recharged}
                           onChange={(e) => setRechargeForm({ ...rechargeForm, recharged: e.target.checked })}
-                          className="accent-[#166534]"
+                          className="accent-[#0D6E47] dark:accent-[#10B981]"
                         />
                         Recharged
                       </label>
@@ -3419,7 +3913,7 @@ export const EventDetailsView: React.FC<{
                     <button
                       type="submit"
                       disabled={savingRecharge}
-                      className="px-4 py-1.5 bg-[#166534] text-white rounded-lg font-medium cursor-pointer"
+                      className="px-4 py-1.5 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl font-semibold cursor-pointer"
                     >
                       {savingRecharge ? 'Saving...' : 'Save Recharge'}
                     </button>
@@ -3427,28 +3921,35 @@ export const EventDetailsView: React.FC<{
                 </form>
               )}
               {recharges.length > 0 && (
-                <div className="bg-white border border-[#E2EAE3] rounded-xl overflow-hidden text-xs">
+                <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl overflow-hidden text-xs">
                   <table className="w-full text-left">
-                    <thead className="bg-[#F8FAF8] border-b border-[#E2EAE3] text-[#526658]">
+                    <thead className="bg-[#FAFDFB] dark:bg-[#122219] border-b border-[#D7E2D8] dark:border-[#1F3528] text-[#425B4B] dark:text-[#A6C0B0]">
                       <tr>
-                        <th className="py-2 px-3">Customer</th>
-                        <th className="py-2 px-3">Status</th>
-                        <th className="py-2 px-3 text-right">Amount (INR)</th>
-                        <th className="py-2 px-3">Date</th>
+                        <th className="py-2 px-3 font-medium">Customer</th>
+                        <th className="py-2 px-3 font-medium">Status</th>
+                        <th className="py-2 px-3 font-medium text-right">Amount (INR)</th>
+                        <th className="py-2 px-3 font-medium">Date</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#E2EAE3]">
+                    <tbody className="divide-y divide-[#D7E2D8] dark:divide-[#1F3528]">
                       {recharges.map((r: any) => (
-                        <tr key={r.id}>
-                          <td className="py-2 px-3 font-medium">{r.customerName || 'App User'}</td>
-                          <td className="py-2 px-3 text-[#526658]">
+                        <tr key={r.id} className="hover:bg-[#FAFDFB] dark:hover:bg-[#15261D]">
+                          <td className="py-2 px-3 font-medium text-[#0C1C12] dark:text-[#ECFDF4]">
+                            <div>{r.customerName || 'App User'}</div>
+                            {(r.fullMobile || r.mobileMasked) && (
+                              <div className="text-[11px] font-mono text-[#0D6E47] dark:text-[#34D399]">
+                                {r.fullMobile || r.mobileMasked}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 text-[#425B4B] dark:text-[#A6C0B0]">
                             {r.appInstalled ? 'Installed' : 'Existing'}
                             {r.recharged ? ' + Recharged' : ''}
                           </td>
-                          <td className="py-2 px-3 text-right font-mono font-semibold text-[#166534]">
+                          <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-[#0D6E47] dark:text-[#34D399]">
                             {Number(r.rechargeAmount || 0).toLocaleString('en-IN')}
                           </td>
-                          <td className="py-2 px-3 font-mono">{r.rechargeDate}</td>
+                          <td className="py-2 px-3 font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">{r.rechargeDate}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -3463,25 +3964,47 @@ export const EventDetailsView: React.FC<{
       {/* Tab 4: Media */}
       {tab === 'media' && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-[#111C14]">Event Media ({media.length})</h3>
-            <button
-              type="button"
-              onClick={() => setShowMediaForm((s) => !s)}
-              className="flex items-center gap-1.5 px-3.5 py-2 bg-[#166534] text-white rounded-lg text-xs font-medium hover:bg-[#14532D] cursor-pointer whitespace-nowrap"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              {showMediaForm ? 'Close Form' : 'Upload Media'}
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-display text-sm font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">Event Media ({media.length})</h3>
+              {media.some((m: any) => m.mediaType === 'image' && !m.aiAnalysis?.summary) && (
+                <p className="text-[11px] text-[#B45309] dark:text-[#FBBF24]">
+                  {media.filter((m: any) => m.mediaType === 'image' && !m.aiAnalysis?.summary).length} photo(s) pending AI visual inspection
+                </p>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {media.some((m: any) => m.mediaType === 'image' && !m.aiAnalysis?.summary) && (
+                <button
+                  type="button"
+                  onClick={() => handleAnalyzePendingMedia(media)}
+                  disabled={batchAnalyzingMedia}
+                  className="flex items-center gap-1.5 px-3.5 py-2 border border-[#0D6E47] dark:border-[#34D399] text-[#0D6E47] dark:text-[#34D399] hover:bg-[#F0F7F2] dark:hover:bg-[#15261D] rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  {batchAnalyzingMedia
+                    ? (batchAnalyzeProgress || 'Analyzing All...')
+                    : `Analyze All Pending (${media.filter((m: any) => m.mediaType === 'image' && !m.aiAnalysis?.summary).length})`}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowMediaForm((s) => !s)}
+                className="flex items-center gap-1.5 px-3.5 py-2 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                {showMediaForm ? 'Close Form' : 'Upload Media'}
+              </button>
+            </div>
           </div>
 
           {(showMediaForm || media.length === 0) && (
-            <form onSubmit={handleUploadTabMedia} className="bg-white border border-[#E2EAE3] rounded-xl p-5 space-y-3 text-xs">
+            <form onSubmit={handleUploadTabMedia} className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-5 space-y-3 text-xs">
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <select
                   value={tabMediaCategory}
                   onChange={(e) => setTabMediaCategory(e.target.value)}
-                  className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white"
+                  className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                 >
                   {MEDIA_CATEGORIES.map((c) => (
                     <option key={c} value={c}>{c}</option>
@@ -3490,7 +4013,7 @@ export const EventDetailsView: React.FC<{
                 <select
                   value={tabMediaDay}
                   onChange={(e) => setTabMediaDay(e.target.value)}
-                  className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white"
+                  className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                 >
                   <option value="">All Days</option>
                   {WEEKEND_DAYS.map((d) => (
@@ -3503,16 +4026,16 @@ export const EventDetailsView: React.FC<{
                   accept="image/*,video/*"
                   capture="environment"
                   onChange={(e) => setTabMediaFiles(Array.from(e.target.files || []))}
-                  className="text-xs file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border file:border-[#E2EAE3] file:bg-[#F8FAF8]"
+                  className="text-xs text-[#425B4B] dark:text-[#A6C0B0] file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border file:border-[#D7E2D8] dark:file:border-[#223A2C] file:bg-[#FAFDFB] dark:file:bg-[#15261D] file:text-[#0C1C12] dark:file:text-[#ECFDF4] file:font-medium"
                 />
               </div>
               <div className="flex justify-end">
                 <button
                   type="submit"
                   disabled={uploadingTabMedia || tabMediaFiles.length === 0}
-                  className="px-4 py-2 bg-[#166534] text-white rounded-lg font-medium hover:bg-[#14532D] disabled:opacity-50 cursor-pointer"
+                  className="px-4 py-2 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl font-semibold disabled:opacity-50 cursor-pointer"
                 >
-                  {uploadingTabMedia ? 'Uploading...' : 'Upload'}
+                  {uploadingTabMedia ? 'Uploading & Analyzing...' : 'Upload'}
                 </button>
               </div>
             </form>
@@ -3521,25 +4044,104 @@ export const EventDetailsView: React.FC<{
           {media.length > 0 && (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {media.map((m: any) => (
-                <div key={m.id} className="bg-white border border-[#E2EAE3] rounded-xl overflow-hidden">
+                <div key={m.id} className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl overflow-hidden flex flex-col">
                   {m.mediaType === 'video' ? (
-                    <video src={m.fileUrl} controls className="w-full h-48 object-cover bg-[#F3F7F4]" />
+                    <video src={m.fileUrl} controls className="w-full h-48 object-cover bg-[#E8F0E9] dark:bg-[#0B1610]" />
                   ) : (
-                    <img
-                      src={m.fileUrl}
+                    <DriveMediaImg
+                      fileUrl={m.fileUrl}
                       alt={m.fileName}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-48 object-cover bg-[#F3F7F4]"
+                      driveFileId={m.driveFileId}
+                      driveWebViewLink={m.driveWebViewLink}
+                      className="w-full h-48 object-cover bg-[#E8F0E9] dark:bg-[#0B1610]"
                     />
                   )}
-                  <div className="p-4 text-xs space-y-1">
-                    <div className="flex justify-between items-center">
-                      <span className="font-medium text-[#111C14]">{m.category}</span>
-                      {m.eventDay && <span className="font-mono text-[11px] text-[#166534]">{m.eventDay}</span>}
+                  <div className="p-4 text-xs space-y-2 flex-1 flex flex-col justify-between">
+                    <div className="space-y-1">
+                      <div className="flex justify-between items-center">
+                        <span className="font-medium text-[#0C1C12] dark:text-[#ECFDF4]">{m.category}</span>
+                        {m.eventDay && <span className="font-mono text-[11px] text-[#0D6E47] dark:text-[#34D399]">{m.eventDay}</span>}
+                      </div>
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">
+                        <span>By {m.uploadedByName}</span>
+                        {m.driveWebViewLink ? (
+                          <a
+                            href={m.driveWebViewLink}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[#0D6E47] dark:text-[#34D399] font-medium hover:underline"
+                          >
+                            <Cloud className="w-3 h-3" />
+                            Drive
+                            <ExternalLink className="w-2.5 h-2.5" />
+                          </a>
+                        ) : (
+                          <span className="text-[10px] text-[#B45309] dark:text-[#FBBF24]">Local only</span>
+                        )}
+                      </div>
                     </div>
-                    <div className="text-[11px] text-[#526658]">By {m.uploadedByName}</div>
-                    {m.aiAnalysis?.summary && (
-                      <p className="text-[11px] text-[#166534] pt-1">{m.aiAnalysis.summary}</p>
+                    {m.aiAnalysis?.summary ? (
+                      <div className="p-2.5 bg-[#FAFDFB] dark:bg-[#122219] border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl space-y-1.5 text-[11px] text-[#0C1C12] dark:text-[#ECFDF4]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-[#0D6E47] dark:text-[#34D399]">AI Compliance Audit</span>
+                          {m.aiAnalysis.attireCompliance && (
+                            <span className="px-1.5 py-0.5 rounded bg-[#E8F5ED] dark:bg-[#163826] text-[#0D6E47] dark:text-[#34D399] font-medium text-[10px]">
+                              {m.aiAnalysis.attireCompliance}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[#425B4B] dark:text-[#A6C0B0] leading-relaxed">{m.aiAnalysis.summary}</p>
+                        {Array.isArray(m.aiAnalysis.arrangementMistakes) && m.aiAnalysis.arrangementMistakes.length > 0 ? (
+                          <div className="p-2 rounded-lg bg-[#FEF2F2] dark:bg-[#2A1215] border border-[#FECACA] dark:border-[#7F1D1D] text-[#991B1B] dark:text-[#FCA5A5]">
+                            <div className="font-semibold">Arrangement Mistakes Flagged</div>
+                            <ul className="list-disc pl-3.5 mt-0.5 space-y-0.5">
+                              {m.aiAnalysis.arrangementMistakes.map((mistake: string, idx: number) => (
+                                <li key={idx}>{mistake}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        ) : (
+                          m.aiAnalysis.arrangementMistakes && (
+                            <div className="text-[#0D6E47] dark:text-[#34D399] font-medium">
+                              Stall setup verified cleanly — no arrangement mistakes.
+                            </div>
+                          )
+                        )}
+                        {(m.aiAnalysis.tshirtCheck || m.aiAnalysis.idCardCheck || m.aiAnalysis.footwearCheck) && (
+                          <div className="space-y-0.5 text-[#425B4B] dark:text-[#A6C0B0]">
+                            {m.aiAnalysis.tshirtCheck && (
+                              <div><span className="font-medium text-[#0C1C12] dark:text-[#ECFDF4]">Yellow T-Shirt:</span> {m.aiAnalysis.tshirtCheck}</div>
+                            )}
+                            {m.aiAnalysis.idCardCheck && (
+                              <div><span className="font-medium text-[#0C1C12] dark:text-[#ECFDF4]">ID Card:</span> {m.aiAnalysis.idCardCheck}</div>
+                            )}
+                            {m.aiAnalysis.footwearCheck && (
+                              <div><span className="font-medium text-[#0C1C12] dark:text-[#ECFDF4]">Shoes:</span> {m.aiAnalysis.footwearCheck}</div>
+                            )}
+                            {m.aiAnalysis.interactionQuality && (
+                              <div><span className="font-medium text-[#0C1C12] dark:text-[#ECFDF4]">Interaction:</span> {m.aiAnalysis.interactionQuality}</div>
+                            )}
+                          </div>
+                        )}
+                        {m.aiAnalysis.brandingVisibility && (
+                          <div><span className="font-medium">Branding:</span> {m.aiAnalysis.brandingVisibility}</div>
+                        )}
+                        {m.aiAnalysis.displayQuality && (
+                          <div><span className="font-medium">Display:</span> {m.aiAnalysis.displayQuality}</div>
+                        )}
+                      </div>
+                    ) : (
+                      m.mediaType === 'image' && (
+                        <button
+                          type="button"
+                          onClick={() => handleAnalyzeSingleMedia(m)}
+                          disabled={analyzingMediaId === m.id || batchAnalyzingMedia}
+                          className="w-full flex items-center justify-center gap-1.5 px-3 py-2 border border-[#0D6E47] dark:border-[#34D399] text-[#0D6E47] dark:text-[#34D399] rounded-xl font-medium hover:bg-[#F0F7F2] dark:hover:bg-[#15261D] disabled:opacity-50 cursor-pointer transition-colors"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          {analyzingMediaId === m.id ? 'Analyzing Photo...' : 'Run AI Visual Analysis'}
+                        </button>
+                      )
                     )}
                   </div>
                 </div>
@@ -3553,11 +4155,11 @@ export const EventDetailsView: React.FC<{
       {tab === 'competitors' && (
         <div className="space-y-4">
           <div className="flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-[#111C14]">Competitor Observations ({competitors.length})</h3>
+            <h3 className="font-display text-sm font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">Competitor Observations ({competitors.length})</h3>
             <button
               type="button"
               onClick={() => setShowCompForm((s) => !s)}
-              className="flex items-center gap-1.5 px-3.5 py-2 bg-[#166534] text-white rounded-lg text-xs font-medium hover:bg-[#14532D] cursor-pointer whitespace-nowrap"
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5" />
               {showCompForm ? 'Close Form' : 'Log Competitor'}
@@ -3565,21 +4167,21 @@ export const EventDetailsView: React.FC<{
           </div>
 
           {(showCompForm || competitors.length === 0) && (
-            <form onSubmit={handleSaveInlineCompetitor} className="bg-white border border-[#E2EAE3] rounded-xl p-5 space-y-3 text-xs">
+            <form onSubmit={handleSaveInlineCompetitor} className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-5 space-y-3 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
                 <input
                   required
                   value={compForm.competitorBrand}
                   onChange={(e) => setCompForm({ ...compForm, competitorBrand: e.target.value })}
                   placeholder="Competitor Brand *"
-                  className="px-3 py-2 border border-[#E2EAE3] rounded-lg"
+                  className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                 />
                 <input
                   required
                   value={compForm.competitorProduct}
                   onChange={(e) => setCompForm({ ...compForm, competitorProduct: e.target.value })}
                   placeholder="Product Name *"
-                  className="px-3 py-2 border border-[#E2EAE3] rounded-lg"
+                  className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                 />
                 <input
                   type="number"
@@ -3587,18 +4189,18 @@ export const EventDetailsView: React.FC<{
                   value={compForm.competitorPrice}
                   onChange={(e) => setCompForm({ ...compForm, competitorPrice: Number(e.target.value) })}
                   placeholder="Price (INR)"
-                  className="px-3 py-2 border border-[#E2EAE3] rounded-lg font-mono"
+                  className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] font-mono tabular-nums focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                 />
                 <input
                   value={compForm.packagingSize}
                   onChange={(e) => setCompForm({ ...compForm, packagingSize: e.target.value })}
                   placeholder="Pack Size"
-                  className="px-3 py-2 border border-[#E2EAE3] rounded-lg"
+                  className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                 />
                 <select
                   value={compForm.shelfVisibility}
                   onChange={(e) => setCompForm({ ...compForm, shelfVisibility: e.target.value })}
-                  className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white"
+                  className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                 >
                   <option value="High">High Visibility</option>
                   <option value="Medium">Medium Visibility</option>
@@ -3611,20 +4213,20 @@ export const EventDetailsView: React.FC<{
                   value={compForm.promotionalOffers}
                   onChange={(e) => setCompForm({ ...compForm, promotionalOffers: e.target.value })}
                   placeholder="Promotional offers observed..."
-                  className="px-3 py-2 border border-[#E2EAE3] rounded-lg"
+                  className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                 />
                 <input
                   value={compForm.consumerOpinion}
                   onChange={(e) => setCompForm({ ...compForm, consumerOpinion: e.target.value })}
                   placeholder="Reported consumer opinion..."
-                  className="px-3 py-2 border border-[#E2EAE3] rounded-lg"
+                  className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                 />
               </div>
               <div className="flex justify-end">
                 <button
                   type="submit"
                   disabled={savingComp || !compForm.competitorBrand.trim() || !compForm.competitorProduct.trim()}
-                  className="px-4 py-2 bg-[#166534] text-white rounded-lg font-medium hover:bg-[#14532D] disabled:opacity-50 cursor-pointer"
+                  className="px-4 py-2 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl font-semibold disabled:opacity-50 cursor-pointer"
                 >
                   {savingComp ? 'Saving...' : 'Save Competitor Detail'}
                 </button>
@@ -3633,16 +4235,16 @@ export const EventDetailsView: React.FC<{
           )}
 
           {competitors.length > 0 && (
-            <div className="bg-white border border-[#E2EAE3] rounded-xl divide-y divide-[#E2EAE3]">
+            <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl divide-y divide-[#D7E2D8] dark:divide-[#1F3528]">
               {competitors.map((c: any) => (
                 <div key={c.id} className="p-4 text-xs space-y-1">
-                  <div className="font-semibold text-[#111C14]">
-                    {c.competitorBrand} — {c.competitorProduct} ({c.packagingSize}) · INR {c.competitorPrice}
+                  <div className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
+                    {c.competitorBrand} — {c.competitorProduct} ({c.packagingSize}) · <span className="font-mono tabular-nums">INR {c.competitorPrice}</span>
                   </div>
-                  <div className="text-[#526658]">
+                  <div className="text-[#425B4B] dark:text-[#A6C0B0]">
                     Promos: {c.promotionalOffers || 'None'} · Shelf Visibility: {c.shelfVisibility}
                   </div>
-                  {c.consumerOpinion && <div className="text-[#111C14]">Consumer Opinion: {c.consumerOpinion}</div>}
+                  {c.consumerOpinion && <div className="text-[#0C1C12] dark:text-[#ECFDF4]">Consumer Opinion: {c.consumerOpinion}</div>}
                 </div>
               ))}
             </div>
@@ -3654,24 +4256,24 @@ export const EventDetailsView: React.FC<{
       {tab === 'report' && (
         <div className="space-y-4">
           {!latestReport ? (
-            <div className="bg-white border border-[#E2EAE3] rounded-xl p-8 text-center space-y-3">
-              <p className="text-sm font-medium text-[#111C14]">No AI Intelligence Report generated yet</p>
+            <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-8 text-center space-y-3">
+              <p className="font-display text-sm font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">No AI Intelligence Report generated yet</p>
               <button
                 onClick={handleGenerateReportOnly}
                 disabled={runningReport}
-                className="px-4 py-2 bg-[#166534] text-white rounded-lg text-xs font-medium cursor-pointer"
+                className="px-4 py-2 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl text-xs font-semibold cursor-pointer"
               >
                 Generate Report Now
               </button>
             </div>
           ) : (
-            <div className="bg-white border border-[#E2EAE3] rounded-xl p-6 space-y-5 text-xs">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2EAE3] pb-4">
+            <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-5 sm:p-6 space-y-5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#D7E2D8] dark:border-[#1F3528] pb-4">
                 <div>
-                  <div className="text-[#526658]">
-                    Report v{latestReport.reportVersion} · Status: <span className="font-semibold text-[#111C14]">{latestReport.status}</span>
+                  <div className="text-[#425B4B] dark:text-[#A6C0B0]">
+                    Report v{latestReport.reportVersion} · Status: <span className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">{latestReport.status}</span>
                   </div>
-                  <h3 className="text-base font-semibold text-[#111C14] mt-1">{latestReport.title}</h3>
+                  <h3 className="font-display text-base font-semibold text-[#0C1C12] dark:text-[#ECFDF4] mt-1">{latestReport.title}</h3>
                 </div>
                 <div className="flex items-center gap-2">
                   <button
@@ -3690,14 +4292,14 @@ export const EventDetailsView: React.FC<{
                         `${event.eventCode}_Report_v${latestReport.reportVersion}.pdf`
                       )
                     }
-                    className="flex items-center gap-1.5 px-3 py-2 border border-[#E2EAE3] rounded-lg font-medium hover:bg-[#F3F7F4] cursor-pointer"
+                    className="flex items-center gap-1.5 px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] text-[#0C1C12] dark:text-[#ECFDF4] rounded-xl font-medium hover:bg-[#FAFDFB] dark:hover:bg-[#15261D] cursor-pointer"
                   >
                     <FileText className="w-3.5 h-3.5" />
                     Download PDF
                   </button>
                   <button
                     onClick={() => setConfirmSendReportId(latestReport.id)}
-                    className="flex items-center gap-1.5 px-3.5 py-2 bg-[#166534] text-white rounded-lg font-medium hover:bg-[#14532D] cursor-pointer"
+                    className="flex items-center gap-1.5 px-3.5 py-2 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl font-semibold cursor-pointer"
                   >
                     <Mail className="w-3.5 h-3.5" />
                     Send Leadership Email
@@ -3706,12 +4308,12 @@ export const EventDetailsView: React.FC<{
               </div>
 
               <div>
-                <h4 className="font-semibold text-[#111C14] mb-1">Executive Summary</h4>
-                <p className="text-[#111C14] leading-relaxed">{latestReport.reportData?.summary}</p>
+                <h4 className="font-display font-semibold text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Executive Summary</h4>
+                <p className="text-[#0C1C12] dark:text-[#ECFDF4] leading-relaxed">{latestReport.reportData?.summary}</p>
               </div>
 
               {latestReport.reportData?.missingDataFlags?.length > 0 && (
-                <div className="p-3 bg-[#FFFBEB] border border-[#FDE68A] rounded-lg text-[#92400E]">
+                <div className="p-3 bg-[#FFFBEB] dark:bg-[#241A08] border border-[#FDE68A] dark:border-[#92400E] rounded-xl text-[#92400E] dark:text-[#FDE68A]">
                   <div className="font-semibold mb-1">Missing Data Flags</div>
                   <ul className="list-disc pl-4 space-y-0.5">
                     {latestReport.reportData.missingDataFlags.map((flag: string, i: number) => (
@@ -3721,18 +4323,18 @@ export const EventDetailsView: React.FC<{
                 </div>
               )}
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-2 border-t border-[#E2EAE3]">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-2 border-t border-[#D7E2D8] dark:border-[#1F3528]">
                 <div className="space-y-2">
-                  <div className="font-semibold text-[#111C14]">Business Opportunities</div>
-                  <ul className="list-disc pl-4 space-y-1 text-[#526658]">
+                  <div className="font-display font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">Business Opportunities</div>
+                  <ul className="list-disc pl-4 space-y-1 text-[#425B4B] dark:text-[#A6C0B0]">
                     {(latestReport.reportData?.marketingIntelligence?.businessOpportunities || []).map((x: string, i: number) => (
                       <li key={i}>{x}</li>
                     ))}
                   </ul>
                 </div>
                 <div className="space-y-2">
-                  <div className="font-semibold text-[#111C14]">Recommended Management Actions</div>
-                  <ul className="list-disc pl-4 space-y-1 text-[#526658]">
+                  <div className="font-display font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">Recommended Management Actions</div>
+                  <ul className="list-disc pl-4 space-y-1 text-[#425B4B] dark:text-[#A6C0B0]">
                     {(latestReport.reportData?.marketingIntelligence?.recommendedActions || []).map((x: string, i: number) => (
                       <li key={i}>{x}</li>
                     ))}
@@ -3741,15 +4343,15 @@ export const EventDetailsView: React.FC<{
               </div>
 
               {emails.length > 0 && (
-                <div className="pt-2 border-t border-[#E2EAE3]">
-                  <h4 className="font-semibold text-[#111C14] mb-2">Email Delivery Audit Trail</h4>
+                <div className="pt-2 border-t border-[#D7E2D8] dark:border-[#1F3528]">
+                  <h4 className="font-display font-semibold text-[#0C1C12] dark:text-[#ECFDF4] mb-2">Email Delivery Audit Trail</h4>
                   <div className="space-y-1.5">
                     {emails.map((em: any) => (
-                      <div key={em.id} className="flex flex-wrap justify-between py-1.5 border-b border-[#E2EAE3]">
+                      <div key={em.id} className="flex flex-wrap justify-between py-1.5 border-b border-[#D7E2D8] dark:border-[#1F3528] text-[#0C1C12] dark:text-[#ECFDF4]">
                         <span>
                           {em.deliveryStatus} via {em.provider} → {(em.recipients || []).join(', ')}
                         </span>
-                        <span className="text-[#6B7F71] font-mono">{new Date(em.sentAt).toLocaleString()}</span>
+                        <span className="text-[#617869] dark:text-[#7C9887] font-mono tabular-nums">{new Date(em.sentAt).toLocaleString()}</span>
                       </div>
                     ))}
                   </div>
@@ -3762,22 +4364,22 @@ export const EventDetailsView: React.FC<{
 
       {/* Email Send Confirmation Modal */}
       {confirmSendReportId && (
-        <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
-          <div className="bg-white border border-[#E2EAE3] rounded-xl max-w-md w-full p-6 space-y-4 text-xs">
-            <h3 className="text-base font-semibold text-[#111C14]">Confirm Leadership Email Dispatch</h3>
-            <p className="text-[#526658] leading-relaxed">
-              This will generate and attach the formatted PDF intelligence report for <strong>{event.name}</strong> and send it to all configured Leadership Team recipients.
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+          <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl max-w-md w-full p-6 space-y-4 text-xs shadow-xl">
+            <h3 className="font-display text-base font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">Confirm Leadership Email Dispatch</h3>
+            <p className="text-[#425B4B] dark:text-[#A6C0B0] leading-relaxed">
+              This will generate and attach the formatted PDF intelligence report for <strong className="text-[#0C1C12] dark:text-[#ECFDF4]">{event.name}</strong> and send it to all configured Leadership Team recipients.
             </p>
             <div className="flex justify-end gap-2 pt-2">
               <button
                 onClick={() => setConfirmSendReportId(null)}
-                className="px-4 py-2 border border-[#E2EAE3] rounded-lg font-medium cursor-pointer"
+                className="px-4 py-2 border border-[#D7E2D8] dark:border-[#223A2C] text-[#0C1C12] dark:text-[#ECFDF4] hover:bg-[#FAFDFB] dark:hover:bg-[#15261D] rounded-xl font-medium cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 onClick={() => handleSendEmailConfirmed(confirmSendReportId)}
-                className="px-4 py-2 bg-[#166534] text-white rounded-lg font-medium hover:bg-[#14532D] cursor-pointer"
+                className="px-4 py-2 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl font-semibold cursor-pointer"
               >
                 Send Email &amp; PDF Now
               </button>

@@ -8,9 +8,11 @@ import {
 } from '@vis.gl/react-google-maps';
 import {
   AlertTriangle,
+  ArrowRight,
   CalendarDays,
   CheckCircle2,
   ExternalLink,
+  Home,
   LocateFixed,
   MapPin,
   Navigation,
@@ -31,6 +33,7 @@ import {
   DbUser,
   NavPage,
   TRAVEL_RATE_PER_KM,
+  TravelTripDirection,
   TravelTripItem,
   TravelVerificationMethod,
 } from '../types';
@@ -113,6 +116,8 @@ type ComputeRoutesPromise = ReturnType<typeof google.maps.routes.Route.computeRo
 const ActiveRouteLayer: React.FC<{
   origin: google.maps.LatLngLiteral;
   destinationAddress: string;
+  destinationCoordOverride?: google.maps.LatLngLiteral | null;
+  isReturnHome?: boolean;
   gpsPoints: GpsPoint[];
   currentCoord: google.maps.LatLngLiteral | null;
   onRouteResolved: (metrics: RouteMetrics) => void;
@@ -120,6 +125,8 @@ const ActiveRouteLayer: React.FC<{
 }> = ({
   origin,
   destinationAddress,
+  destinationCoordOverride = null,
+  isReturnHome = false,
   gpsPoints,
   currentCoord,
   onRouteResolved,
@@ -144,14 +151,20 @@ const ActiveRouteLayer: React.FC<{
   const originLat = origin.lat;
   const originLng = origin.lng;
   const destKey = destinationAddress.trim();
+  const overrideLat = destinationCoordOverride?.lat ?? null;
+  const overrideLng = destinationCoordOverride?.lng ?? null;
 
   useEffect(() => {
-    if (!routesLib || !map || !destKey) {
+    const hasCoordOverride = overrideLat !== null && overrideLng !== null;
+    if (!routesLib || !map || (!destKey && !hasCoordOverride)) {
       polylinesRef.current.forEach((p) => p.setMap(null));
       return;
     }
 
-    const requestKey = `${originLat.toFixed(5)},${originLng.toFixed(5)}->${destKey}:DRIVING`;
+    const requestDestKey = hasCoordOverride
+      ? `${overrideLat.toFixed(5)},${overrideLng.toFixed(5)}`
+      : destKey;
+    const requestKey = `${originLat.toFixed(5)},${originLng.toFixed(5)}->${requestDestKey}:DRIVING`;
     if (lastFetchedKeyRef.current === requestKey) {
       polylinesRef.current.forEach((p) => {
         if (p.getMap() !== map) p.setMap(map);
@@ -172,7 +185,7 @@ const ActiveRouteLayer: React.FC<{
 
       const request: google.maps.routes.ComputeRoutesRequest = {
         origin: { lat: originLat, lng: originLng },
-        destination: destKey,
+        destination: hasCoordOverride ? { lat: overrideLat, lng: overrideLng } : destKey,
         travelMode: 'DRIVING',
         fields: ['path', 'distanceMeters', 'durationMillis', 'viewport'],
       };
@@ -251,7 +264,7 @@ const ActiveRouteLayer: React.FC<{
     return () => {
       cancelled = true;
     };
-  }, [routesLib, map, originLat, originLng, destKey]);
+  }, [routesLib, map, originLat, originLng, destKey, overrideLat, overrideLng]);
 
   // Draw live GPS breadcrumb path in amber so rider sees tracked trail
   useEffect(() => {
@@ -289,7 +302,7 @@ const ActiveRouteLayer: React.FC<{
 
   return (
     <>
-      <AdvancedMarker position={origin} title="Home / Ride Start">
+      <AdvancedMarker position={origin} title={isReturnHome ? 'Event Venue (Return Start)' : 'Home / Ride Start'}>
         <Pin background="#0F3D22" borderColor="#FFFFFF" glyphColor="#FDE047" />
       </AdvancedMarker>
       {currentCoord && (
@@ -297,8 +310,11 @@ const ActiveRouteLayer: React.FC<{
           <Pin background="#EAB308" borderColor="#111C14" glyphColor="#111C14" />
         </AdvancedMarker>
       )}
-      {destMarkerCoord && (
-        <AdvancedMarker position={destMarkerCoord} title={destinationAddress}>
+      {(destMarkerCoord || destinationCoordOverride) && (
+        <AdvancedMarker
+          position={destMarkerCoord || destinationCoordOverride!}
+          title={isReturnHome ? 'Home Destination' : destinationAddress}
+        >
           <Pin background="#16A34A" borderColor="#FFFFFF" glyphColor="#FFFFFF" />
         </AdvancedMarker>
       )}
@@ -324,15 +340,16 @@ export const TravelEventLauncherPanel: React.FC<TravelEventLauncherPanelProps> =
   compactSingleEvent = null,
 }) => {
   const todayIso = getTodayIsoLocal();
-  const [startingEventId, setStartingEventId] = useState<string | null>(null);
+  const [startingTripKey, setStartingTripKey] = useState<string | null>(null);
   const [endingTrip, setEndingTrip] = useState(false);
   const [gpsActive, setGpsActive] = useState(false);
   const [gpsError, setGpsError] = useState<string | null>(null);
   const [gpsBlockedByPolicy, setGpsBlockedByPolicy] = useState(false);
-  const [lastAttemptedEvent, setLastAttemptedEvent] = useState<BtlEvent | null>(null);
+  const [lastAttemptedTrip, setLastAttemptedTrip] = useState<{ event: BtlEvent; direction: TravelTripDirection } | null>(null);
   const [routeError, setRouteError] = useState<string | null>(null);
   const [completionReceipt, setCompletionReceipt] = useState<{
     eventName: string;
+    tripDirection: TravelTripDirection;
     trackedDistanceKm: number;
     allowanceAmountInr: number;
     method: TravelVerificationMethod;
@@ -508,11 +525,11 @@ export const TravelEventLauncherPanel: React.FC<TravelEventLauncherPanelProps> =
     }
   };
 
-  const handleStartToEvent = async (ev: BtlEvent) => {
+  const handleStartTrip = async (ev: BtlEvent, direction: TravelTripDirection = 'TO_EVENT') => {
     setCompletionReceipt(null);
     setGpsError(null);
     setGpsBlockedByPolicy(false);
-    setLastAttemptedEvent(ev);
+    setLastAttemptedTrip({ event: ev, direction });
     setRouteError(null);
 
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
@@ -520,13 +537,15 @@ export const TravelEventLauncherPanel: React.FC<TravelEventLauncherPanelProps> =
       return;
     }
 
-    setStartingEventId(ev.id);
+    setStartingTripKey(`${ev.id}:${direction}`);
     try {
       const pos = await acquireCurrentPosition();
 
       const created = await startTravelTripFs(currentUser, ev, {
         startLat: pos.coords.latitude,
         startLng: pos.coords.longitude,
+        tripDirection: direction,
+        notes: direction === 'TO_HOME' ? 'Return ride from event venue back home' : 'Commute from home to event venue',
       });
 
       const startPt: GpsPoint = {
@@ -541,7 +560,7 @@ export const TravelEventLauncherPanel: React.FC<TravelEventLauncherPanelProps> =
         gpsTrackedKm: 0,
         routeDistanceKm: null,
       });
-      setLastAttemptedEvent(null);
+      setLastAttemptedTrip(null);
     } catch (err: any) {
       const rawMsg = String(err?.message || '').toLowerCase();
       const policyDenied =
@@ -564,7 +583,7 @@ export const TravelEventLauncherPanel: React.FC<TravelEventLauncherPanelProps> =
         );
       }
     } finally {
-      setStartingEventId(null);
+      setStartingTripKey(null);
     }
   };
 
@@ -687,6 +706,7 @@ export const TravelEventLauncherPanel: React.FC<TravelEventLauncherPanelProps> =
       clearStoredRide(activeTrip.id);
       setCompletionReceipt({
         eventName: activeTrip.eventName,
+        tripDirection: activeTrip.tripDirection === 'TO_HOME' ? 'TO_HOME' : 'TO_EVENT',
         trackedDistanceKm: result.trackedDistanceKm,
         allowanceAmountInr: result.allowanceAmountInr,
         method: verificationMethod,
@@ -722,12 +742,34 @@ export const TravelEventLauncherPanel: React.FC<TravelEventLauncherPanelProps> =
     return events.some((e) => e.status !== 'CANCELLED' && isEventScheduledForDate(e, todayIso));
   }, [events, todayIso, compactSingleEvent]);
 
+  const isActiveReturnHome = activeTrip?.tripDirection === 'TO_HOME';
   const activeTripEvent = activeTrip
     ? events.find((e) => e.id === activeTrip.eventId) || null
     : null;
-  const activeDestination = activeTripEvent
+
+  const priorOutboundHomeCoord = useMemo(() => {
+    if (!activeTrip || !isActiveReturnHome) return null;
+    const match = trips.find(
+      (t) =>
+        t.eventId === activeTrip.eventId &&
+        t.tripDirection !== 'TO_HOME' &&
+        t.status === 'COMPLETED' &&
+        (t.userId === currentUser.uid ||
+          t.userName.trim().toLowerCase() === currentUser.name.trim().toLowerCase()) &&
+        typeof t.startLat === 'number' &&
+        typeof t.startLng === 'number'
+    );
+    return match ? { lat: match.startLat, lng: match.startLng } : null;
+  }, [activeTrip, isActiveReturnHome, trips, currentUser.uid, currentUser.name]);
+
+  const activeDestination = isActiveReturnHome
+    ? priorOutboundHomeCoord
+      ? `Home (${priorOutboundHomeCoord.lat.toFixed(4)}, ${priorOutboundHomeCoord.lng.toFixed(4)})`
+      : 'Return Home'
+    : activeTripEvent
     ? formatDestinationQuery(activeTripEvent)
     : activeTrip?.eventLocation || '';
+
   const latestPoint = gpsPoints[gpsPoints.length - 1] || null;
   const currentCoord = latestPoint ? { lat: latestPoint.lat, lng: latestPoint.lng } : null;
   const startCoord = activeTrip ? { lat: activeTrip.startLat, lng: activeTrip.startLng } : null;
@@ -739,35 +781,41 @@ export const TravelEventLauncherPanel: React.FC<TravelEventLauncherPanelProps> =
   const mapsConfigured = isMapsApiKeyConfigured();
 
   const googleMapsNavUrl = activeTrip
-    ? `https://www.google.com/maps/dir/?api=1&origin=${activeTrip.startLat},${activeTrip.startLng}&destination=${encodeURIComponent(
-        activeDestination
-      )}&travelmode=driving`
+    ? isActiveReturnHome && priorOutboundHomeCoord
+      ? `https://www.google.com/maps/dir/?api=1&origin=${activeTrip.startLat},${activeTrip.startLng}&destination=${priorOutboundHomeCoord.lat},${priorOutboundHomeCoord.lng}&travelmode=driving`
+      : isActiveReturnHome
+      ? `https://www.google.com/maps/search/?api=1&query=${activeTrip.startLat},${activeTrip.startLng}`
+      : `https://www.google.com/maps/dir/?api=1&origin=${activeTrip.startLat},${activeTrip.startLng}&destination=${encodeURIComponent(
+          activeDestination
+        )}&travelmode=driving`
     : '#';
 
   return (
-    <div className="bg-white border border-[#E2EAE3] rounded-xl overflow-hidden text-xs">
+    <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl overflow-hidden text-xs">
       {/* Header */}
-      <div className="px-4 sm:px-5 py-3.5 border-b border-[#E2EAE3] flex flex-wrap items-center justify-between gap-2 bg-[#FAFDFB]">
+      <div className="px-4 sm:px-5 py-3.5 border-b border-[#D7E2D8] dark:border-[#1F3528] flex flex-wrap items-center justify-between gap-2 bg-[#FAFDFB] dark:bg-[#122219]">
         <div className="flex items-center gap-2">
-          <Navigation className="w-4 h-4 text-[#166534] shrink-0" />
-          <h3 className="text-sm font-semibold text-[#111C14]">
+          <Navigation className="w-4 h-4 text-[#0D6E47] dark:text-[#34D399] shrink-0" />
+          <h3 className="font-display text-sm font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
             {title ||
               (activeTrip
-                ? 'Active Ride to Event · Live GPS Tracking'
+                ? isActiveReturnHome
+                  ? 'Active Return Ride Home · Live GPS Tracking'
+                  : 'Active Ride to Event · Live GPS Tracking'
                 : isShowingTodayExact
-                ? "Today's Events · Travel & Route"
-                : 'Scheduled Events · Travel & Route')}
+                ? "Today's Events · Round-Trip Travel & Route"
+                : 'Scheduled Events · Round-Trip Travel & Route')}
           </h3>
         </div>
         <div className="flex items-center gap-2 font-mono text-[11px]">
-          <span className="px-2 py-0.5 border border-[#DCE5DD] rounded bg-white text-[#166534] font-semibold">
+          <span className="px-2.5 py-0.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-md bg-white dark:bg-[#0F1C15] text-[#0D6E47] dark:text-[#34D399] font-semibold">
             INR {TRAVEL_RATE_PER_KM} / km
           </span>
           <span
-            className={`px-2 py-0.5 border rounded font-semibold ${
+            className={`px-2.5 py-0.5 border rounded-md font-semibold ${
               gpsActive
-                ? 'border-[#BBF7D0] bg-[#DCFCE7] text-[#166534]'
-                : 'border-[#E2EAE3] bg-[#F8FAF8] text-[#526658]'
+                ? 'border-[#BBF7D0] dark:border-[#1F3D2C] bg-[#DCFCE7] dark:bg-[#13291E] text-[#0D6E47] dark:text-[#34D399]'
+                : 'border-[#D7E2D8] dark:border-[#223A2C] bg-[#F8FAF8] dark:bg-[#15261D] text-[#425B4B] dark:text-[#A6C0B0]'
             }`}
           >
             {gpsActive ? 'GPS ON' : 'GPS OFF'}
@@ -777,15 +825,17 @@ export const TravelEventLauncherPanel: React.FC<TravelEventLauncherPanelProps> =
 
       {/* Completion Receipt */}
       {completionReceipt && (
-        <div className="mx-4 mt-4 p-4 rounded-xl border border-[#BBF7D0] bg-[#F0F7F2] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="mx-4 mt-4 p-4 rounded-xl border border-[#BBF7D0] dark:border-[#1F3D2C] bg-[#F0F7F2] dark:bg-[#13291E] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start gap-2.5">
-            <CheckCircle2 className="w-4 h-4 text-[#166534] mt-0.5 shrink-0" />
+            <CheckCircle2 className="w-4 h-4 text-[#0D6E47] dark:text-[#34D399] mt-0.5 shrink-0" />
             <div>
-              <div className="font-semibold text-[#111C14] text-xs sm:text-sm">
-                Reached Event · GPS Location Turned Off
+              <div className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4] text-xs sm:text-sm">
+                {completionReceipt.tripDirection === 'TO_HOME'
+                  ? 'Reached Home · GPS Location Turned Off'
+                  : 'Reached Event · GPS Location Turned Off'}
               </div>
-              <div className="text-[#166534] font-mono tabular-nums mt-0.5">
-                {completionReceipt.eventName}:{' '}
+              <div className="text-[#0D6E47] dark:text-[#34D399] font-mono tabular-nums mt-0.5">
+                {completionReceipt.eventName} ({completionReceipt.tripDirection === 'TO_HOME' ? 'Event → Home' : 'Home → Event'}):{' '}
                 <strong>{completionReceipt.trackedDistanceKm.toFixed(2)} km</strong> × INR{' '}
                 {TRAVEL_RATE_PER_KM}/km ={' '}
                 <strong>INR {completionReceipt.allowanceAmountInr.toFixed(2)}</strong>
@@ -795,7 +845,7 @@ export const TravelEventLauncherPanel: React.FC<TravelEventLauncherPanelProps> =
           <button
             type="button"
             onClick={() => setCompletionReceipt(null)}
-            className="self-end sm:self-center p-1.5 rounded-lg border border-[#BBF7D0] bg-white text-[#166534] cursor-pointer"
+            className="self-end sm:self-center p-1.5 rounded-lg border border-[#BBF7D0] dark:border-[#1F3D2C] bg-white dark:bg-[#0F1C15] text-[#0D6E47] dark:text-[#34D399] cursor-pointer"
             aria-label="Dismiss travel receipt"
           >
             <X className="w-3.5 h-3.5" />
@@ -804,7 +854,7 @@ export const TravelEventLauncherPanel: React.FC<TravelEventLauncherPanelProps> =
       )}
 
       {gpsError && (
-        <div className="mx-4 mt-4 p-3.5 rounded-lg border border-[#FECACA] bg-[#FEF2F2] text-[#991B1B] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="mx-4 mt-4 p-3.5 rounded-xl border border-[#FECACA] dark:border-[#7F1D1D] bg-[#FEF2F2] dark:bg-[#2A1215] text-[#991B1B] dark:text-[#FCA5A5] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start gap-2">
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
             <span>{gpsError}</span>
@@ -815,18 +865,18 @@ export const TravelEventLauncherPanel: React.FC<TravelEventLauncherPanelProps> =
                 href={window.location.href}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#166534] text-white rounded-md font-medium hover:bg-[#14532D] whitespace-nowrap"
+                className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#0D6E47] dark:bg-[#10B981] text-white dark:text-[#04120B] rounded-lg font-medium hover:bg-[#095436] dark:hover:bg-[#059669] whitespace-nowrap"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
                 Open in Browser Tab
               </a>
             )}
-            {lastAttemptedEvent && !activeTrip && (
+            {lastAttemptedTrip && !activeTrip && (
               <button
                 type="button"
-                onClick={() => handleStartToEvent(lastAttemptedEvent)}
-                disabled={Boolean(startingEventId)}
-                className="min-h-[36px] px-3 py-1.5 border border-[#FCA5A5] bg-white text-[#991B1B] rounded-md font-medium hover:bg-[#FEE2E2] cursor-pointer whitespace-nowrap"
+                onClick={() => handleStartTrip(lastAttemptedTrip.event, lastAttemptedTrip.direction)}
+                disabled={Boolean(startingTripKey)}
+                className="min-h-[36px] px-3 py-1.5 border border-[#FCA5A5] dark:border-[#7F1D1D] bg-white dark:bg-[#0F1C15] text-[#991B1B] dark:text-[#FCA5A5] rounded-lg font-medium hover:bg-[#FEE2E2] dark:hover:bg-[#3A171B] cursor-pointer whitespace-nowrap"
               >
                 Retry Location
               </button>
@@ -838,15 +888,26 @@ export const TravelEventLauncherPanel: React.FC<TravelEventLauncherPanelProps> =
       {/* Active Ride View with Google Map + End Ride */}
       {activeTrip && startCoord ? (
         <div className="p-4 sm:p-5 space-y-4">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 p-3.5 rounded-xl border border-[#BBF7D0] bg-[#F8FCF9]">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 p-3.5 rounded-xl border border-[#BBF7D0] dark:border-[#1F3D2C] bg-[#F8FCF9] dark:bg-[#13291E]">
             <div className="space-y-1 min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="font-mono font-semibold text-[#166534]">{activeTrip.eventCode}</span>
-                <span className="font-semibold text-sm text-[#111C14] truncate">{activeTrip.eventName}</span>
+                <span className="font-mono font-semibold text-[#0D6E47] dark:text-[#34D399]">
+                  {activeTrip.eventCode}
+                </span>
+                <span className="px-2 py-0.5 rounded bg-[#E8F5ED] dark:bg-[#163826] text-[10px] font-semibold text-[#0D6E47] dark:text-[#34D399]">
+                  {isActiveReturnHome ? 'Event → Home' : 'Home → Event'}
+                </span>
+                <span className="font-semibold text-sm text-[#0C1C12] dark:text-[#ECFDF4] truncate">
+                  {activeTrip.eventName}
+                </span>
               </div>
-              <div className="text-[#526658] flex flex-wrap items-center gap-x-2 gap-y-1">
+              <div className="text-[#425B4B] dark:text-[#A6C0B0] flex flex-wrap items-center gap-x-2 gap-y-1">
                 <span className="inline-flex items-center gap-1">
-                  <MapPin className="w-3.5 h-3.5 text-[#166534]" />
+                  {isActiveReturnHome ? (
+                    <Home className="w-3.5 h-3.5 text-[#0D6E47] dark:text-[#34D399]" />
+                  ) : (
+                    <MapPin className="w-3.5 h-3.5 text-[#0D6E47] dark:text-[#34D399]" />
+                  )}
                   {activeDestination}
                 </span>
                 <span aria-hidden="true">·</span>
@@ -871,7 +932,7 @@ export const TravelEventLauncherPanel: React.FC<TravelEventLauncherPanelProps> =
                 href={googleMapsNavUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 border border-[#166534] text-[#166534] bg-white rounded-lg font-medium hover:bg-[#F0F7F2] whitespace-nowrap"
+                className="min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 border border-[#0D6E47] dark:border-[#34D399] text-[#0D6E47] dark:text-[#34D399] bg-white dark:bg-[#0F1C15] rounded-xl font-medium hover:bg-[#F0F7F2] dark:hover:bg-[#15261D] whitespace-nowrap"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
                 Navigate in Google Maps
@@ -880,16 +941,20 @@ export const TravelEventLauncherPanel: React.FC<TravelEventLauncherPanelProps> =
                 type="button"
                 onClick={handleEndRideReached}
                 disabled={endingTrip}
-                className="min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#DC2626] text-white rounded-lg font-semibold hover:bg-[#B91C1C] cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                className="min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#DC2626] text-white rounded-xl font-semibold hover:bg-[#B91C1C] cursor-pointer disabled:opacity-60 whitespace-nowrap"
               >
                 <Square className="w-3.5 h-3.5 fill-current" />
-                {endingTrip ? 'Calculating Distance...' : 'Reached Event · Off Location & End Ride'}
+                {endingTrip
+                  ? 'Calculating Distance...'
+                  : isActiveReturnHome
+                  ? 'Reached Home · Off Location & End Ride'
+                  : 'Reached Event · Off Location & End Ride'}
               </button>
               <button
                 type="button"
                 onClick={handleCancelActiveRide}
                 disabled={endingTrip}
-                className="min-h-[44px] sm:min-h-0 px-3 py-2 border border-[#E2EAE3] bg-white text-[#526658] rounded-lg font-medium hover:bg-[#F3F7F4] cursor-pointer whitespace-nowrap"
+                className="min-h-[44px] sm:min-h-0 px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] bg-white dark:bg-[#0F1C15] text-[#425B4B] dark:text-[#A6C0B0] rounded-xl font-medium hover:bg-[#F3F6F3] dark:hover:bg-[#15261D] cursor-pointer whitespace-nowrap"
               >
                 Cancel
               </button>
@@ -898,58 +963,62 @@ export const TravelEventLauncherPanel: React.FC<TravelEventLauncherPanelProps> =
 
           {/* Live Distance & Allowance Metrics */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="p-3 rounded-lg border border-[#E2EAE3] bg-[#F8FAF8]">
-              <div className="text-[11px] text-[#526658]">Google Route Distance</div>
-              <div className="mt-1 text-base font-bold font-mono tabular-nums text-[#111C14]">
+            <div className="p-3 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] bg-[#F8FAF8] dark:bg-[#122219]">
+              <div className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">Google Route Distance</div>
+              <div className="mt-1 text-base font-bold font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">
                 {routeSummary?.distanceKm !== undefined
                   ? `${routeSummary.distanceKm.toFixed(2)} km`
                   : activeTrip.routeDistanceKm !== null && activeTrip.routeDistanceKm !== undefined
                   ? `${activeTrip.routeDistanceKm.toFixed(2)} km`
+                  : isActiveReturnHome && !priorOutboundHomeCoord
+                  ? 'Live GPS Mode'
                   : 'Calculating...'}
               </div>
               {routeSummary?.durationMins ? (
-                <div className="text-[10px] text-[#6B7F71] font-mono">
+                <div className="text-[10px] text-[#617869] dark:text-[#7C9887] font-mono">
                   Est. {routeSummary.durationMins} mins drive
                 </div>
               ) : null}
             </div>
 
-            <div className="p-3 rounded-lg border border-[#E2EAE3] bg-[#F8FAF8]">
-              <div className="text-[11px] text-[#526658]">Live GPS Traveled</div>
-              <div className="mt-1 text-base font-bold font-mono tabular-nums text-[#166534]">
+            <div className="p-3 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] bg-[#F8FAF8] dark:bg-[#122219]">
+              <div className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">Live GPS Traveled</div>
+              <div className="mt-1 text-base font-bold font-mono tabular-nums text-[#0D6E47] dark:text-[#34D399]">
                 {gpsTrackedKm.toFixed(2)} km
               </div>
-              <div className="text-[10px] text-[#6B7F71] font-mono">
+              <div className="text-[10px] text-[#617869] dark:text-[#7C9887] font-mono">
                 {gpsPoints.length} GPS point{gpsPoints.length === 1 ? '' : 's'}
               </div>
             </div>
 
-            <div className="p-3 rounded-lg border border-[#E2EAE3] bg-[#F8FAF8]">
-              <div className="text-[11px] text-[#526658]">Allowance Rate</div>
-              <div className="mt-1 text-base font-bold font-mono tabular-nums text-[#111C14]">
+            <div className="p-3 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] bg-[#F8FAF8] dark:bg-[#122219]">
+              <div className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">Allowance Rate</div>
+              <div className="mt-1 text-base font-bold font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">
                 INR {TRAVEL_RATE_PER_KM}.00 / km
               </div>
-              <div className="text-[10px] text-[#6B7F71]">Home to Event Venue</div>
+              <div className="text-[10px] text-[#617869] dark:text-[#7C9887]">
+                {isActiveReturnHome ? 'Event Venue to Home' : 'Home to Event Venue'}
+              </div>
             </div>
 
-            <div className="p-3 rounded-lg border border-[#BBF7D0] bg-[#F0F7F2]">
-              <div className="text-[11px] text-[#166534] font-medium">Estimated Allowance</div>
-              <div className="mt-1 text-base font-bold font-mono tabular-nums text-[#166534]">
+            <div className="p-3 rounded-xl border border-[#BBF7D0] dark:border-[#1F3D2C] bg-[#F0F7F2] dark:bg-[#13291E]">
+              <div className="text-[11px] text-[#0D6E47] dark:text-[#34D399] font-medium">Estimated Allowance</div>
+              <div className="mt-1 text-base font-bold font-mono tabular-nums text-[#0D6E47] dark:text-[#34D399]">
                 INR {estimatedAllowance}
               </div>
-              <div className="text-[10px] text-[#526658]">Finalized on End Ride</div>
+              <div className="text-[10px] text-[#425B4B] dark:text-[#A6C0B0]">Finalized on End Ride</div>
             </div>
           </div>
 
           {routeError && (
-            <div className="p-2.5 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] text-[#92400E] text-[11px]">
+            <div className="p-2.5 rounded-xl border border-[#FDE68A] dark:border-[#92400E] bg-[#FFFBEB] dark:bg-[#241A08] text-[#92400E] dark:text-[#FDE68A] text-[11px]">
               {routeError} — GPS distance tracking continues normally.
             </div>
           )}
 
           {/* Embedded Google Map */}
           {mapsConfigured ? (
-            <div className="h-64 sm:h-80 w-full rounded-xl overflow-hidden border border-[#E2EAE3]">
+            <div className="h-64 sm:h-80 w-full rounded-xl overflow-hidden border border-[#D7E2D8] dark:border-[#1F3528]">
               <GoogleMap
                 defaultCenter={currentCoord || startCoord}
                 defaultZoom={13}
@@ -961,7 +1030,9 @@ export const TravelEventLauncherPanel: React.FC<TravelEventLauncherPanelProps> =
               >
                 <ActiveRouteLayer
                   origin={startCoord}
-                  destinationAddress={activeDestination}
+                  destinationAddress={isActiveReturnHome ? '' : activeDestination}
+                  destinationCoordOverride={isActiveReturnHome ? priorOutboundHomeCoord : null}
+                  isReturnHome={isActiveReturnHome}
                   gpsPoints={gpsPoints}
                   currentCoord={currentCoord}
                   onRouteResolved={handleRouteResolved}
@@ -970,13 +1041,13 @@ export const TravelEventLauncherPanel: React.FC<TravelEventLauncherPanelProps> =
               </GoogleMap>
             </div>
           ) : (
-            <div className="p-4 rounded-xl border border-[#E2EAE3] bg-[#F8FAF8] text-[#526658] flex items-center justify-between gap-3">
+            <div className="p-4 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] bg-[#F8FAF8] dark:bg-[#122219] text-[#425B4B] dark:text-[#A6C0B0] flex items-center justify-between gap-3">
               <span>Google Maps preview unavailable; live GPS distance tracking is active.</span>
               <a
                 href={googleMapsNavUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="px-3 py-1.5 bg-[#166534] text-white rounded-lg font-medium whitespace-nowrap"
+                className="px-3 py-1.5 bg-[#0D6E47] dark:bg-[#10B981] text-white dark:text-[#04120B] rounded-lg font-medium whitespace-nowrap"
               >
                 Open Maps
               </a>
@@ -984,75 +1055,95 @@ export const TravelEventLauncherPanel: React.FC<TravelEventLauncherPanelProps> =
           )}
         </div>
       ) : (
-        /* Event Cards with "Start to Event" Button */
+        /* Event Cards with "Start to Event" and "Go Back Home" Buttons */
         <div className="p-4">
           {todayAndScheduledEvents.length === 0 ? (
-            <div className="p-4 bg-[#F8FAF8] border border-[#E2EAE3] rounded-lg text-[#526658]">
+            <div className="p-4 bg-[#F8FAF8] dark:bg-[#122219] border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl text-[#425B4B] dark:text-[#A6C0B0]">
               No active events scheduled yet.
             </div>
           ) : (
             <div className={`grid grid-cols-1 ${compactSingleEvent ? '' : 'md:grid-cols-2'} gap-3`}>
               {todayAndScheduledEvents.map((ev) => {
                 const isToday = isEventScheduledForDate(ev, todayIso);
-                const myCompletedTrip = trips.find(
+                const myEventTrips = trips.filter(
                   (t) =>
                     t.eventId === ev.id &&
                     t.status === 'COMPLETED' &&
                     (t.userId === currentUser.uid ||
                       t.userName.trim().toLowerCase() === currentUser.name.trim().toLowerCase())
                 );
-                const isStarting = startingEventId === ev.id;
+                const toEventKm = myEventTrips
+                  .filter((t) => t.tripDirection !== 'TO_HOME')
+                  .reduce((s, t) => s + Number(t.trackedDistanceKm || 0), 0);
+                const toHomeKm = myEventTrips
+                  .filter((t) => t.tripDirection === 'TO_HOME')
+                  .reduce((s, t) => s + Number(t.trackedDistanceKm || 0), 0);
+                const totalEvAllowance = myEventTrips.reduce(
+                  (s, t) => s + Number(t.allowanceAmountInr || 0),
+                  0
+                );
+                const isStartingOut = startingTripKey === `${ev.id}:TO_EVENT`;
+                const isStartingHome = startingTripKey === `${ev.id}:TO_HOME`;
 
                 return (
                   <div
                     key={ev.id}
-                    className={`p-3.5 sm:p-4 rounded-xl border flex flex-col justify-between gap-3 ${
-                      isToday ? 'border-[#BBF7D0] bg-[#F8FCF9]' : 'border-[#E2EAE3] bg-white'
+                    className={`p-3.5 sm:p-4 rounded-xl border flex flex-col justify-between gap-3 transition-colors ${
+                      isToday
+                        ? 'border-[#BBF7D0] dark:border-[#1F3D2C] bg-[#F8FCF9] dark:bg-[#13291E]'
+                        : 'border-[#D7E2D8] dark:border-[#1F3528] bg-white dark:bg-[#122219]'
                     }`}
                   >
                     <div className="space-y-1">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono font-semibold text-[#166534]">
+                        <span className="font-mono font-semibold text-[#0D6E47] dark:text-[#34D399]">
                           {ev.fmNumber || ev.smNumber ? `FM ${ev.fmNumber || ev.smNumber}` : ev.eventCode}
                         </span>
-                        <span className="font-mono text-[11px] text-[#526658]">
+                        <span className="font-mono text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">
                           {isToday ? 'Today · ' : ''}
                           {ev.eventDate}
                           {ev.endDate && ev.endDate !== ev.eventDate ? ` – ${ev.endDate}` : ''}
                         </span>
                       </div>
-                      <div className="text-sm font-semibold text-[#111C14]">{ev.name}</div>
-                      <div className="text-[#526658] flex items-center gap-1.5">
-                        <MapPin className="w-3.5 h-3.5 text-[#166534] shrink-0" />
+                      <div className="font-display text-sm font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
+                        {ev.name}
+                      </div>
+                      <div className="text-[#425B4B] dark:text-[#A6C0B0] flex items-center gap-1.5">
+                        <MapPin className="w-3.5 h-3.5 text-[#0D6E47] dark:text-[#34D399] shrink-0" />
                         <span className="truncate">{formatDestinationQuery(ev)}</span>
                       </div>
-                      {myCompletedTrip && (
-                        <div className="mt-1.5 px-2.5 py-1.5 rounded-lg border border-[#BBF7D0] bg-white text-[11px] font-mono tabular-nums text-[#166534]">
-                          Logged: {myCompletedTrip.trackedDistanceKm.toFixed(2)} km · INR{' '}
-                          {myCompletedTrip.allowanceAmountInr.toFixed(2)}
+                      {myEventTrips.length > 0 && (
+                        <div className="mt-1.5 px-2.5 py-1.5 rounded-lg border border-[#BBF7D0] dark:border-[#1F3D2C] bg-white dark:bg-[#0F1C15] text-[11px] font-mono tabular-nums text-[#0D6E47] dark:text-[#34D399]">
+                          To Event: {toEventKm.toFixed(2)} km · To Home: {toHomeKm.toFixed(2)} km · INR{' '}
+                          {totalEvAllowance.toFixed(2)}
                         </div>
                       )}
                     </div>
 
-                    <div className="flex items-center gap-2 pt-2 border-t border-[#E2EAE3]">
+                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#D7E2D8] dark:border-[#1F3528]">
                       <button
                         type="button"
-                        onClick={() => handleStartToEvent(ev)}
-                        disabled={Boolean(startingEventId)}
-                        className="flex-1 min-h-[44px] sm:min-h-0 flex items-center justify-center gap-1.5 px-3.5 py-2 bg-[#166534] text-white rounded-lg font-semibold hover:bg-[#14532D] cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                        onClick={() => handleStartTrip(ev, 'TO_EVENT')}
+                        disabled={Boolean(startingTripKey)}
+                        className="flex-1 min-h-[44px] sm:min-h-0 flex items-center justify-center gap-1.5 px-3 py-2 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl font-semibold cursor-pointer disabled:opacity-60 whitespace-nowrap transition-colors"
                       >
                         <LocateFixed className="w-3.5 h-3.5" />
-                        {isStarting
-                          ? 'Turning On Location...'
-                          : myCompletedTrip
-                          ? 'Start Another Trip'
-                          : 'Start to Event'}
+                        {isStartingOut ? 'GPS Starting...' : 'Start to Event'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleStartTrip(ev, 'TO_HOME')}
+                        disabled={Boolean(startingTripKey)}
+                        className="flex-1 min-h-[44px] sm:min-h-0 flex items-center justify-center gap-1.5 px-3 py-2 border border-[#0D6E47] dark:border-[#34D399] bg-white dark:bg-[#0F1C15] text-[#0D6E47] dark:text-[#34D399] hover:bg-[#F0F7F2] dark:hover:bg-[#15261D] rounded-xl font-semibold cursor-pointer disabled:opacity-60 whitespace-nowrap transition-colors"
+                      >
+                        <Home className="w-3.5 h-3.5" />
+                        {isStartingHome ? 'GPS Starting...' : 'Go Back Home'}
                       </button>
                       {onNavigate && !compactSingleEvent && (
                         <button
                           type="button"
                           onClick={() => onNavigate('event-details', ev.id)}
-                          className="min-h-[44px] sm:min-h-0 px-3 py-2 border border-[#E2EAE3] bg-white text-[#111C14] rounded-lg font-medium hover:bg-[#F3F7F4] cursor-pointer whitespace-nowrap"
+                          className="min-h-[44px] sm:min-h-0 px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] bg-white dark:bg-[#0F1C15] text-[#0C1C12] dark:text-[#ECFDF4] rounded-xl font-medium hover:bg-[#F3F6F3] dark:hover:bg-[#15261D] cursor-pointer whitespace-nowrap transition-colors"
                         >
                           Open
                         </button>
@@ -1088,53 +1179,57 @@ export const TravelAllowanceLedger: React.FC<TravelAllowanceLedgerProps> = ({
   const totalAllowance = completedTrips.reduce((sum, t) => sum + Number(t.allowanceAmountInr || 0), 0);
 
   return (
-    <div className="bg-white border border-[#E2EAE3] rounded-xl overflow-hidden text-xs">
-      <div className="px-4 sm:px-5 py-3.5 border-b border-[#E2EAE3] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+    <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl overflow-hidden text-xs">
+      <div className="px-4 sm:px-5 py-3.5 border-b border-[#D7E2D8] dark:border-[#1F3528] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <RouteIcon className="w-4 h-4 text-[#166534] shrink-0" />
-          <h3 className="text-sm font-semibold text-[#111C14]">
+          <RouteIcon className="w-4 h-4 text-[#0D6E47] dark:text-[#34D399] shrink-0" />
+          <h3 className="font-display text-sm font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
             {title} ({completedTrips.length})
           </h3>
         </div>
         <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums text-[11px]">
           {activeTrips.length > 0 && (
-            <span className="text-[#92400E] font-semibold">
+            <span className="text-[#92400E] dark:text-[#FACC15] font-semibold">
               {activeTrips.length} En Route
             </span>
           )}
-          <span className="text-[#526658]">{totalKm.toFixed(2)} km total</span>
-          <span className="font-bold text-[#166534]">
+          <span className="text-[#425B4B] dark:text-[#A6C0B0]">{totalKm.toFixed(2)} km total</span>
+          <span className="font-bold text-[#0D6E47] dark:text-[#34D399]">
             Total: INR {totalAllowance.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
           </span>
         </div>
       </div>
 
       {trips.length === 0 ? (
-        <div className="p-6 text-[#526658] flex items-center gap-2">
-          <CalendarDays className="w-4 h-4 text-[#6B7F71]" />
+        <div className="p-6 text-[#425B4B] dark:text-[#A6C0B0] flex items-center gap-2">
+          <CalendarDays className="w-4 h-4 text-[#617869] dark:text-[#7C9887]" />
           <span>{emptyText}</span>
         </div>
       ) : (
         <>
           {/* Mobile Cards */}
-          <div className="md:hidden divide-y divide-[#E2EAE3]">
+          <div className="md:hidden divide-y divide-[#D7E2D8] dark:divide-[#1F3528]">
             {trips.slice(0, 20).map((t) => (
               <div
                 key={t.id}
                 onClick={() => onOpenEvent?.(t.eventId)}
-                className={`p-3.5 space-y-1.5 ${onOpenEvent ? 'cursor-pointer active:bg-[#F8FAF8]' : ''}`}
+                className={`p-3.5 space-y-1.5 ${
+                  onOpenEvent ? 'cursor-pointer active:bg-[#F8FAF8] dark:active:bg-[#15261D]' : ''
+                }`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="font-semibold text-[#111C14] truncate">
+                    <div className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4] truncate">
                       {t.userName} ·{' '}
-                      <span className="text-[#526658] font-normal">
+                      <span className="text-[#425B4B] dark:text-[#A6C0B0] font-normal">
                         {t.userTier === 'Full-Timer' ? 'Marketing Executive' : 'Intern'}
                       </span>
                     </div>
-                    <div className="text-[11px] text-[#6B7F71] truncate">{t.eventName}</div>
+                    <div className="text-[11px] text-[#617869] dark:text-[#7C9887] truncate">
+                      {t.tripDirection === 'TO_HOME' ? 'Event → Home' : 'Home → Event'} · {t.eventName}
+                    </div>
                   </div>
-                  <span className="font-mono tabular-nums font-bold text-[#166534] shrink-0">
+                  <span className="font-mono tabular-nums font-bold text-[#0D6E47] dark:text-[#34D399] shrink-0">
                     {t.status === 'IN_PROGRESS'
                       ? 'En Route'
                       : t.status === 'CANCELLED'
@@ -1142,7 +1237,7 @@ export const TravelAllowanceLedger: React.FC<TravelAllowanceLedgerProps> = ({
                       : `INR ${t.allowanceAmountInr.toFixed(2)}`}
                   </span>
                 </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-[#526658]">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-[#425B4B] dark:text-[#A6C0B0]">
                   <span>
                     {t.trackedDistanceKm.toFixed(2)} km × INR {t.ratePerKm}/km
                   </span>
@@ -1155,10 +1250,10 @@ export const TravelAllowanceLedger: React.FC<TravelAllowanceLedgerProps> = ({
           {/* Desktop Table */}
           <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left">
-              <thead className="bg-[#F8FAF8] text-[#526658] border-b border-[#E2EAE3]">
+              <thead className="bg-[#F8FAF8] dark:bg-[#122219] text-[#425B4B] dark:text-[#A6C0B0] border-b border-[#D7E2D8] dark:border-[#1F3528]">
                 <tr>
                   <th className="py-2.5 px-4 font-medium">Team Member</th>
-                  <th className="py-2.5 px-3 font-medium">Event &amp; Venue</th>
+                  <th className="py-2.5 px-3 font-medium">Event &amp; Direction</th>
                   <th className="py-2.5 px-3 font-medium">Date</th>
                   <th className="py-2.5 px-3 font-medium">Status</th>
                   <th className="py-2.5 px-3 font-medium text-right">Distance (km)</th>
@@ -1166,46 +1261,57 @@ export const TravelAllowanceLedger: React.FC<TravelAllowanceLedgerProps> = ({
                   <th className="py-2.5 px-4 font-medium text-right">Total Allowance</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E2EAE3]">
+              <tbody className="divide-y divide-[#D7E2D8] dark:divide-[#1F3528]">
                 {trips.slice(0, 25).map((t) => (
                   <tr
                     key={t.id}
                     onClick={() => onOpenEvent?.(t.eventId)}
-                    className={onOpenEvent ? 'hover:bg-[#F8FAF8] cursor-pointer' : ''}
+                    className={
+                      onOpenEvent ? 'hover:bg-[#F8FAF8] dark:hover:bg-[#15261D] cursor-pointer transition-colors' : ''
+                    }
                   >
                     <td className="py-2.5 px-4">
-                      <div className="font-medium text-[#111C14]">{t.userName}</div>
-                      <div className="text-[11px] text-[#6B7F71]">
+                      <div className="font-medium text-[#0C1C12] dark:text-[#ECFDF4]">{t.userName}</div>
+                      <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">
                         {t.userTier === 'Full-Timer' ? 'Marketing Executive' : 'Intern'}
                       </div>
                     </td>
                     <td className="py-2.5 px-3">
-                      <div className="font-medium text-[#111C14]">{t.eventName}</div>
-                      <div className="text-[11px] text-[#6B7F71] truncate max-w-[240px]">
+                      <div className="flex items-center gap-1.5 font-medium text-[#0C1C12] dark:text-[#ECFDF4]">
+                        <span>{t.eventName}</span>
+                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#E8F5ED] dark:bg-[#163826] text-[10px] font-mono text-[#0D6E47] dark:text-[#34D399]">
+                          {t.tripDirection === 'TO_HOME' ? 'Event' : 'Home'}
+                          <ArrowRight className="w-2.5 h-2.5" />
+                          {t.tripDirection === 'TO_HOME' ? 'Home' : 'Event'}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-[#617869] dark:text-[#7C9887] truncate max-w-[240px]">
                         {t.eventLocation}
                       </div>
                     </td>
-                    <td className="py-2.5 px-3 font-mono tabular-nums text-[#526658]">{t.tripDate}</td>
+                    <td className="py-2.5 px-3 font-mono tabular-nums text-[#425B4B] dark:text-[#A6C0B0]">
+                      {t.tripDate}
+                    </td>
                     <td className="py-2.5 px-3 font-mono text-[11px]">
                       <span
                         className={
                           t.status === 'COMPLETED'
-                            ? 'text-[#166534] font-semibold'
+                            ? 'text-[#0D6E47] dark:text-[#34D399] font-semibold'
                             : t.status === 'IN_PROGRESS'
-                            ? 'text-[#92400E] font-semibold'
-                            : 'text-[#6B7F71]'
+                            ? 'text-[#92400E] dark:text-[#FACC15] font-semibold'
+                            : 'text-[#617869] dark:text-[#7C9887]'
                         }
                       >
                         {t.status}
                       </span>
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#111C14]">
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">
                       {t.trackedDistanceKm.toFixed(2)} km
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#526658]">
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#425B4B] dark:text-[#A6C0B0]">
                       INR {t.ratePerKm}/km
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold text-[#166534]">
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold text-[#0D6E47] dark:text-[#34D399]">
                       INR {t.allowanceAmountInr.toFixed(2)}
                     </td>
                   </tr>

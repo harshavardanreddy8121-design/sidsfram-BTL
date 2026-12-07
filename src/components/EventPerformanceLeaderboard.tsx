@@ -375,12 +375,14 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
   const topThree = rankedMembers.slice(0, 3);
 
   return (
-    <div className="bg-white border border-[#E2EAE3] rounded-xl overflow-hidden text-xs">
+    <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl overflow-hidden text-xs">
       {/* Header Toolbar */}
-      <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-[#E2EAE3] flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+      <div className="px-4 sm:px-5 py-4 border-b border-[#D7E2D8] dark:border-[#1F3528] flex flex-col xl:flex-row xl:items-center justify-between gap-3">
         <div className="space-y-0.5">
-          <h3 className="text-sm font-semibold text-[#111C14]">Event Performance Leaderboard</h3>
-          <div className="text-[11px] text-[#526658]">
+          <h3 className="font-display text-sm font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
+            Event Performance Leaderboard
+          </h3>
+          <div className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">
             {scope === 'week' ? activeWeekLabel || 'Current Week' : 'All Recorded Events'}
             {' · '}
             <span className="font-mono tabular-nums">{rankedMembers.length}</span> team member(s) ranked
@@ -389,7 +391,7 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
 
         <div className="flex flex-wrap items-center gap-2">
           {/* Scope Switcher */}
-          <div className="flex items-center gap-0.5 p-1 bg-[#EAEFEA] rounded-lg max-w-full overflow-x-auto">
+          <div className="flex items-center gap-0.5 p-1 bg-[#EAEFEA] dark:bg-[#122219] border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl max-w-full overflow-x-auto">
             {(
               [
                 { id: 'week', label: 'This Week' },
@@ -400,10 +402,10 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
                 key={opt.id}
                 type="button"
                 onClick={() => setScope(opt.id)}
-                className={`px-2.5 py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`px-2.5 py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   scope === opt.id
-                    ? 'bg-white text-[#166534] shadow-xs font-semibold'
-                    : 'text-[#526658] hover:text-[#111C14]'
+                    ? 'bg-white dark:bg-[#193023] text-[#0D6E47] dark:text-[#34D399] shadow-xs font-semibold'
+                    : 'text-[#425B4B] dark:text-[#A6C0B0] hover:text-[#0C1C12] dark:hover:text-[#ECFDF4]'
                 }`}
               >
                 {opt.label}
@@ -412,7 +414,7 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
           </div>
 
           {/* Tier Filter */}
-          <div className="flex items-center gap-0.5 p-1 bg-[#F3F7F4] rounded-lg max-w-full overflow-x-auto">
+          <div className="flex items-center gap-0.5 p-1 bg-[#F3F6F3] dark:bg-[#122219] border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl max-w-full overflow-x-auto">
             {(
               [
                 { id: 'all', label: 'All Team' },
@@ -424,10 +426,10 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
                 key={opt.id}
                 type="button"
                 onClick={() => setTierFilter(opt.id)}
-                className={`px-2.5 py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`px-2.5 py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   tierFilter === opt.id
-                    ? 'bg-white text-[#166534] shadow-xs font-semibold'
-                    : 'text-[#526658] hover:text-[#111C14]'
+                    ? 'bg-white dark:bg-[#193023] text-[#0D6E47] dark:text-[#34D399] shadow-xs font-semibold'
+                    : 'text-[#425B4B] dark:text-[#A6C0B0] hover:text-[#0C1C12] dark:hover:text-[#ECFDF4]'
                 }`}
               >
                 {opt.label}
@@ -436,7 +438,7 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
           </div>
 
           {/* Sort Criteria */}
-          <div className="flex items-center gap-0.5 p-1 bg-[#F3F7F4] rounded-lg max-w-full overflow-x-auto">
+          <div className="flex items-center gap-0.5 p-1 bg-[#F3F6F3] dark:bg-[#122219] border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl max-w-full overflow-x-auto">
             {(
               [
                 { id: 'overall', label: 'Overall' },
@@ -449,10 +451,10 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
                 key={opt.id}
                 type="button"
                 onClick={() => setSortBy(opt.id)}
-                className={`px-2.5 py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`px-2.5 py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   sortBy === opt.id
-                    ? 'bg-[#166534] text-white font-semibold'
-                    : 'text-[#526658] hover:text-[#111C14]'
+                    ? 'bg-[#0D6E47] dark:bg-[#10B981] text-white dark:text-[#04120B] font-semibold'
+                    : 'text-[#425B4B] dark:text-[#A6C0B0] hover:text-[#0C1C12] dark:hover:text-[#ECFDF4]'
                 }`}
               >
                 {opt.label}
@@ -463,8 +465,8 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
       </div>
 
       {rankedMembers.length === 0 ? (
-        <div className="p-8 text-center text-[#526658] space-y-2">
-          <Users className="w-6 h-6 text-[#6B7F71] mx-auto" />
+        <div className="p-8 text-center text-[#425B4B] dark:text-[#A6C0B0] space-y-2">
+          <Users className="w-6 h-6 text-[#617869] dark:text-[#7C9887] mx-auto" />
           <div>
             No team performance records found for{' '}
             {scope === 'week' ? 'the current week' : 'all events'}.
@@ -473,17 +475,17 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
             <button
               type="button"
               onClick={() => setScope('all')}
-              className="px-3.5 py-2 border border-[#166534] text-[#166534] rounded-lg text-xs font-medium hover:bg-[#F0F7F2] cursor-pointer min-h-[40px]"
+              className="px-3.5 py-2 border border-[#0D6E47] dark:border-[#34D399] text-[#0D6E47] dark:text-[#34D399] rounded-xl text-xs font-medium hover:bg-[#F0F7F2] dark:hover:bg-[#13291E] cursor-pointer min-h-[40px]"
             >
               View All-Time Leaderboard
             </button>
           )}
         </div>
       ) : (
-        <div className="divide-y divide-[#E2EAE3]">
+        <div className="divide-y divide-[#D7E2D8] dark:divide-[#1F3528]">
           {/* Top 3 Performers Strip */}
           {topThree.length > 0 && (
-            <div className="p-3.5 sm:p-4 bg-[#FAFDFB] grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="p-3.5 sm:p-4 bg-[#FAFDFB] dark:bg-[#122219] grid grid-cols-1 md:grid-cols-3 gap-3">
               {topThree.map((member, index) => (
                 <button
                   key={member.name}
@@ -491,43 +493,45 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
                   onClick={() =>
                     setExpandedMember((prev) => (prev === member.name ? null : member.name))
                   }
-                  className="text-left p-3.5 rounded-lg border border-[#E2EAE3] bg-white hover:border-[#166534] active:bg-[#F8FAF8] transition-colors cursor-pointer space-y-2"
+                  className="text-left p-3.5 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] bg-white dark:bg-[#0F1C15] hover:border-[#0D6E47] dark:hover:border-[#34D399] active:bg-[#F8FAF8] dark:active:bg-[#15261D] transition-colors cursor-pointer space-y-2"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
-                        <span className="font-mono font-bold text-[#166534] tabular-nums">
+                        <span className="font-mono font-bold text-[#0D6E47] dark:text-[#34D399] tabular-nums">
                           #{index + 1}
                         </span>
-                        <span className="font-semibold text-[#111C14] truncate">{member.name}</span>
+                        <span className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4] truncate">
+                          {member.name}
+                        </span>
                       </div>
-                      <div className="text-[11px] text-[#6B7F71] mt-0.5">
+                      <div className="text-[11px] text-[#617869] dark:text-[#7C9887] mt-0.5">
                         {member.memberTier === 'Full-Timer' ? 'Marketing Executive' : 'Intern'}
                         {' · '}
                         {member.region}
                       </div>
                     </div>
-                    <span className="font-mono font-bold text-sm text-[#111C14] tabular-nums shrink-0">
+                    <span className="font-mono font-bold text-sm text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums shrink-0">
                       INR {member.salesRevenue.toLocaleString('en-IN')}
                     </span>
                   </div>
 
-                  <div className="pt-2 border-t border-[#F1F5F2] grid grid-cols-3 gap-2 text-[11px]">
+                  <div className="pt-2 border-t border-[#E8EFE8] dark:border-[#1F3528] grid grid-cols-3 gap-2 text-[11px]">
                     <div>
-                      <div className="text-[#6B7F71]">Units Sold</div>
-                      <div className="font-mono font-semibold text-[#111C14] tabular-nums">
+                      <div className="text-[#617869] dark:text-[#7C9887]">Units Sold</div>
+                      <div className="font-mono font-semibold text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums">
                         {member.unitsSold}
                       </div>
                     </div>
                     <div>
-                      <div className="text-[#6B7F71]">Feedbacks</div>
-                      <div className="font-mono font-semibold text-[#111C14] tabular-nums">
+                      <div className="text-[#617869] dark:text-[#7C9887]">Feedbacks</div>
+                      <div className="font-mono font-semibold text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums">
                         {member.feedbackCount}
                       </div>
                     </div>
                     <div>
-                      <div className="text-[#6B7F71]">Events</div>
-                      <div className="font-mono font-semibold text-[#111C14] tabular-nums">
+                      <div className="text-[#617869] dark:text-[#7C9887]">Events</div>
+                      <div className="font-mono font-semibold text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums">
                         {member.eventsParticipated}
                         {member.attendanceDaysPresent > 0 ? ` (${member.attendanceDaysPresent}d)` : ''}
                       </div>
@@ -539,65 +543,74 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
           )}
 
           {/* Mobile Ranked Cards */}
-          <div className="md:hidden divide-y divide-[#E2EAE3]">
+          <div className="md:hidden divide-y divide-[#D7E2D8] dark:divide-[#1F3528]">
             {rankedMembers.map((row, idx) => {
               const isExpanded = expandedMember === row.name;
               const pct = getRowProgressPct(row);
               return (
-                <div key={row.name} className={isExpanded ? 'bg-[#F0F7F2]/60' : 'bg-white'}>
+                <div
+                  key={row.name}
+                  className={isExpanded ? 'bg-[#F0F7F2]/60 dark:bg-[#13291E]/80' : 'bg-white dark:bg-[#0F1C15]'}
+                >
                   <button
                     type="button"
                     onClick={() => setExpandedMember(isExpanded ? null : row.name)}
-                    className="w-full text-left p-4 space-y-2.5 active:bg-[#F8FAF8] cursor-pointer"
+                    className="w-full text-left p-4 space-y-2.5 active:bg-[#F8FAF8] dark:active:bg-[#15261D] cursor-pointer"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
-                          <span className="font-mono font-bold text-[#166534] tabular-nums">
+                          <span className="font-mono font-bold text-[#0D6E47] dark:text-[#34D399] tabular-nums">
                             #{idx + 1}
                           </span>
-                          <span className="font-semibold text-[#111C14] truncate">{row.name}</span>
+                          <span className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4] truncate">
+                            {row.name}
+                          </span>
                           {isExpanded ? (
-                            <ChevronDown className="w-3.5 h-3.5 text-[#166534] shrink-0" />
+                            <ChevronDown className="w-3.5 h-3.5 text-[#0D6E47] dark:text-[#34D399] shrink-0" />
                           ) : (
-                            <ChevronRight className="w-3.5 h-3.5 text-[#8FA395] shrink-0" />
+                            <ChevronRight className="w-3.5 h-3.5 text-[#617869] dark:text-[#7C9887] shrink-0" />
                           )}
                         </div>
-                        <div className="text-[11px] text-[#6B7F71] mt-0.5">
+                        <div className="text-[11px] text-[#617869] dark:text-[#7C9887] mt-0.5">
                           {row.memberTier === 'Full-Timer' ? 'Marketing Executive' : 'Intern'}
                           {' · '}
                           {row.region}
                         </div>
                       </div>
                       <div className="text-right shrink-0">
-                        <div className="font-mono font-bold text-[#111C14] tabular-nums">
+                        <div className="font-mono font-bold text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums">
                           INR {row.salesRevenue.toLocaleString('en-IN')}
                         </div>
-                        <div className="text-[11px] font-mono tabular-nums text-[#6B7F71]">
+                        <div className="text-[11px] font-mono tabular-nums text-[#617869] dark:text-[#7C9887]">
                           {row.unitsSold} units · {row.purchasersCount} buyers
                         </div>
                       </div>
                     </div>
 
                     <div className="grid grid-cols-2 gap-2 text-[11px]">
-                      <div className="bg-[#FAFDFB] border border-[#E2EAE3] rounded-md px-2.5 py-1.5">
-                        <div className="text-[#6B7F71]">Events &amp; Attendance</div>
-                        <div className="font-mono font-semibold text-[#111C14] tabular-nums">
+                      <div className="bg-[#FAFDFB] dark:bg-[#122219] border border-[#D7E2D8] dark:border-[#1F3528] rounded-lg px-2.5 py-1.5">
+                        <div className="text-[#617869] dark:text-[#7C9887]">Events &amp; Attendance</div>
+                        <div className="font-mono font-semibold text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums">
                           {row.eventsParticipated} event{row.eventsParticipated === 1 ? '' : 's'} ·{' '}
                           {row.attendanceDaysPresent} check-in{row.attendanceDaysPresent === 1 ? '' : 's'}
                         </div>
                       </div>
-                      <div className="bg-[#FAFDFB] border border-[#E2EAE3] rounded-md px-2.5 py-1.5">
-                        <div className="text-[#6B7F71]">Feedback Collected</div>
-                        <div className="font-mono font-semibold text-[#111C14] tabular-nums">
+                      <div className="bg-[#FAFDFB] dark:bg-[#122219] border border-[#D7E2D8] dark:border-[#1F3528] rounded-lg px-2.5 py-1.5">
+                        <div className="text-[#617869] dark:text-[#7C9887]">Feedback Collected</div>
+                        <div className="font-mono font-semibold text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums">
                           {row.feedbackCount} ({row.positiveFeedback} pos · {row.negativeFeedback} neg)
                         </div>
                       </div>
                     </div>
 
-                    <div className="h-1.5 rounded-sm bg-[#F1F5F2] overflow-hidden">
+                    <div className="h-1.5 rounded-full bg-[#E8EFE8] dark:bg-[#1A2E22] overflow-hidden">
                       <div
-                        className={`h-full rounded-sm ${idx === 0 ? 'bg-[#166534]' : 'bg-[#22C55E]'}`}
+                        className={`h-full rounded-full ${
+                          idx === 0
+                            ? 'bg-[#0D6E47] dark:bg-[#10B981]'
+                            : 'bg-[#22C55E] dark:bg-[#34D399]'
+                        }`}
                         style={{ width: `${pct}%` }}
                       />
                     </div>
@@ -606,27 +619,31 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
                   {isExpanded && (
                     <div className="px-4 pb-4 space-y-3">
                       <div className="space-y-1.5">
-                        <div className="text-[11px] font-semibold text-[#526658]">
+                        <div className="text-[11px] font-semibold text-[#425B4B] dark:text-[#A6C0B0]">
                           Events Participated ({row.participatedEvents.length})
                         </div>
                         {row.participatedEvents.length === 0 ? (
-                          <div className="text-[11px] text-[#6B7F71]">
+                          <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">
                             No event participations recorded in this scope.
                           </div>
                         ) : (
-                          <div className="divide-y divide-[#E2EAE3] border border-[#E2EAE3] rounded-lg bg-white">
+                          <div className="divide-y divide-[#D7E2D8] dark:divide-[#1F3528] border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl bg-white dark:bg-[#0F1C15]">
                             {row.participatedEvents.map((ev) => (
                               <button
                                 key={ev.id}
                                 type="button"
                                 onClick={() => onNavigate('event-details', ev.id)}
-                                className="w-full text-left px-3 py-2.5 min-h-[40px] flex items-center justify-between gap-2 active:bg-[#F8FAF8] cursor-pointer"
+                                className="w-full text-left px-3 py-2.5 min-h-[40px] flex items-center justify-between gap-2 active:bg-[#F8FAF8] dark:active:bg-[#15261D] cursor-pointer"
                               >
                                 <div className="min-w-0 truncate">
-                                  <span className="font-mono text-[#166534] mr-2">{ev.eventCode}</span>
-                                  <span className="font-medium text-[#111C14]">{ev.name}</span>
+                                  <span className="font-mono text-[#0D6E47] dark:text-[#34D399] mr-2">
+                                    {ev.eventCode}
+                                  </span>
+                                  <span className="font-medium text-[#0C1C12] dark:text-[#ECFDF4]">
+                                    {ev.name}
+                                  </span>
                                 </div>
-                                <span className="font-mono text-[11px] text-[#6B7F71] shrink-0">
+                                <span className="font-mono text-[11px] text-[#617869] dark:text-[#7C9887] shrink-0">
                                   {ev.eventDate}
                                 </span>
                               </button>
@@ -635,22 +652,22 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
                         )}
                       </div>
 
-                      <div className="border border-[#E2EAE3] rounded-lg bg-white p-3 space-y-1.5 text-[11px]">
+                      <div className="border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl bg-white dark:bg-[#0F1C15] p-3 space-y-1.5 text-[11px]">
                         <div className="flex justify-between">
-                          <span className="text-[#526658]">Farm Visit Coupons</span>
-                          <span className="font-mono font-semibold text-[#111C14] tabular-nums">
+                          <span className="text-[#425B4B] dark:text-[#A6C0B0]">Farm Visit Coupons</span>
+                          <span className="font-mono font-semibold text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums">
                             {row.couponsCount}
                           </span>
                         </div>
                         <div className="flex justify-between">
-                          <span className="text-[#526658]">App Wallet Recharges</span>
-                          <span className="font-mono font-semibold text-[#111C14] tabular-nums">
+                          <span className="text-[#425B4B] dark:text-[#A6C0B0]">App Wallet Recharges</span>
+                          <span className="font-mono font-semibold text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums">
                             INR {row.rechargeAmount.toLocaleString('en-IN')}
                           </span>
                         </div>
                         <div className="flex justify-between">
-                          <span className="text-[#526658]">Photos &amp; Videos Uploaded</span>
-                          <span className="font-mono font-semibold text-[#111C14] tabular-nums">
+                          <span className="text-[#425B4B] dark:text-[#A6C0B0]">Photos &amp; Videos Uploaded</span>
+                          <span className="font-mono font-semibold text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums">
                             {row.mediaCount}
                           </span>
                         </div>
@@ -665,7 +682,7 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
           {/* Desktop Ranked Table */}
           <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left">
-              <thead className="bg-[#F8FAF8] text-[#526658] border-b border-[#E2EAE3]">
+              <thead className="bg-[#F8FAF8] dark:bg-[#122219] text-[#425B4B] dark:text-[#A6C0B0] border-b border-[#D7E2D8] dark:border-[#1F3528]">
                 <tr>
                   <th className="py-2.5 px-4 font-medium w-14">Rank</th>
                   <th className="py-2.5 px-4 font-medium">Team Member</th>
@@ -673,8 +690,8 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
                     <button
                       type="button"
                       onClick={() => setSortBy('participation')}
-                      className={`font-medium hover:text-[#166534] cursor-pointer ${
-                        sortBy === 'participation' ? 'text-[#166534] font-semibold' : ''
+                      className={`font-medium hover:text-[#0D6E47] dark:hover:text-[#34D399] cursor-pointer ${
+                        sortBy === 'participation' ? 'text-[#0D6E47] dark:text-[#34D399] font-semibold' : ''
                       }`}
                     >
                       Events &amp; Attendance
@@ -684,8 +701,8 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
                     <button
                       type="button"
                       onClick={() => setSortBy('feedback')}
-                      className={`font-medium hover:text-[#166534] cursor-pointer ${
-                        sortBy === 'feedback' ? 'text-[#166534] font-semibold' : ''
+                      className={`font-medium hover:text-[#0D6E47] dark:hover:text-[#34D399] cursor-pointer ${
+                        sortBy === 'feedback' ? 'text-[#0D6E47] dark:text-[#34D399] font-semibold' : ''
                       }`}
                     >
                       Feedback Collected
@@ -695,8 +712,8 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
                     <button
                       type="button"
                       onClick={() => setSortBy('sales')}
-                      className={`font-medium hover:text-[#166534] cursor-pointer ${
-                        sortBy === 'sales' ? 'text-[#166534] font-semibold' : ''
+                      className={`font-medium hover:text-[#0D6E47] dark:hover:text-[#34D399] cursor-pointer ${
+                        sortBy === 'sales' ? 'text-[#0D6E47] dark:text-[#34D399] font-semibold' : ''
                       }`}
                     >
                       Total Sales
@@ -705,7 +722,7 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
                   <th className="py-2.5 px-4 font-medium w-36">Relative Pace</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E2EAE3]">
+              <tbody className="divide-y divide-[#D7E2D8] dark:divide-[#1F3528]">
                 {rankedMembers.map((row, idx) => {
                   const isExpanded = expandedMember === row.name;
                   const pct = getRowProgressPct(row);
@@ -714,53 +731,59 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
                       <tr
                         onClick={() => setExpandedMember(isExpanded ? null : row.name)}
                         className={`cursor-pointer transition-colors ${
-                          isExpanded ? 'bg-[#F0F7F2]' : 'hover:bg-[#FAFDFB]'
+                          isExpanded
+                            ? 'bg-[#F0F7F2] dark:bg-[#13291E]'
+                            : 'hover:bg-[#FAFDFB] dark:hover:bg-[#15261D]'
                         }`}
                       >
-                        <td className="py-3 px-4 font-mono font-bold tabular-nums text-[#166534]">
+                        <td className="py-3 px-4 font-mono font-bold tabular-nums text-[#0D6E47] dark:text-[#34D399]">
                           #{idx + 1}
                         </td>
                         <td className="py-3 px-4">
-                          <div className="flex items-center gap-1.5 font-medium text-[#111C14]">
+                          <div className="flex items-center gap-1.5 font-medium text-[#0C1C12] dark:text-[#ECFDF4]">
                             <span>{row.name}</span>
                             {isExpanded ? (
-                              <ChevronDown className="w-3.5 h-3.5 text-[#166534]" />
+                              <ChevronDown className="w-3.5 h-3.5 text-[#0D6E47] dark:text-[#34D399]" />
                             ) : (
-                              <ChevronRight className="w-3.5 h-3.5 text-[#8FA395]" />
+                              <ChevronRight className="w-3.5 h-3.5 text-[#617869] dark:text-[#7C9887]" />
                             )}
                           </div>
-                          <div className="text-[11px] text-[#6B7F71]">
+                          <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">
                             {row.memberTier === 'Full-Timer' ? 'Marketing Executive' : 'Intern'}
                             {' · '}
                             {row.region}
                           </div>
                         </td>
                         <td className="py-3 px-3 text-right font-mono tabular-nums">
-                          <div className="font-semibold text-[#111C14]">
+                          <div className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
                             {row.eventsParticipated} event{row.eventsParticipated === 1 ? '' : 's'}
                           </div>
-                          <div className="text-[11px] text-[#6B7F71]">
+                          <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">
                             {row.attendanceDaysPresent} check-in{row.attendanceDaysPresent === 1 ? '' : 's'}
                           </div>
                         </td>
                         <td className="py-3 px-3 text-right font-mono tabular-nums">
-                          <div className="font-semibold text-[#111C14]">{row.feedbackCount}</div>
-                          <div className="text-[11px] text-[#6B7F71]">
+                          <div className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">{row.feedbackCount}</div>
+                          <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">
                             {row.positiveFeedback} pos · {row.negativeFeedback} neg
                           </div>
                         </td>
                         <td className="py-3 px-3 text-right font-mono tabular-nums">
-                          <div className="font-semibold text-[#111C14]">
+                          <div className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
                             INR {row.salesRevenue.toLocaleString('en-IN')}
                           </div>
-                          <div className="text-[11px] text-[#6B7F71]">
+                          <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">
                             {row.unitsSold} units · {row.purchasersCount} buyers
                           </div>
                         </td>
                         <td className="py-3 px-4">
-                          <div className="h-2 rounded-sm bg-[#F1F5F2] overflow-hidden">
+                          <div className="h-2 rounded-full bg-[#E8EFE8] dark:bg-[#1A2E22] overflow-hidden">
                             <div
-                              className={`h-full rounded-sm ${idx === 0 ? 'bg-[#166534]' : 'bg-[#22C55E]'}`}
+                              className={`h-full rounded-full ${
+                                idx === 0
+                                  ? 'bg-[#0D6E47] dark:bg-[#10B981]'
+                                  : 'bg-[#22C55E] dark:bg-[#34D399]'
+                              }`}
                               style={{ width: `${pct}%` }}
                             />
                           </div>
@@ -768,19 +791,19 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
                       </tr>
 
                       {isExpanded && (
-                        <tr className="bg-[#FAFDFB]">
-                          <td colSpan={6} className="px-5 py-4 border-t border-[#E2EAE3]">
+                        <tr className="bg-[#FAFDFB] dark:bg-[#122219]">
+                          <td colSpan={6} className="px-5 py-4 border-t border-[#D7E2D8] dark:border-[#1F3528]">
                             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
                               <div className="lg:col-span-7 space-y-2">
-                                <div className="text-[11px] font-semibold text-[#526658]">
+                                <div className="text-[11px] font-semibold text-[#425B4B] dark:text-[#A6C0B0]">
                                   Events Participated ({row.participatedEvents.length})
                                 </div>
                                 {row.participatedEvents.length === 0 ? (
-                                  <div className="text-[11px] text-[#6B7F71]">
+                                  <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">
                                     No event participations recorded in this scope.
                                   </div>
                                 ) : (
-                                  <div className="divide-y divide-[#E2EAE3] border border-[#E2EAE3] rounded-lg bg-white">
+                                  <div className="divide-y divide-[#D7E2D8] dark:divide-[#1F3528] border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl bg-white dark:bg-[#0F1C15]">
                                     {row.participatedEvents.map((ev) => (
                                       <div
                                         key={ev.id}
@@ -788,13 +811,17 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
                                           e.stopPropagation();
                                           onNavigate('event-details', ev.id);
                                         }}
-                                        className="px-3 py-2 flex items-center justify-between gap-2 hover:bg-[#F8FAF8] cursor-pointer"
+                                        className="px-3 py-2 flex items-center justify-between gap-2 hover:bg-[#F8FAF8] dark:hover:bg-[#15261D] cursor-pointer transition-colors"
                                       >
                                         <div className="min-w-0 truncate">
-                                          <span className="font-mono text-[#166534] mr-2">{ev.eventCode}</span>
-                                          <span className="font-medium text-[#111C14]">{ev.name}</span>
+                                          <span className="font-mono text-[#0D6E47] dark:text-[#34D399] mr-2">
+                                            {ev.eventCode}
+                                          </span>
+                                          <span className="font-medium text-[#0C1C12] dark:text-[#ECFDF4]">
+                                            {ev.name}
+                                          </span>
                                         </div>
-                                        <span className="font-mono text-[11px] text-[#6B7F71] shrink-0">
+                                        <span className="font-mono text-[11px] text-[#617869] dark:text-[#7C9887] shrink-0">
                                           {ev.eventDate} · {ev.status}
                                         </span>
                                       </div>
@@ -804,25 +831,25 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
                               </div>
 
                               <div className="lg:col-span-5 space-y-2">
-                                <div className="text-[11px] font-semibold text-[#526658]">
+                                <div className="text-[11px] font-semibold text-[#425B4B] dark:text-[#A6C0B0]">
                                   Additional Field Outputs
                                 </div>
-                                <div className="border border-[#E2EAE3] rounded-lg bg-white p-3 space-y-1.5 text-[11px]">
+                                <div className="border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl bg-white dark:bg-[#0F1C15] p-3 space-y-1.5 text-[11px]">
                                   <div className="flex justify-between">
-                                    <span className="text-[#526658]">Farm Visit Coupons</span>
-                                    <span className="font-mono font-semibold text-[#111C14] tabular-nums">
+                                    <span className="text-[#425B4B] dark:text-[#A6C0B0]">Farm Visit Coupons</span>
+                                    <span className="font-mono font-semibold text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums">
                                       {row.couponsCount}
                                     </span>
                                   </div>
                                   <div className="flex justify-between">
-                                    <span className="text-[#526658]">App Wallet Recharges</span>
-                                    <span className="font-mono font-semibold text-[#111C14] tabular-nums">
+                                    <span className="text-[#425B4B] dark:text-[#A6C0B0]">App Wallet Recharges</span>
+                                    <span className="font-mono font-semibold text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums">
                                       INR {row.rechargeAmount.toLocaleString('en-IN')}
                                     </span>
                                   </div>
                                   <div className="flex justify-between">
-                                    <span className="text-[#526658]">Photos &amp; Videos Uploaded</span>
-                                    <span className="font-mono font-semibold text-[#111C14] tabular-nums">
+                                    <span className="text-[#425B4B] dark:text-[#A6C0B0]">Photos &amp; Videos Uploaded</span>
+                                    <span className="font-mono font-semibold text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums">
                                       {row.mediaCount}
                                     </span>
                                   </div>

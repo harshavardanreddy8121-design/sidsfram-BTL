@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { APIProvider } from '@vis.gl/react-google-maps';
 import {
   AlertTriangle,
@@ -6,9 +6,12 @@ import {
   BarChart3,
   Bell,
   BookOpen,
+  Briefcase,
   CalendarDays,
-  Camera,
+  ClipboardCheck,
   ClipboardList,
+  Camera,
+  Compass,
   FileSpreadsheet,
   IndianRupee,
   LayoutDashboard,
@@ -16,37 +19,48 @@ import {
   Mail,
   Menu,
   MessageSquare,
+  Plus,
   PlusCircle,
+  RefreshCw,
+  Route as RouteIcon,
   Settings,
   Sparkles,
   Swords,
+  Trophy,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
 import { AiChatView, AiInsightsView } from './components/AiIntelligenceView';
 import { ArchiveView } from './components/ArchiveView';
+import { AttendanceView } from './components/AttendanceView';
 import { BrandCatalogView } from './components/BrandCatalogView';
 import { CompetitorsView } from './components/CompetitorsView';
 import { DashboardView } from './components/DashboardView';
 import { CreateEventView, EventDetailsView, EventsListView } from './components/EventsView';
 import { FeedbackView } from './components/FeedbackView';
 import { InternDashboardView } from './components/InternDashboardView';
+import { BoardTab, LeadershipBoardView } from './components/LeadershipBoardView';
 import { LoginView } from './components/LoginView';
 import { MediaGalleryView } from './components/MediaGalleryView';
 import { MilestoneToastContainer, ToastAlertItem } from './components/MilestoneToastContainer';
+import { BtlRecceWorkspace, RecceSectionTab } from './components/recce/BtlRecceWorkspace';
 import { EmailAutomationView, ReportsView } from './components/ReportsEmailView';
 import { SalesView } from './components/SalesView';
 import { SettingsView, TeamManagementView } from './components/TeamSettingsView';
+import { TravelAllowanceView } from './components/TravelAllowanceView';
 import { logoutUser, SignInPortal, subscribeAuth } from './lib/firebase';
 import {
   isUserFullTimerOrLeader,
   listNotificationsFs,
   markNotificationReadFs,
+  purgeOrphanedEventRecordsFs,
   subscribeLeadershipNotificationsFeed,
   subscribeUnreadNotificationsCount,
   syncCurrentUser,
 } from './lib/firestoreStore';
-import { DbUser, NavPage, NotificationItem } from './types';
+import { getTodayIsoLocal, getWeekBounds } from './lib/weekUtils';
+import { DbUser, MemberTier, NavPage, NotificationItem } from './types';
 
 interface NavSection {
   title: string;
@@ -59,12 +73,16 @@ const NAV_SECTIONS: NavSection[] = [
     items: [
       { id: 'dashboard', label: 'Marketing Executives', icon: LayoutDashboard, fullTimerOnly: true },
       { id: 'intern-dashboard', label: 'Intern Data Entry', icon: ClipboardList, internOnly: true },
+      { id: 'travel-allowance', label: 'Travel Allowance', icon: RouteIcon },
+      { id: 'attendance', label: 'Attendance', icon: ClipboardCheck },
       { id: 'events', label: 'Events', icon: CalendarDays },
       { id: 'create-event', label: 'Schedule Event', icon: PlusCircle, fullTimerOnly: true },
+      { id: 'recce', label: 'BTL Recce', icon: Compass },
       { id: 'media', label: 'Media Gallery', icon: Camera },
       { id: 'feedback', label: 'Customer Feedback', icon: MessageSquare },
       { id: 'sales', label: 'Sales, Coupons & App', icon: IndianRupee },
       { id: 'competitors', label: 'Competitors', icon: Swords, fullTimerOnly: true },
+      { id: 'leadership-board', label: 'Leader Board', icon: Trophy },
       { id: 'archive', label: 'Past Weeks Archive', icon: Archive },
     ],
   },
@@ -81,7 +99,7 @@ const NAV_SECTIONS: NavSection[] = [
     title: 'Organization',
     items: [
       { id: 'brand-catalog', label: 'Company & Products', icon: BookOpen },
-      { id: 'team', label: 'Interns & Team Access', icon: Users, fullTimerOnly: true },
+      { id: 'team', label: 'Team & Executive Access', icon: Users, fullTimerOnly: true },
       { id: 'settings', label: 'Settings', icon: Settings, fullTimerOnly: true },
     ],
   },
@@ -113,11 +131,51 @@ export default function App() {
 
   const [page, setPage] = useState<NavPage>('dashboard');
   const [selectedEventId, setSelectedEventId] = useState<string>('');
+  const [recceInitialSection, setRecceInitialSection] = useState<RecceSectionTab>('dashboard');
+  const [recceNavKey, setRecceNavKey] = useState(0);
+  const [leaderboardInitialTab, setLeaderboardInitialTab] = useState<BoardTab>('rankings');
+  const [leaderboardNavKey, setLeaderboardNavKey] = useState(0);
+  const [internEntryTab, setInternEntryTab] = useState<'feedback' | 'sales' | 'recharge' | 'coupon' | 'photos'>('feedback');
+  const [internNavKey, setInternNavKey] = useState(0);
+  const [teamOnboardingTier, setTeamOnboardingTier] = useState<MemberTier>('Full-Timer');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [toasts, setToasts] = useState<ToastAlertItem[]>([]);
   const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [weekScope, setWeekScope] = useState<{
+    weekKey: string;
+    label: string;
+    pastWeeksCount: number | null;
+  }>(() => {
+    const initial = getWeekBounds(getTodayIsoLocal());
+    return { weekKey: initial.weekKey, label: initial.label, pastWeeksCount: null };
+  });
+
+  const handleScopeChange = useCallback(
+    (scope: { weekKey: string; label: string; pastWeeksCount: number }) => {
+      setWeekScope((prev) => {
+        if (
+          prev.weekKey === scope.weekKey &&
+          prev.label === scope.label &&
+          prev.pastWeeksCount === scope.pastWeeksCount
+        ) {
+          return prev;
+        }
+        return scope;
+      });
+    },
+    []
+  );
+
+  const handleTopRefresh = () => {
+    setIsRefreshing(true);
+    setRefreshTick((t) => t + 1);
+    loadMe();
+    window.setTimeout(() => setIsRefreshing(false), 600);
+  };
 
   const handlePortalChange = (nextPortal: SignInPortal) => {
     setLoginPortal(nextPortal);
@@ -159,7 +217,7 @@ export default function App() {
           await logoutUser();
           setDbUser(null);
           setPortalError(
-            `Access restricted for Marketing Executives Login: ${me.user.email} currently has Intern access. Switch to "Interns" or ask a Marketing Executive to update your role in Interns & Team Access.`
+            `Access restricted for Marketing Executives Login: ${me.user.email} currently has Intern access. Switch to "Interns" or ask a Marketing Executive to update your role in Team & Executive Access.`
           );
           return;
         }
@@ -172,6 +230,7 @@ export default function App() {
           setPage('intern-dashboard');
         } else {
           setPage((prev) => (prev === 'intern-dashboard' ? 'dashboard' : prev));
+          purgeOrphanedEventRecordsFs().catch(() => {});
         }
       } catch (err: any) {
         console.error('Failed loading user profile:', err);
@@ -252,8 +311,40 @@ export default function App() {
     return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
   }, []);
 
-  const navigate = (nextPage: NavPage, eventId?: string) => {
-    if (eventId) setSelectedEventId(eventId);
+  const navigate = (nextPage: NavPage, eventId?: string, teamTier?: MemberTier) => {
+    if (nextPage === 'recce') {
+      const validSections: RecceSectionTab[] = [
+        'dashboard',
+        'add',
+        'records',
+        'map',
+        'approvals',
+        'reports',
+      ];
+      setRecceInitialSection(
+        eventId && validSections.includes(eventId as RecceSectionTab)
+          ? (eventId as RecceSectionTab)
+          : 'dashboard'
+      );
+      setRecceNavKey((k) => k + 1);
+    } else if (nextPage === 'leadership-board') {
+      const validBoardTabs: BoardTab[] = ['rankings', 'heatmap', 'scorecards', 'instructions'];
+      setLeaderboardInitialTab(
+        eventId && validBoardTabs.includes(eventId as BoardTab)
+          ? (eventId as BoardTab)
+          : 'rankings'
+      );
+      setLeaderboardNavKey((k) => k + 1);
+    } else if (nextPage === 'intern-dashboard') {
+      const validInternTabs = ['feedback', 'sales', 'recharge', 'coupon', 'photos'] as const;
+      if (eventId && (validInternTabs as readonly string[]).includes(eventId)) {
+        setInternEntryTab(eventId as (typeof validInternTabs)[number]);
+        setInternNavKey((k) => k + 1);
+      }
+    } else if (eventId) {
+      setSelectedEventId(eventId);
+    }
+    if (teamTier) setTeamOnboardingTier(teamTier);
     setPage(nextPage);
     setMobileMenuOpen(false);
   };
@@ -372,7 +463,6 @@ export default function App() {
     ...sec,
     items: sec.items.filter((item) => (isFullTimer ? !item.internOnly : !item.fullTimerOnly)),
   })).filter((sec) => sec.items.length > 0);
-  const visibleNavItems = visibleSections.flatMap((s) => s.items);
 
   const pageTitle =
     page === 'event-details'
@@ -452,22 +542,28 @@ export default function App() {
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-              {visibleNavItems.map((item) => {
-                const Icon = item.icon;
-                return (
-                  <button
-                    key={item.id}
-                    onClick={() => navigate(item.id)}
-                    className={`w-full min-h-[44px] flex items-center gap-3 px-3 py-2.5 rounded-lg text-xs font-medium cursor-pointer ${
-                      page === item.id ? 'bg-[#FACC15] text-[#111C14] font-semibold' : 'text-white/85'
-                    }`}
-                  >
-                    <Icon className="w-4 h-4 shrink-0" />
-                    <span>{item.label}</span>
-                  </button>
-                );
-              })}
+            <nav className="flex-1 px-3 py-4 space-y-4 overflow-y-auto">
+              {visibleSections.map((section) => (
+                <div key={section.title} className="space-y-1">
+                  <div className="px-3 text-[11px] font-medium text-white/45">{section.title}</div>
+                  {section.items.map((item) => {
+                    const Icon = item.icon;
+                    const active = page === item.id || (page === 'event-details' && item.id === 'events');
+                    return (
+                      <button
+                        key={item.id}
+                        onClick={() => navigate(item.id)}
+                        className={`w-full min-h-[44px] flex items-center gap-3 px-3 py-2.5 rounded-lg text-xs font-medium cursor-pointer ${
+                          active ? 'bg-[#FACC15] text-[#111C14] font-semibold' : 'text-white/85'
+                        }`}
+                      >
+                        <Icon className="w-4 h-4 shrink-0" />
+                        <span>{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
             </nav>
             <div className="p-4 border-t border-white/10 pb-safe">
               <button
@@ -485,48 +581,109 @@ export default function App() {
       {/* Main Content */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Top Bar */}
-        <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-[#E2EAE3] px-3 sm:px-4 lg:px-8 h-13 lg:h-auto lg:py-3.5 flex items-center justify-between gap-3 no-print">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <button
-              onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden min-h-[44px] min-w-[44px] -ml-1.5 flex items-center justify-center rounded-lg hover:bg-[#F3F7F4] cursor-pointer shrink-0"
-              aria-label="Open menu"
-            >
-              <Menu className="w-5 h-5 text-[#111C14]" />
-            </button>
-            <div className="text-xs text-[#526658] flex items-center gap-2 truncate">
-              <span className="font-semibold text-[#111C14] text-sm truncate">{pageTitle}</span>
-              <span className="hidden sm:inline shrink-0" aria-hidden="true">·</span>
-              <span className="hidden sm:inline shrink-0">{memberTierLabel}</span>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2.5 shrink-0">
-            <button
-              onClick={openNotifications}
-              className="relative min-h-[44px] min-w-[44px] flex items-center justify-center border border-[#E2EAE3] rounded-lg hover:bg-[#F3F7F4] cursor-pointer"
-              aria-label="Notifications"
-            >
-              <Bell className="w-4 h-4 text-[#111C14]" />
-              {unreadCount > 0 && (
-                <span className="absolute -top-1 -right-1 bg-[#DC2626] text-white text-[10px] font-mono px-1.5 rounded-full leading-tight">
-                  {unreadCount}
-                </span>
-              )}
-            </button>
-            {isFullTimer && (
+        <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-[#E2EAE3] px-3 sm:px-4 lg:px-8 py-2.5 lg:py-3 no-print">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+            {/* Left: Menu + Page Title + Current Week */}
+            <div className="flex items-center gap-2.5 min-w-0">
               <button
-                onClick={() => navigate('create-event')}
-                className="hidden sm:inline-flex px-3.5 py-2 bg-[#166534] text-white rounded-lg text-xs font-medium hover:bg-[#14532D] cursor-pointer whitespace-nowrap"
+                onClick={() => setMobileMenuOpen(true)}
+                className="lg:hidden min-h-[40px] min-w-[40px] -ml-1 flex items-center justify-center rounded-lg hover:bg-[#F3F7F4] cursor-pointer shrink-0"
+                aria-label="Open menu"
               >
-                Schedule Event
+                <Menu className="w-5 h-5 text-[#111C14]" />
               </button>
-            )}
+              <div className="min-w-0">
+                <div className="text-xs text-[#526658] flex items-center gap-2 truncate">
+                  <span className="font-semibold text-[#111C14] text-sm truncate">{pageTitle}</span>
+                  <span className="hidden sm:inline shrink-0" aria-hidden="true">·</span>
+                  <span className="hidden sm:inline shrink-0">{memberTierLabel}</span>
+                </div>
+                <div className="text-[11px] font-medium text-[#166534] truncate">
+                  Current Week ({weekScope.weekKey}): {weekScope.label}
+                </div>
+              </div>
+            </div>
+
+            {/* Right Primary Controls: Notification + Schedule Event */}
+            <div className="flex items-center gap-2 shrink-0 xl:order-3">
+              <button
+                onClick={openNotifications}
+                className="relative min-h-[40px] min-w-[40px] sm:min-h-[36px] sm:min-w-[36px] flex items-center justify-center border border-[#E2EAE3] rounded-lg hover:bg-[#F3F7F4] cursor-pointer"
+                aria-label="Notifications"
+              >
+                <Bell className="w-4 h-4 text-[#111C14]" />
+                {unreadCount > 0 && (
+                  <span className="absolute -top-1 -right-1 bg-[#DC2626] text-white text-[10px] font-mono px-1.5 rounded-full leading-tight">
+                    {unreadCount}
+                  </span>
+                )}
+              </button>
+              {isFullTimer && (
+                <button
+                  onClick={() => navigate('create-event')}
+                  className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 bg-[#166534] text-white rounded-lg text-xs font-medium hover:bg-[#14532D] cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5 shrink-0" />
+                  <span className="sm:hidden">Schedule</span>
+                  <span className="hidden sm:inline">Schedule Event</span>
+                </button>
+              )}
+            </div>
+
+            {/* Scope & Team Actions: Past Weeks, Refresh, Add Executive, Add Intern */}
+            <div className="w-full xl:w-auto xl:ml-auto flex items-center gap-1.5 sm:gap-2 overflow-x-auto pb-0.5 xl:pb-0 xl:order-2">
+              <button
+                onClick={() => navigate('archive')}
+                className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 min-h-[36px] sm:min-h-0 border rounded-lg text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                  page === 'archive'
+                    ? 'border-[#166534] bg-[#F0F7F2] text-[#166534]'
+                    : 'border-[#E2EAE3] bg-white text-[#111C14] hover:bg-[#F3F7F4]'
+                }`}
+              >
+                <Archive className="w-3.5 h-3.5 text-[#166534] shrink-0" />
+                <span>
+                  Past Weeks{weekScope.pastWeeksCount !== null ? ` (${weekScope.pastWeeksCount})` : ''}
+                </span>
+              </button>
+              <button
+                onClick={handleTopRefresh}
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 min-h-[36px] sm:min-h-0 border border-[#E2EAE3] bg-white rounded-lg text-xs font-medium text-[#111C14] hover:bg-[#F3F7F4] cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isRefreshing ? 'animate-spin text-[#166534]' : ''}`} />
+                <span>Refresh</span>
+              </button>
+              {isFullTimer && (
+                <>
+                  <button
+                    onClick={() => navigate('team', undefined, 'Full-Timer')}
+                    className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 min-h-[36px] sm:min-h-0 border rounded-lg text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                      page === 'team' && teamOnboardingTier === 'Full-Timer'
+                        ? 'border-[#166534] bg-[#DCFCE7] text-[#14532D]'
+                        : 'border-[#166534] bg-[#F0F7F2] text-[#166534] hover:bg-[#DCFCE7]'
+                    }`}
+                  >
+                    <Briefcase className="w-3.5 h-3.5 shrink-0" />
+                    <span>Add Executive</span>
+                  </button>
+                  <button
+                    onClick={() => navigate('team', undefined, 'Intern')}
+                    className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 min-h-[36px] sm:min-h-0 border rounded-lg text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                      page === 'team' && teamOnboardingTier === 'Intern'
+                        ? 'border-[#166534] bg-[#F0F7F2] text-[#14532D]'
+                        : 'border-[#166534] bg-white text-[#166534] hover:bg-[#F0F7F2]'
+                    }`}
+                  >
+                    <UserPlus className="w-3.5 h-3.5 shrink-0" />
+                    <span>Add Intern</span>
+                  </button>
+                </>
+              )}
+            </div>
           </div>
 
           {/* Notification Popover */}
           {notifOpen && (
-            <div className="fixed inset-x-3 top-14 sm:inset-x-auto sm:right-4 sm:top-14 sm:w-96 bg-white border border-[#E2EAE3] rounded-xl shadow-lg z-40 overflow-hidden">
+            <div className="fixed inset-x-3 top-24 xl:top-16 sm:inset-x-auto sm:right-4 sm:w-96 bg-white border border-[#E2EAE3] rounded-xl shadow-lg z-40 overflow-hidden">
               <div className="px-4 py-3 border-b border-[#E2EAE3] flex items-center justify-between text-xs">
                 <span className="font-semibold text-[#111C14]">Notifications</span>
                 <button
@@ -599,16 +756,49 @@ export default function App() {
           )}
           {page === 'dashboard' && (
             isFullTimer ? (
-              <DashboardView currentUser={dbUser} onNavigate={navigate} hasDemoData={hasDemoData} onDemoChanged={loadMe} />
+              <DashboardView
+                currentUser={dbUser}
+                onNavigate={navigate}
+                hasDemoData={hasDemoData}
+                onDemoChanged={loadMe}
+                refreshSignal={refreshTick}
+                onScopeChange={handleScopeChange}
+              />
             ) : (
-              <InternDashboardView currentUser={dbUser} onNavigate={navigate} />
+              <InternDashboardView
+                key={`${refreshTick}-${internNavKey}`}
+                currentUser={dbUser}
+                onNavigate={navigate}
+                initialEntryTab={internEntryTab}
+              />
             )
           )}
           {page === 'intern-dashboard' && (
-            <InternDashboardView currentUser={dbUser} onNavigate={navigate} />
+            <InternDashboardView
+              key={`${refreshTick}-${internNavKey}`}
+              currentUser={dbUser}
+              onNavigate={navigate}
+              initialEntryTab={internEntryTab}
+            />
           )}
-          {page === 'archive' && <ArchiveView onNavigate={navigate} />}
-          {page === 'events' && <EventsListView currentUser={dbUser} userRole={dbUser.roleName} onNavigate={navigate} />}
+          {page === 'leadership-board' && (
+            <LeadershipBoardView
+              key={`${refreshTick}-${leaderboardNavKey}`}
+              currentUser={dbUser}
+              onNavigate={navigate}
+              initialTab={leaderboardInitialTab}
+            />
+          )}
+          {page === 'travel-allowance' && (
+            <TravelAllowanceView key={refreshTick} currentUser={dbUser} onNavigate={navigate} />
+          )}
+          {page === 'attendance' && (
+            <AttendanceView key={refreshTick} currentUser={dbUser} onNavigate={navigate} />
+          )}
+          {page === 'archive' && <ArchiveView key={refreshTick} onNavigate={navigate} />}
+          {page === 'events' && (
+            <EventsListView key={refreshTick} currentUser={dbUser} userRole={dbUser.roleName} onNavigate={navigate} />
+          )}
           {page === 'create-event' && (
             <CreateEventView
               currentUser={dbUser}
@@ -618,20 +808,40 @@ export default function App() {
             />
           )}
           {page === 'event-details' && selectedEventId && (
-            <EventDetailsView currentUser={dbUser} eventId={selectedEventId} onBack={() => navigate('events')} />
+            <EventDetailsView
+              key={`${selectedEventId}-${refreshTick}`}
+              currentUser={dbUser}
+              eventId={selectedEventId}
+              onBack={() => navigate('events')}
+            />
           )}
-          {page === 'media' && <MediaGalleryView currentUser={dbUser} />}
-          {page === 'feedback' && <FeedbackView currentUser={dbUser} />}
-          {page === 'sales' && <SalesView currentUser={dbUser} />}
-          {page === 'competitors' && <CompetitorsView currentUser={dbUser} />}
+          {page === 'recce' && (
+            <BtlRecceWorkspace
+              key={`${refreshTick}-${recceNavKey}`}
+              currentUser={dbUser}
+              onNavigate={navigate}
+              initialSection={recceInitialSection}
+            />
+          )}
+          {page === 'media' && <MediaGalleryView key={refreshTick} currentUser={dbUser} />}
+          {page === 'feedback' && <FeedbackView key={refreshTick} currentUser={dbUser} />}
+          {page === 'sales' && <SalesView key={refreshTick} currentUser={dbUser} />}
+          {page === 'competitors' && <CompetitorsView key={refreshTick} currentUser={dbUser} />}
           {page === 'ai-insights' && <AiInsightsView currentUser={dbUser} />}
           {page === 'ai-chat' && <AiChatView />}
-          {page === 'reports' && <ReportsView currentUser={dbUser} />}
+          {page === 'reports' && <ReportsView key={refreshTick} currentUser={dbUser} />}
           {page === 'email-automation' && <EmailAutomationView currentUser={dbUser} userRole={dbUser.roleName} />}
-          {page === 'team' && <TeamManagementView currentUser={dbUser} />}
+          {page === 'team' && (
+            <TeamManagementView
+              key={refreshTick}
+              currentUser={dbUser}
+              initialOnboardingTier={teamOnboardingTier}
+            />
+          )}
           {page === 'brand-catalog' && <BrandCatalogView />}
           {page === 'settings' && (
             <SettingsView
+              key={refreshTick}
               currentUser={dbUser}
               hasDemoData={hasDemoData}
               onDemoChanged={loadMe}
@@ -646,18 +856,19 @@ export default function App() {
         aria-label="Mobile bottom navigation"
         className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#E2EAE3] pb-safe no-print"
       >
-        <div className={`grid ${isFullTimer ? 'grid-cols-5' : 'grid-cols-4'} h-14`}>
+        <div className="grid grid-cols-5 h-14">
           {(isFullTimer
             ? [
-                { id: 'dashboard' as NavPage, label: 'Home', icon: LayoutDashboard },
+                { id: 'dashboard' as NavPage, label: 'Execs', icon: LayoutDashboard },
+                { id: 'travel-allowance' as NavPage, label: 'Travel', icon: RouteIcon },
                 { id: 'events' as NavPage, label: 'Events', icon: CalendarDays },
-                { id: 'create-event' as NavPage, label: 'Schedule', icon: PlusCircle },
-                { id: 'sales' as NavPage, label: 'Sales', icon: IndianRupee },
+                { id: 'leadership-board' as NavPage, label: 'Leader', icon: Trophy },
               ]
             : [
                 { id: 'intern-dashboard' as NavPage, label: 'Entry', icon: ClipboardList },
+                { id: 'travel-allowance' as NavPage, label: 'Travel', icon: RouteIcon },
                 { id: 'events' as NavPage, label: 'Events', icon: CalendarDays },
-                { id: 'sales' as NavPage, label: 'Sales', icon: IndianRupee },
+                { id: 'leadership-board' as NavPage, label: 'Leader', icon: Trophy },
               ]
           ).map((tab) => {
             const Icon = tab.icon;

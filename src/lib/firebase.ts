@@ -15,13 +15,33 @@ export const auth = getAuth(app);
 
 const fullTimerProvider = new GoogleAuthProvider();
 fullTimerProvider.addScope('https://www.googleapis.com/auth/gmail.send');
+fullTimerProvider.addScope('https://www.googleapis.com/auth/drive.file');
 fullTimerProvider.setCustomParameters({ prompt: 'select_account' });
 
 const internProvider = new GoogleAuthProvider();
 internProvider.setCustomParameters({ prompt: 'select_account' });
 
 // In-memory token cache (never stored in localStorage or sessionStorage)
-let cachedGmailAccessToken: string | null = null;
+let cachedGoogleAccessToken: string | null = null;
+let cachedGoogleTokenExpiresAt = 0;
+const workspaceTokenListeners = new Set<() => void>();
+
+function emitGoogleWorkspaceTokenChange() {
+  for (const listener of workspaceTokenListeners) {
+    try {
+      listener();
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+export function subscribeGoogleWorkspaceToken(listener: () => void): () => void {
+  workspaceTokenListeners.add(listener);
+  return () => {
+    workspaceTokenListeners.delete(listener);
+  };
+}
 
 export type SignInPortal = 'full-timer' | 'intern';
 
@@ -94,30 +114,71 @@ export async function signInWithGoogle(
   const selectedProvider = portal === 'intern' ? internProvider : fullTimerProvider;
   const result = await signInWithPopup(auth, selectedProvider);
   const credential = GoogleAuthProvider.credentialFromResult(result);
-  cachedGmailAccessToken = portal === 'full-timer' ? (credential?.accessToken ?? null) : null;
-  return { user: result.user, gmailAccessToken: cachedGmailAccessToken };
+  if (portal === 'full-timer' && credential?.accessToken) {
+    cachedGoogleAccessToken = credential.accessToken;
+    cachedGoogleTokenExpiresAt = Date.now() + 50 * 60 * 1000;
+  } else {
+    cachedGoogleAccessToken = null;
+    cachedGoogleTokenExpiresAt = 0;
+  }
+  emitGoogleWorkspaceTokenChange();
+  return { user: result.user, gmailAccessToken: cachedGoogleAccessToken };
+}
+
+export async function reconnectGoogleWorkspace(): Promise<string | null> {
+  const provider = new GoogleAuthProvider();
+  provider.addScope('https://www.googleapis.com/auth/gmail.send');
+  provider.addScope('https://www.googleapis.com/auth/drive.file');
+  if (auth.currentUser?.email) {
+    provider.setCustomParameters({ login_hint: auth.currentUser.email });
+  } else {
+    provider.setCustomParameters({ prompt: 'select_account' });
+  }
+  const result = await signInWithPopup(auth, provider);
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  cachedGoogleAccessToken = credential?.accessToken ?? null;
+  cachedGoogleTokenExpiresAt = cachedGoogleAccessToken ? Date.now() + 50 * 60 * 1000 : 0;
+  emitGoogleWorkspaceTokenChange();
+  return cachedGoogleAccessToken;
+}
+
+export function getGoogleWorkspaceAccessToken(): string | null {
+  if (!cachedGoogleAccessToken) return null;
+  if (cachedGoogleTokenExpiresAt > 0 && Date.now() > cachedGoogleTokenExpiresAt) {
+    cachedGoogleAccessToken = null;
+    cachedGoogleTokenExpiresAt = 0;
+    emitGoogleWorkspaceTokenChange();
+    return null;
+  }
+  return cachedGoogleAccessToken;
 }
 
 export function getGmailAccessToken(): string | null {
-  return cachedGmailAccessToken;
+  return getGoogleWorkspaceAccessToken();
 }
 
-export async function getIdToken(): Promise<string | null> {
+export function clearGoogleWorkspaceAccessToken() {
+  cachedGoogleAccessToken = null;
+  cachedGoogleTokenExpiresAt = 0;
+  emitGoogleWorkspaceTokenChange();
+}
+
+export async function getIdToken(forceRefresh = false): Promise<string | null> {
   const user = auth.currentUser;
   if (!user) return null;
-  return await user.getIdToken();
+  return await user.getIdToken(forceRefresh);
 }
 
 export function subscribeAuth(callback: (user: User | null) => void) {
   return onAuthStateChanged(auth, (user) => {
     if (!user) {
-      cachedGmailAccessToken = null;
+      clearGoogleWorkspaceAccessToken();
     }
     callback(user);
   });
 }
 
 export async function logoutUser() {
-  cachedGmailAccessToken = null;
+  clearGoogleWorkspaceAccessToken();
   await auth.signOut();
 }

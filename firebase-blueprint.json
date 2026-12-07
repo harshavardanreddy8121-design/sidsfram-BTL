@@ -145,7 +145,7 @@
     },
     "EventMedia": {
       "title": "EventMedia",
-      "description": "Uploaded BTL event photograph or video metadata and optional AI visual audit.",
+      "description": "Uploaded BTL event photograph or video metadata, Google Drive backup link, and optional AI visual audit.",
       "type": "object",
       "properties": {
         "eventId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -156,6 +156,11 @@
         "mimeType": { "type": "string", "maxLength": 100 },
         "fileUrl": { "type": "string", "maxLength": 500 },
         "fileSize": { "type": "number" },
+        "driveFileId": { "type": "string", "maxLength": 200 },
+        "driveWebViewLink": { "type": "string", "maxLength": 600 },
+        "driveFolderId": { "type": "string", "maxLength": 200 },
+        "driveOwnerEmail": { "type": "string", "maxLength": 200 },
+        "driveSyncedAt": { "type": "string", "maxLength": 60 },
         "uploadedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "uploadedByName": { "type": "string", "maxLength": 120 },
         "aiAnalysis": { "type": "object", "description": "AI visual audit summary object." },
@@ -320,6 +325,8 @@
         "eventId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "weekKey": { "type": "string", "maxLength": 16 },
         "customerName": { "type": "string", "maxLength": 120 },
+        "mobileMasked": { "type": "string", "maxLength": 24 },
+        "contactConsent": { "type": "boolean" },
         "appInstalled": { "type": "boolean" },
         "recharged": { "type": "boolean" },
         "rechargeAmount": { "type": "number" },
@@ -372,6 +379,7 @@
         "locationIntelligence": { "type": "object" },
         "competitorIntelligence": { "type": "object" },
         "marketingIntelligence": { "type": "object" },
+        "visualMediaIntelligence": { "type": "object" },
         "missingDataFlags": { "type": "array" },
         "isDemo": { "type": "boolean" },
         "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -493,6 +501,7 @@
         "eventName": { "type": "string", "minLength": 1, "maxLength": 200 },
         "eventLocation": { "type": "string", "minLength": 1, "maxLength": 200 },
         "tripDate": { "type": "string", "maxLength": 20 },
+        "tripDirection": { "type": "string", "enum": ["TO_EVENT", "TO_HOME"] },
         "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "userName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "userTier": { "type": "string", "enum": ["Full-Timer", "Intern"] },
@@ -519,6 +528,131 @@
       },
       "required": ["eventId", "eventCode", "eventName", "eventLocation", "tripDate", "userId", "userName", "userTier", "status", "startLat", "startLng", "gpsTrackedKm", "trackedDistanceKm", "trackedPointsCount", "ratePerKm", "allowanceAmountInr", "verificationMethod", "startedAtIso", "isDemo", "createdBy", "authorizedUids", "startedAt", "updatedAt"]
     },
+    "BtlRecce": {
+      "title": "BtlRecce",
+      "description": "Field marketing location recce record across Community, Gym, and Retail Store categories without sensitive banking details.",
+      "type": "object",
+      "properties": {
+        "recceCode": { "type": "string", "minLength": 3, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["Community", "Gym", "Retail Store"] },
+        "locationName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "fmNumber": { "type": "string", "maxLength": 64 },
+        "branchName": { "type": "string", "maxLength": 160 },
+        "contactPersonName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "contactNumber": { "type": "string", "maxLength": 40 },
+        "fullAddress": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "area": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "city": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "pinCode": { "type": "string", "maxLength": 20 },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "googlePlaceId": { "type": "string", "maxLength": 200 },
+        "gpsAccuracyMeters": { "type": "number" },
+        "locationCapturedAt": { "type": "string", "maxLength": 60 },
+        "locationSource": { "type": "string", "enum": ["GPS", "PLACE_SEARCH", "MANUAL_PIN"] },
+        "recceDate": { "type": "string", "maxLength": 20 },
+        "conductedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "conductedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "conductedByTier": { "type": "string", "enum": ["Full-Timer", "Intern"] },
+        "assignedExecutiveName": { "type": "string", "maxLength": 120 },
+        "recceStatus": { "type": "string", "enum": ["Draft", "Submitted", "Under Review", "Approved", "Rejected", "Changes Requested"] },
+        "approvalStatus": { "type": "string", "enum": ["PENDING", "APPROVED", "CHANGES_REQUESTED", "REJECTED"] },
+        "approvalNotes": { "type": "string", "maxLength": 1000 },
+        "approvedByUid": { "type": "string", "maxLength": 128 },
+        "approvedByName": { "type": "string", "maxLength": 120 },
+        "approvedAtIso": { "type": "string", "maxLength": 60 },
+        "convertedEventId": { "type": "string", "maxLength": 128 },
+        "totalFlats": { "type": "number" },
+        "occupiedFlats": { "type": "number" },
+        "vacantFlats": { "type": "number" },
+        "occupancyPercent": { "type": "number" },
+        "estimatedPopulation": { "type": "number" },
+        "towersCount": { "type": "number" },
+        "communityCategory": { "type": "string", "enum": ["Premium", "High", "Medium", "Standard"] },
+        "existingMarketingActivities": { "type": "string", "maxLength": 1000 },
+        "permissionStatus": { "type": "string", "maxLength": 80 },
+        "estimatedDailyFootfall": { "type": "number" },
+        "membershipEstimate": { "type": "number" },
+        "storeType": { "type": "string", "maxLength": 120 },
+        "stallSpaceAvailable": { "type": "boolean" },
+        "proposedStallLocation": { "type": "string", "maxLength": 200 },
+        "stallSpaceAvailability": { "type": "string", "maxLength": 120 },
+        "stallLengthFt": { "type": "string", "maxLength": 40 },
+        "stallWidthFt": { "type": "string", "maxLength": 40 },
+        "stallDimensionsText": { "type": "string", "maxLength": 120 },
+        "stallPlacement": { "type": "string", "enum": ["Indoor", "Outdoor", "Both"] },
+        "brandingPermission": { "type": "boolean" },
+        "canopyPermission": { "type": "boolean" },
+        "promotionalActivityPermission": { "type": "boolean" },
+        "productDisplayPermission": { "type": "boolean" },
+        "samplingPermission": { "type": "boolean" },
+        "electricityAvailable": { "type": "boolean" },
+        "electricityProvidedByCommunity": { "type": "boolean" },
+        "powerSocketNearStall": { "type": "boolean" },
+        "additionalElectricityCharges": { "type": "string", "maxLength": 200 },
+        "waterAvailability": { "type": "boolean" },
+        "rainProtection": { "type": "boolean" },
+        "parkingAvailability": { "type": "boolean" },
+        "otherFacilities": { "type": "string", "maxLength": 500 },
+        "commercialStatus": { "type": "string", "enum": ["Free", "Paid", "Negotiable", "Barter"] },
+        "stallRentalCharges": { "type": "number" },
+        "securityDeposit": { "type": "number" },
+        "paymentFrequency": { "type": "string", "maxLength": 80 },
+        "paymentMode": { "type": "string", "maxLength": 80 },
+        "paymentTermsSummary": { "type": "string", "maxLength": 300 },
+        "hasRestrictedBankDetails": { "type": "boolean" },
+        "photoUrls": { "type": "array", "description": "Bounded list (max 15) of uploaded recce photo URLs." },
+        "photoDriveLinks": { "type": "array", "description": "Bounded list (max 15) of optional Drive view links." },
+        "remarks": { "type": "string", "maxLength": 2000 },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorizedUids": { "type": "array", "description": "Bounded list (max 25) of authorized team UIDs." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "recceCode", "category", "locationName", "contactPersonName", "fullAddress",
+        "area", "city", "latitude", "longitude", "locationSource", "recceDate",
+        "conductedByUid", "conductedByName", "conductedByTier", "recceStatus",
+        "approvalStatus", "stallSpaceAvailable", "brandingPermission",
+        "electricityAvailable", "hasRestrictedBankDetails", "photoUrls",
+        "isDemo", "createdBy", "authorizedUids", "createdAt", "updatedAt"
+      ]
+    },
+    "ReccePaymentDetails": {
+      "title": "ReccePaymentDetails",
+      "description": "Restricted banking and tax payment details stored in an isolated subcollection readable only by authorized finance/leadership users.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "accountHolderName": { "type": "string", "maxLength": 160 },
+        "bankName": { "type": "string", "maxLength": 160 },
+        "accountNumber": { "type": "string", "maxLength": 64 },
+        "ifscCode": { "type": "string", "maxLength": 32 },
+        "upiId": { "type": "string", "maxLength": 120 },
+        "gstDetails": { "type": "string", "maxLength": 120 },
+        "paymentTerms": { "type": "string", "maxLength": 500 },
+        "paymentDueDate": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "createdAt", "updatedAt"]
+    },
+    "FinanceAccessGrant": {
+      "title": "FinanceAccessGrant",
+      "description": "Explicit authorization record granting a user permission to view and export restricted recce banking details.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "name": { "type": "string", "maxLength": 120 },
+        "isActive": { "type": "boolean" },
+        "grantedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "isActive", "grantedBy", "createdAt", "updatedAt"]
+    },
     "ConnectionTest": {
       "title": "ConnectionTest",
       "description": "Firestore boot connectivity check document.",
@@ -537,6 +671,10 @@
     "/admins/{adminUid}": {
       "schema": { "$ref": "#/entities/Admin" },
       "description": "Leadership Team administrator registry."
+    },
+    "/finance_access/{targetUid}": {
+      "schema": { "$ref": "#/entities/FinanceAccessGrant" },
+      "description": "Registry of users explicitly authorized by leadership to view/export restricted recce banking details."
     },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/User" },
@@ -610,6 +748,10 @@
       "schema": { "$ref": "#/entities/AppRecharge" },
       "description": "Sid's Farm app install and wallet recharge tracking."
     },
+    "/app_recharges/{rechargeId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/PrivateContact" },
+      "description": "Isolated customer mobile number for app install/recharge."
+    },
     "/competitor_observations/{obsId}": {
       "schema": { "$ref": "#/entities/CompetitorObservation" },
       "description": "Competitor pricing, promos, and consumer perception notes."
@@ -633,6 +775,14 @@
     "/travel_trips/{tripId}": {
       "schema": { "$ref": "#/entities/TravelTrip" },
       "description": "GPS-tracked home-to-event commute logs and INR 4/km travel allowance records."
+    },
+    "/btl_recces/{recceId}": {
+      "schema": { "$ref": "#/entities/BtlRecce" },
+      "description": "Field marketing location recce evaluations across Community, Gym, and Retail Store categories."
+    },
+    "/btl_recces/{recceId}/restricted_payment/{docId}": {
+      "schema": { "$ref": "#/entities/ReccePaymentDetails" },
+      "description": "Isolated sensitive banking and GST details for a recce, restricted to authorized finance and leadership."
     },
     "/audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },

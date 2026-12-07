@@ -66,6 +66,23 @@ service cloud.firestore {
       );
     }
 
+    function isLeadershipOrAdmin() {
+      return isAdmin() || (
+        isVerifiedSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.roleName == 'Leadership Team' &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isActive == true
+      );
+    }
+
+    function isFinanceOrLeadership() {
+      return isLeadershipOrAdmin() || (
+        isVerifiedSignedIn() &&
+        exists(/databases/$(database)/documents/finance_access/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/finance_access/$(request.auth.uid)).data.isActive == true
+      );
+    }
+
     function callerEmailKey() {
       return request.auth.token.email.lower().replace('[^a-z0-9]', '_');
     }
@@ -272,7 +289,8 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'eventId', 'eventDay', 'mediaType', 'category', 'fileName', 'mimeType', 'fileUrl',
-          'fileSize', 'uploadedBy', 'uploadedByName', 'aiAnalysis', 'isDemo',
+          'fileSize', 'driveFileId', 'driveWebViewLink', 'driveFolderId', 'driveOwnerEmail', 'driveSyncedAt',
+          'uploadedBy', 'uploadedByName', 'aiAnalysis', 'isDemo',
           'createdBy', 'authorizedUids', 'uploadedAt', 'updatedAt'
         ]) &&
         isValidId(data.eventId) &&
@@ -283,6 +301,11 @@ service cloud.firestore {
         data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 100 &&
         data.fileUrl is string && data.fileUrl.size() >= 1 && data.fileUrl.size() <= 500 &&
         data.fileSize is number && data.fileSize >= 0 &&
+        (!('driveFileId' in data) || data.driveFileId == null || (data.driveFileId is string && data.driveFileId.size() <= 200)) &&
+        (!('driveWebViewLink' in data) || data.driveWebViewLink == null || (data.driveWebViewLink is string && data.driveWebViewLink.size() <= 600)) &&
+        (!('driveFolderId' in data) || data.driveFolderId == null || (data.driveFolderId is string && data.driveFolderId.size() <= 200)) &&
+        (!('driveOwnerEmail' in data) || data.driveOwnerEmail == null || (data.driveOwnerEmail is string && data.driveOwnerEmail.size() <= 200)) &&
+        (!('driveSyncedAt' in data) || data.driveSyncedAt == null || (data.driveSyncedAt is string && data.driveSyncedAt.size() <= 60)) &&
         isValidId(data.uploadedBy) &&
         data.uploadedByName is string && data.uploadedByName.size() >= 1 && data.uploadedByName.size() <= 120 &&
         (!('aiAnalysis' in data) || data.aiAnalysis == null || data.aiAnalysis is map) &&
@@ -345,11 +368,12 @@ service cloud.firestore {
           'salesDate', 'salesLocation', 'isDemo', 'createdBy', 'authorizedUids', 'createdAt'
         ]) &&
         data.keys().hasOnly([
-          'eventId', 'productName', 'productCategory', 'recordType', 'unitsSold',
+          'eventId', 'customerName', 'productName', 'productCategory', 'recordType', 'unitsSold',
           'unitPrice', 'totalRevenue', 'purchasersCount', 'retailerOrders',
           'salesDate', 'salesLocation', 'isDemo', 'createdBy', 'authorizedUids', 'createdAt'
         ]) &&
         isValidId(data.eventId) &&
+        (!('customerName' in data) || data.customerName == null || (data.customerName is string && data.customerName.size() <= 120)) &&
         data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 160 &&
         data.productCategory is string && data.productCategory.size() >= 1 && data.productCategory.size() <= 80 &&
         data.recordType in ['sampling', 'promotional_sale', 'confirmed_order'] &&
@@ -436,13 +460,16 @@ service cloud.firestore {
           'authorizedUids', 'createdAt'
         ]) &&
         data.keys().hasOnly([
-          'eventId', 'weekKey', 'customerName', 'appInstalled', 'recharged',
-          'rechargeAmount', 'planType', 'rechargeDate', 'notes', 'recordedBy',
-          'recordedByName', 'isDemo', 'createdBy', 'authorizedUids', 'createdAt'
+          'eventId', 'weekKey', 'customerName', 'mobileMasked', 'contactConsent',
+          'appInstalled', 'recharged', 'rechargeAmount', 'planType', 'rechargeDate',
+          'notes', 'recordedBy', 'recordedByName', 'isDemo', 'createdBy',
+          'authorizedUids', 'createdAt'
         ]) &&
         isValidId(data.eventId) &&
         data.weekKey is string && data.weekKey.size() >= 4 && data.weekKey.size() <= 16 &&
         (!('customerName' in data) || data.customerName == null || (data.customerName is string && data.customerName.size() <= 120)) &&
+        (!('mobileMasked' in data) || data.mobileMasked == null || (data.mobileMasked is string && data.mobileMasked.size() <= 24)) &&
+        (!('contactConsent' in data) || data.contactConsent is bool) &&
         data.appInstalled is bool &&
         data.recharged is bool &&
         data.rechargeAmount is number && data.rechargeAmount >= 0 &&
@@ -497,7 +524,8 @@ service cloud.firestore {
           'eventId', 'eventCode', 'eventName', 'analysisType', 'modelVersion',
           'summary', 'customerIntelligence', 'productIntelligence',
           'locationIntelligence', 'competitorIntelligence', 'marketingIntelligence',
-          'missingDataFlags', 'isDemo', 'createdBy', 'authorizedUids', 'createdAt'
+          'visualMediaIntelligence', 'missingDataFlags', 'isDemo', 'createdBy',
+          'authorizedUids', 'createdAt'
         ]) &&
         (!('eventId' in data) || data.eventId == null || isValidId(data.eventId)) &&
         (!('eventCode' in data) || data.eventCode == null || (data.eventCode is string && data.eventCode.size() <= 64)) &&
@@ -510,6 +538,7 @@ service cloud.firestore {
         data.locationIntelligence is map &&
         data.competitorIntelligence is map &&
         data.marketingIntelligence is map &&
+        (!('visualMediaIntelligence' in data) || data.visualMediaIntelligence == null || data.visualMediaIntelligence is map) &&
         isValidStringList(data.missingDataFlags, 20, 300) &&
         data.isDemo is bool &&
         isValidId(data.createdBy) &&
@@ -643,7 +672,7 @@ service cloud.firestore {
           'isDemo', 'createdBy', 'authorizedUids', 'startedAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'eventId', 'eventCode', 'eventName', 'eventLocation', 'tripDate',
+          'eventId', 'eventCode', 'eventName', 'eventLocation', 'tripDate', 'tripDirection',
           'userId', 'userName', 'userTier', 'status', 'startLat', 'startLng',
           'endLat', 'endLng', 'routeDistanceKm', 'gpsTrackedKm',
           'trackedDistanceKm', 'trackedPointsCount', 'ratePerKm',
@@ -656,6 +685,7 @@ service cloud.firestore {
         data.eventName is string && data.eventName.size() >= 1 && data.eventName.size() <= 200 &&
         data.eventLocation is string && data.eventLocation.size() >= 1 && data.eventLocation.size() <= 200 &&
         data.tripDate is string && data.tripDate.size() >= 4 && data.tripDate.size() <= 20 &&
+        (!('tripDirection' in data) || data.tripDirection == null || data.tripDirection in ['TO_EVENT', 'TO_HOME']) &&
         isValidId(data.userId) &&
         data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120 &&
         data.userTier in ['Full-Timer', 'Intern'] &&
@@ -678,6 +708,99 @@ service cloud.firestore {
         isValidId(data.createdBy) &&
         isValidUidList(data.authorizedUids) &&
         data.startedAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFinanceAccessGrant(data) {
+      return data.keys().hasAll(['uid', 'email', 'isActive', 'grantedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'name', 'isActive', 'grantedBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        (!('name' in data) || data.name == null || (data.name is string && data.name.size() <= 120)) &&
+        data.isActive is bool &&
+        isValidId(data.grantedBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidReccePaymentDetails(data) {
+      return data.keys().hasAll(['ownerUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'ownerUid', 'accountHolderName', 'bankName', 'accountNumber',
+          'ifscCode', 'upiId', 'gstDetails', 'paymentTerms', 'paymentDueDate',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerUid) &&
+        (!('accountHolderName' in data) || data.accountHolderName == null || (data.accountHolderName is string && data.accountHolderName.size() <= 160)) &&
+        (!('bankName' in data) || data.bankName == null || (data.bankName is string && data.bankName.size() <= 160)) &&
+        (!('accountNumber' in data) || data.accountNumber == null || (data.accountNumber is string && data.accountNumber.size() <= 64)) &&
+        (!('ifscCode' in data) || data.ifscCode == null || (data.ifscCode is string && data.ifscCode.size() <= 32)) &&
+        (!('upiId' in data) || data.upiId == null || (data.upiId is string && data.upiId.size() <= 120)) &&
+        (!('gstDetails' in data) || data.gstDetails == null || (data.gstDetails is string && data.gstDetails.size() <= 120)) &&
+        (!('paymentTerms' in data) || data.paymentTerms == null || (data.paymentTerms is string && data.paymentTerms.size() <= 500)) &&
+        (!('paymentDueDate' in data) || data.paymentDueDate == null || (data.paymentDueDate is string && data.paymentDueDate.size() <= 40)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBtlRecce(data) {
+      return data.keys().hasAll([
+          'recceCode', 'category', 'locationName', 'contactPersonName', 'fullAddress',
+          'area', 'city', 'latitude', 'longitude', 'locationSource', 'recceDate',
+          'conductedByUid', 'conductedByName', 'conductedByTier', 'recceStatus',
+          'approvalStatus', 'stallSpaceAvailable', 'brandingPermission',
+          'electricityAvailable', 'hasRestrictedBankDetails', 'photoUrls',
+          'isDemo', 'createdBy', 'authorizedUids', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'recceCode', 'category', 'locationName', 'fmNumber', 'branchName',
+          'contactPersonName', 'contactNumber', 'fullAddress', 'area', 'city',
+          'pinCode', 'latitude', 'longitude', 'googlePlaceId', 'gpsAccuracyMeters',
+          'locationCapturedAt', 'locationSource', 'recceDate', 'conductedByUid',
+          'conductedByName', 'conductedByTier', 'assignedExecutiveName',
+          'recceStatus', 'approvalStatus', 'approvalNotes', 'approvedByUid',
+          'approvedByName', 'approvedAtIso', 'convertedEventId',
+          'totalFlats', 'occupiedFlats', 'vacantFlats', 'occupancyPercent',
+          'estimatedPopulation', 'towersCount', 'communityCategory',
+          'existingMarketingActivities', 'permissionStatus',
+          'estimatedDailyFootfall', 'membershipEstimate', 'storeType',
+          'stallSpaceAvailable', 'proposedStallLocation', 'stallSpaceAvailability',
+          'stallLengthFt', 'stallWidthFt', 'stallDimensionsText', 'stallPlacement',
+          'brandingPermission', 'canopyPermission', 'promotionalActivityPermission',
+          'productDisplayPermission', 'samplingPermission',
+          'electricityAvailable', 'electricityProvidedByCommunity', 'powerSocketNearStall',
+          'additionalElectricityCharges', 'waterAvailability', 'rainProtection',
+          'parkingAvailability', 'otherFacilities',
+          'commercialStatus', 'stallRentalCharges', 'securityDeposit',
+          'paymentFrequency', 'paymentMode', 'paymentTermsSummary',
+          'hasRestrictedBankDetails', 'photoUrls', 'photoDriveLinks', 'remarks',
+          'isDemo', 'createdBy', 'authorizedUids', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.recceCode) &&
+        data.category in ['Community', 'Gym', 'Retail Store'] &&
+        data.locationName is string && data.locationName.size() <= 200 &&
+        data.contactPersonName is string && data.contactPersonName.size() <= 120 &&
+        data.fullAddress is string && data.fullAddress.size() <= 500 &&
+        data.area is string && data.area.size() <= 160 &&
+        data.city is string && data.city.size() <= 120 &&
+        data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+        data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+        data.locationSource in ['GPS', 'PLACE_SEARCH', 'MANUAL_PIN'] &&
+        data.recceDate is string && data.recceDate.size() <= 20 &&
+        isValidId(data.conductedByUid) &&
+        data.conductedByName is string && data.conductedByName.size() <= 120 &&
+        data.conductedByTier in ['Full-Timer', 'Intern'] &&
+        data.recceStatus in ['Draft', 'Submitted', 'Under Review', 'Approved', 'Rejected', 'Changes Requested'] &&
+        data.approvalStatus in ['PENDING', 'APPROVED', 'CHANGES_REQUESTED', 'REJECTED'] &&
+        data.stallSpaceAvailable is bool &&
+        data.brandingPermission is bool &&
+        data.electricityAvailable is bool &&
+        data.hasRestrictedBankDetails is bool &&
+        isValidStringList(data.photoUrls, 15, 500) &&
+        data.isDemo is bool &&
+        isValidId(data.createdBy) &&
+        isValidUidList(data.authorizedUids) &&
+        data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
@@ -708,8 +831,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           isAdmin() ||
-          (isLeaderOrAdmin() && incoming().roleName in ['Team Member', 'Team Leader']) ||
-          (isFullTimerOrAdmin() && incoming().memberTier == 'Intern' && incoming().roleName == 'Team Member')
+          (isFullTimerOrAdmin() && incoming().roleName in ['Team Member', 'Team Leader'])
         );
       allow update: if isValidId(policyId) &&
         isValidAccessPolicy(incoming()) &&
@@ -718,12 +840,11 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           isAdmin() ||
-          (isLeaderOrAdmin() && incoming().roleName in ['Team Member', 'Team Leader'] && existing().roleName in ['Team Member', 'Team Leader']) ||
-          (isFullTimerOrAdmin() && existing().memberTier == 'Intern' && incoming().memberTier == 'Intern' && incoming().roleName == 'Team Member')
+          (isFullTimerOrAdmin() && incoming().roleName in ['Team Member', 'Team Leader'] && existing().roleName in ['Team Member', 'Team Leader'])
         );
       allow delete: if isValidId(policyId) && (
-        isLeaderOrAdmin() ||
-        (isFullTimerOrAdmin() && existing().memberTier == 'Intern')
+        isAdmin() ||
+        (isFullTimerOrAdmin() && existing().roleName in ['Team Member', 'Team Leader'])
       );
     }
 
@@ -779,7 +900,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['roleName', 'memberTier', 'region', 'isActive', 'name', 'updatedAt'])) ||
-          (isLeaderOrAdmin() && incoming().roleName in ['Team Member', 'Team Leader'] && existing().roleName in ['Team Member', 'Team Leader'] && incoming().diff(existing()).affectedKeys().hasOnly(['roleName', 'memberTier', 'region', 'isActive', 'updatedAt'])) ||
+          (isFullTimerOrAdmin() && incoming().roleName in ['Team Member', 'Team Leader'] && existing().roleName in ['Team Member', 'Team Leader'] && incoming().diff(existing()).affectedKeys().hasOnly(['roleName', 'memberTier', 'region', 'isActive', 'updatedAt'])) ||
           (isOwner(userId) && hasCallerAccessPolicy() && (!('isActive' in callerAccessPolicy()) || callerAccessPolicy().isActive == true) && incoming().roleName == callerAccessPolicy().roleName && (!('memberTier' in incoming()) || incoming().memberTier == callerAccessPolicy().memberTier) && incoming().isActive == true && incoming().diff(existing()).affectedKeys().hasOnly(['roleName', 'memberTier', 'name', 'region', 'isActive', 'updatedAt'])) ||
           (isOwner(userId) && incoming().roleName == existing().roleName && (!('memberTier' in incoming()) || !('memberTier' in existing()) || incoming().memberTier == existing().memberTier) && incoming().isActive == existing().isActive && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'region', 'updatedAt']))
         );
@@ -789,8 +910,8 @@ service cloud.firestore {
     match /settings/{settingId} {
       allow get: if isVerifiedSignedIn() && isValidId(settingId) && settingId == 'email_automation' && isFullTimerOrAdmin();
       allow list: if false;
-      allow create: if isVerifiedSignedIn() && isValidId(settingId) && settingId == 'email_automation' && isValidEmailSettings(incoming()) && incoming().updatedAt == request.time && isLeaderOrAdmin();
-      allow update: if isVerifiedSignedIn() && isValidId(settingId) && settingId == 'email_automation' && isValidEmailSettings(incoming()) && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['recipients', 'ccRecipients', 'autoSendOnComplete', 'senderDisplayName', 'subjectTemplate', 'includePdfAttachment', 'customGreeting', 'customClosing', 'updatedBy', 'updatedAt']) && isLeaderOrAdmin();
+      allow create: if isVerifiedSignedIn() && isValidId(settingId) && settingId == 'email_automation' && isValidEmailSettings(incoming()) && incoming().updatedAt == request.time && isFullTimerOrAdmin();
+      allow update: if isVerifiedSignedIn() && isValidId(settingId) && settingId == 'email_automation' && isValidEmailSettings(incoming()) && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['recipients', 'ccRecipients', 'autoSendOnComplete', 'senderDisplayName', 'subjectTemplate', 'includePdfAttachment', 'customGreeting', 'customClosing', 'updatedBy', 'updatedAt']) && isFullTimerOrAdmin();
       allow delete: if false;
     }
 
@@ -830,7 +951,7 @@ service cloud.firestore {
             ])
           )
         );
-      allow delete: if isValidId(eventId) && isFullTimerOrAdmin() && (existing().isDemo == true || isAdmin() || existing().createdBy == request.auth.uid);
+      allow delete: if isValidId(eventId) && isFullTimerOrAdmin();
 
       match /team_members/{memberId} {
         allow get: if isVerifiedSignedIn() && isValidId(eventId) && isValidId(memberId) && (isActiveMember() || isLeaderOrAdmin() || get(/databases/$(database)/documents/events/$(eventId)).data.createdBy == request.auth.uid || existing().isDemo == true);
@@ -841,10 +962,9 @@ service cloud.firestore {
           incoming().eventId == eventId &&
           incoming().createdBy == request.auth.uid &&
           request.auth.uid in incoming().authorizedUids &&
-          incoming().createdAt == request.time &&
-          exists(/databases/$(database)/documents/events/$(eventId));
+          incoming().createdAt == request.time ;
         allow update: if false;
-        allow delete: if isValidId(eventId) && isValidId(memberId) && (isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
+        allow delete: if isValidId(eventId) && isValidId(memberId) && (isFullTimerOrAdmin() || isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
       }
 
       match /products/{productId} {
@@ -856,10 +976,9 @@ service cloud.firestore {
           incoming().eventId == eventId &&
           incoming().createdBy == request.auth.uid &&
           request.auth.uid in incoming().authorizedUids &&
-          incoming().createdAt == request.time &&
-          exists(/databases/$(database)/documents/events/$(eventId));
+          incoming().createdAt == request.time ;
         allow update: if false;
-        allow delete: if isValidId(eventId) && isValidId(productId) && (isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
+        allow delete: if isValidId(eventId) && isValidId(productId) && (isFullTimerOrAdmin() || isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
       }
 
       match /attendance/{attendanceId} {
@@ -873,8 +992,7 @@ service cloud.firestore {
           incoming().recordedBy == request.auth.uid &&
           request.auth.uid in incoming().authorizedUids &&
           incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time &&
-          exists(/databases/$(database)/documents/events/$(eventId));
+          incoming().updatedAt == request.time ;
         allow update: if isVerifiedSignedIn() &&
           isValidId(eventId) && isValidId(attendanceId) &&
           isValidEventAttendance(incoming()) &&
@@ -889,7 +1007,7 @@ service cloud.firestore {
               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'checkInTime', 'checkOutTime', 'notes', 'recordedBy', 'recordedByName', 'updatedAt'])
             )
           );
-        allow delete: if isValidId(eventId) && isValidId(attendanceId) && (isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
+        allow delete: if isValidId(eventId) && isValidId(attendanceId) && (isFullTimerOrAdmin() || isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
       }
     }
 
@@ -901,10 +1019,9 @@ service cloud.firestore {
         isValidEventMedia(incoming()) &&
         incoming().createdBy == request.auth.uid &&
         incoming().uploadedBy == request.auth.uid &&
-        request.auth.uid in incoming().authorizedUids &&
+        (isAdmin() || isFullTimerOrAdmin() || request.auth.uid in incoming().authorizedUids) &&
         incoming().uploadedAt == request.time &&
-        incoming().updatedAt == request.time &&
-        exists(/databases/$(database)/documents/events/$(incoming().eventId));
+        incoming().updatedAt == request.time;
       allow update: if isVerifiedSignedIn() &&
         isValidId(mediaId) &&
         isValidEventMedia(incoming()) &&
@@ -916,11 +1033,13 @@ service cloud.firestore {
         (
           isAdmin() ||
           (
-            (existing().createdBy == request.auth.uid || isFullTimerOrAdmin()) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['aiAnalysis', 'updatedAt'])
+            (existing().createdBy == request.auth.uid || isFullTimerOrAdmin() || isLeaderOrAdmin()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'aiAnalysis', 'driveFileId', 'driveWebViewLink', 'driveFolderId', 'driveOwnerEmail', 'driveSyncedAt', 'updatedAt'
+            ])
           )
         );
-      allow delete: if isValidId(mediaId) && (isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
+      allow delete: if isValidId(mediaId) && (isFullTimerOrAdmin() || isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
     }
 
     match /customer_feedback/{feedbackId} {
@@ -932,8 +1051,7 @@ service cloud.firestore {
         incoming().createdBy == request.auth.uid &&
         request.auth.uid in incoming().authorizedUids &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        exists(/databases/$(database)/documents/events/$(incoming().eventId));
+        incoming().updatedAt == request.time;
       allow update: if isVerifiedSignedIn() &&
         isValidId(feedbackId) &&
         isValidCustomerFeedback(incoming()) &&
@@ -950,20 +1068,19 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['resolutionStatus', 'resolutionNotes', 'followUpRequired', 'updatedAt'])
           )
         );
-      allow delete: if isValidId(feedbackId) && (isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
+      allow delete: if isValidId(feedbackId) && (isFullTimerOrAdmin() || isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
 
       match /private/{docId} {
-        allow get: if isVerifiedSignedIn() && isValidId(feedbackId) && isValidId(docId) && docId == 'contact' && (existing().ownerUid == request.auth.uid || isAdmin());
+        allow get: if isVerifiedSignedIn() && isValidId(feedbackId) && isValidId(docId) && docId == 'contact' && (existing().ownerUid == request.auth.uid || isFullTimerOrAdmin() || isAdmin());
         allow list: if false;
         allow create: if isVerifiedSignedIn() &&
           isValidId(feedbackId) && isValidId(docId) && docId == 'contact' &&
           isValidPrivateContact(incoming()) &&
           incoming().ownerUid == request.auth.uid &&
           incoming().contactConsent == true &&
-          incoming().createdAt == request.time &&
-          exists(/databases/$(database)/documents/customer_feedback/$(feedbackId));
+          incoming().createdAt == request.time;
         allow update: if false;
-        allow delete: if isValidId(feedbackId) && isValidId(docId) && (isAdmin() || existing().ownerUid == request.auth.uid);
+        allow delete: if isValidId(feedbackId) && isValidId(docId) && (isFullTimerOrAdmin() || isAdmin() || existing().ownerUid == request.auth.uid);
       }
     }
 
@@ -975,10 +1092,9 @@ service cloud.firestore {
         isValidSalesRecord(incoming()) &&
         incoming().createdBy == request.auth.uid &&
         request.auth.uid in incoming().authorizedUids &&
-        incoming().createdAt == request.time &&
-        exists(/databases/$(database)/documents/events/$(incoming().eventId));
+        incoming().createdAt == request.time;
       allow update: if false;
-      allow delete: if isValidId(saleId) && (isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
+      allow delete: if isValidId(saleId) && (isFullTimerOrAdmin() || isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
     }
 
     match /product_trials/{trialId} {
@@ -989,10 +1105,9 @@ service cloud.firestore {
         isValidProductTrial(incoming()) &&
         incoming().createdBy == request.auth.uid &&
         request.auth.uid in incoming().authorizedUids &&
-        incoming().createdAt == request.time &&
-        exists(/databases/$(database)/documents/events/$(incoming().eventId));
+        incoming().createdAt == request.time;
       allow update: if false;
-      allow delete: if isValidId(trialId) && (isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
+      allow delete: if isValidId(trialId) && (isFullTimerOrAdmin() || isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
     }
 
     match /leads/{leadId} {
@@ -1003,10 +1118,9 @@ service cloud.firestore {
         isValidLead(incoming()) &&
         incoming().createdBy == request.auth.uid &&
         request.auth.uid in incoming().authorizedUids &&
-        incoming().createdAt == request.time &&
-        exists(/databases/$(database)/documents/events/$(incoming().eventId));
+        incoming().createdAt == request.time;
       allow update: if false;
-      allow delete: if isValidId(leadId) && (isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
+      allow delete: if isValidId(leadId) && (isFullTimerOrAdmin() || isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
 
       match /private/{docId} {
         allow get: if isVerifiedSignedIn() && isValidId(leadId) && isValidId(docId) && docId == 'contact' && (existing().ownerUid == request.auth.uid || isAdmin());
@@ -1016,10 +1130,9 @@ service cloud.firestore {
           isValidPrivateContact(incoming()) &&
           incoming().ownerUid == request.auth.uid &&
           incoming().contactConsent == true &&
-          incoming().createdAt == request.time &&
-          exists(/databases/$(database)/documents/leads/$(leadId));
+          incoming().createdAt == request.time;
         allow update: if false;
-        allow delete: if isValidId(leadId) && isValidId(docId) && (isAdmin() || existing().ownerUid == request.auth.uid);
+        allow delete: if isValidId(leadId) && isValidId(docId) && (isFullTimerOrAdmin() || isAdmin() || existing().ownerUid == request.auth.uid);
       }
     }
 
@@ -1032,10 +1145,9 @@ service cloud.firestore {
         incoming().createdBy == request.auth.uid &&
         incoming().recordedBy == request.auth.uid &&
         request.auth.uid in incoming().authorizedUids &&
-        incoming().createdAt == request.time &&
-        exists(/databases/$(database)/documents/events/$(incoming().eventId));
+        incoming().createdAt == request.time;
       allow update: if false;
-      allow delete: if isValidId(couponId) && (isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
+      allow delete: if isValidId(couponId) && (isFullTimerOrAdmin() || isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
 
       match /private/{docId} {
         allow get: if isVerifiedSignedIn() && isValidId(couponId) && isValidId(docId) && docId == 'contact' && (existing().ownerUid == request.auth.uid || isFullTimerOrAdmin() || isAdmin());
@@ -1044,10 +1156,9 @@ service cloud.firestore {
           isValidId(couponId) && isValidId(docId) && docId == 'contact' &&
           isValidPrivateContact(incoming()) &&
           incoming().ownerUid == request.auth.uid &&
-          incoming().createdAt == request.time &&
-          exists(/databases/$(database)/documents/farm_visit_coupons/$(couponId));
+          incoming().createdAt == request.time;
         allow update: if false;
-        allow delete: if isValidId(couponId) && isValidId(docId) && (isAdmin() || existing().ownerUid == request.auth.uid);
+        allow delete: if isValidId(couponId) && isValidId(docId) && (isFullTimerOrAdmin() || isAdmin() || existing().ownerUid == request.auth.uid);
       }
     }
 
@@ -1060,10 +1171,21 @@ service cloud.firestore {
         incoming().createdBy == request.auth.uid &&
         incoming().recordedBy == request.auth.uid &&
         request.auth.uid in incoming().authorizedUids &&
-        incoming().createdAt == request.time &&
-        exists(/databases/$(database)/documents/events/$(incoming().eventId));
+        incoming().createdAt == request.time;
       allow update: if false;
-      allow delete: if isValidId(rechargeId) && (isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
+      allow delete: if isValidId(rechargeId) && (isFullTimerOrAdmin() || isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
+
+      match /private/{docId} {
+        allow get: if isVerifiedSignedIn() && isValidId(rechargeId) && isValidId(docId) && docId == 'contact' && (existing().ownerUid == request.auth.uid || isFullTimerOrAdmin() || isAdmin());
+        allow list: if false;
+        allow create: if isVerifiedSignedIn() &&
+          isValidId(rechargeId) && isValidId(docId) && docId == 'contact' &&
+          isValidPrivateContact(incoming()) &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(rechargeId) && isValidId(docId) && (isFullTimerOrAdmin() || isAdmin() || existing().ownerUid == request.auth.uid);
+      }
     }
 
     match /competitor_observations/{obsId} {
@@ -1074,10 +1196,9 @@ service cloud.firestore {
         isValidCompetitorObservation(incoming()) &&
         incoming().createdBy == request.auth.uid &&
         request.auth.uid in incoming().authorizedUids &&
-        incoming().createdAt == request.time &&
-        exists(/databases/$(database)/documents/events/$(incoming().eventId));
+        incoming().createdAt == request.time;
       allow update: if false;
-      allow delete: if isValidId(obsId) && (isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
+      allow delete: if isValidId(obsId) && (isFullTimerOrAdmin() || isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
     }
 
     match /ai_analyses/{analysisId} {
@@ -1088,10 +1209,9 @@ service cloud.firestore {
         isValidAiAnalysis(incoming()) &&
         incoming().createdBy == request.auth.uid &&
         request.auth.uid in incoming().authorizedUids &&
-        incoming().createdAt == request.time &&
-        (incoming().analysisType == 'CROSS_EVENT' || (('eventId' in incoming()) && incoming().eventId != null && exists(/databases/$(database)/documents/events/$(incoming().eventId))));
+        incoming().createdAt == request.time;
       allow update: if false;
-      allow delete: if isValidId(analysisId) && (isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
+      allow delete: if isValidId(analysisId) && (isFullTimerOrAdmin() || isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
     }
 
     match /event_reports/{reportId} {
@@ -1104,8 +1224,7 @@ service cloud.firestore {
         incoming().generatedBy == request.auth.uid &&
         request.auth.uid in incoming().authorizedUids &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        exists(/databases/$(database)/documents/events/$(incoming().eventId));
+        incoming().updatedAt == request.time;
       allow update: if isFullTimerOrAdmin() &&
         isValidId(reportId) &&
         isValidEventReport(incoming()) &&
@@ -1122,7 +1241,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
           )
         );
-      allow delete: if isValidId(reportId) && (isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
+      allow delete: if isValidId(reportId) && (isFullTimerOrAdmin() || isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
     }
 
     match /email_logs/{logId} {
@@ -1134,11 +1253,9 @@ service cloud.firestore {
         incoming().createdBy == request.auth.uid &&
         incoming().sentBy == request.auth.uid &&
         request.auth.uid in incoming().authorizedUids &&
-        incoming().sentAt == request.time &&
-        exists(/databases/$(database)/documents/events/$(incoming().eventId)) &&
-        exists(/databases/$(database)/documents/event_reports/$(incoming().reportId));
+        incoming().sentAt == request.time;
       allow update: if false;
-      allow delete: if isValidId(logId) && (isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
+      allow delete: if isValidId(logId) && (isFullTimerOrAdmin() || isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
     }
 
     match /notifications/{notifId} {
@@ -1164,7 +1281,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'updatedAt'])
           )
         );
-      allow delete: if isValidId(notifId) && (isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
+      allow delete: if isValidId(notifId) && (isFullTimerOrAdmin() || isLeaderOrAdmin() || existing().createdBy == request.auth.uid);
     }
 
     match /travel_trips/{tripId} {
@@ -1192,8 +1309,7 @@ service cloud.firestore {
         incoming().status == 'IN_PROGRESS' &&
         incoming().ratePerKm == 4 &&
         incoming().startedAt == request.time &&
-        incoming().updatedAt == request.time &&
-        exists(/databases/$(database)/documents/events/$(incoming().eventId));
+        incoming().updatedAt == request.time;
       allow update: if isVerifiedSignedIn() &&
         isValidId(tripId) &&
         isValidTravelTrip(incoming()) &&
@@ -1216,9 +1332,106 @@ service cloud.firestore {
           )
         );
       allow delete: if isValidId(tripId) && (
+        isFullTimerOrAdmin() ||
         isLeaderOrAdmin() ||
         (existing().isDemo == true && existing().createdBy == request.auth.uid)
       );
+    }
+
+    match /finance_access/{targetUid} {
+      allow get: if isValidId(targetUid) && (isOwner(targetUid) || isLeadershipOrAdmin());
+      allow list: if isLeadershipOrAdmin();
+      allow create: if isLeadershipOrAdmin() &&
+        isValidId(targetUid) &&
+        isValidFinanceAccessGrant(incoming()) &&
+        incoming().uid == targetUid &&
+        incoming().grantedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isLeadershipOrAdmin() &&
+        isValidId(targetUid) &&
+        isValidFinanceAccessGrant(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().grantedBy == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow delete: if isLeadershipOrAdmin() && isValidId(targetUid);
+    }
+
+    match /btl_recces/{recceId} {
+      allow get: if isVerifiedSignedIn() && isValidId(recceId) && (
+        isFullTimerOrAdmin() ||
+        isLeaderOrAdmin() ||
+        (isActiveMember() && (existing().conductedByUid == request.auth.uid || existing().createdBy == request.auth.uid))
+      );
+      allow list: if isVerifiedSignedIn() && (
+        isFullTimerOrAdmin() ||
+        isLeaderOrAdmin() ||
+        (isActiveMember() && (resource.data.conductedByUid == request.auth.uid || resource.data.createdBy == request.auth.uid))
+      );
+      allow create: if isActiveMember() &&
+        isValidId(recceId) &&
+        isValidBtlRecce(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().conductedByUid == request.auth.uid &&
+        request.auth.uid in incoming().authorizedUids &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isFullTimerOrAdmin() || incoming().approvalStatus == 'PENDING');
+      allow update: if isActiveMember() &&
+        isValidId(recceId) &&
+        isValidBtlRecce(incoming()) &&
+        incoming().recceCode == existing().recceCode &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().conductedByUid == existing().conductedByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isFullTimerOrAdmin() ||
+          isLeaderOrAdmin() ||
+          (
+            existing().createdBy == request.auth.uid &&
+            existing().approvalStatus in ['PENDING', 'CHANGES_REQUESTED'] &&
+            incoming().approvalStatus == 'PENDING' &&
+            incoming().recceStatus in ['Draft', 'Submitted']
+          )
+        );
+      allow delete: if isValidId(recceId) && (
+        isLeaderOrAdmin() ||
+        isFullTimerOrAdmin() ||
+        (isVerifiedSignedIn() && existing().createdBy == request.auth.uid && (existing().approvalStatus == 'PENDING' || existing().isDemo == true))
+      );
+
+      match /restricted_payment/{docId} {
+        allow get: if isValidId(recceId) && isValidId(docId) && docId == 'bank_details' && isFinanceOrLeadership();
+        allow list: if false;
+        allow create: if isVerifiedSignedIn() &&
+          isValidId(recceId) &&
+          isValidId(docId) &&
+          docId == 'bank_details' &&
+          isValidReccePaymentDetails(incoming()) &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/btl_recces/$(recceId)) &&
+          (
+            get(/databases/$(database)/documents/btl_recces/$(recceId)).data.createdBy == request.auth.uid ||
+            isFinanceOrLeadership()
+          );
+        allow update: if isFinanceOrLeadership() &&
+          isValidId(recceId) &&
+          isValidId(docId) &&
+          docId == 'bank_details' &&
+          isValidReccePaymentDetails(incoming()) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time;
+        allow delete: if isValidId(recceId) && isValidId(docId) && docId == 'bank_details' && (
+          isFinanceOrLeadership() ||
+          (isVerifiedSignedIn() && existing().ownerUid == request.auth.uid && get(/databases/$(database)/documents/btl_recces/$(recceId)).data.isDemo == true)
+        );
+      }
     }
 
     match /audit_logs/{logId} {

@@ -1,9 +1,36 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  --sf-canvas: #F3F6F3;
+  --sf-surface: #FFFFFF;
+  --sf-subtle: #EAF0EA;
+  --sf-border: #D7E2D8;
+  --sf-ink: #0C1C12;
+  --sf-muted: #425B4B;
+  --sf-soft: #617869;
+  --sf-brand: #0D6E47;
+  --sf-brand-hover: #095436;
+  --sf-gold: #D97706;
+}
+
+.dark {
+  --sf-canvas: #08110C;
+  --sf-surface: #0F1C15;
+  --sf-subtle: #15261D;
+  --sf-border: #1F3528;
+  --sf-ink: #ECFDF4;
+  --sf-muted: #A6C0B0;
+  --sf-soft: #7C9887;
+  --sf-brand: #10B981;
+  --sf-brand-hover: #059669;
+  --sf-gold: #FBBF24;
 }
 
 @layer base {
@@ -14,13 +41,14 @@
 
   body {
     font-family: var(--font-sans);
-    background-color: #FAF9F4;
-    color: #111C14;
+    background-color: var(--sf-canvas);
+    color: var(--sf-ink);
     -webkit-tap-highlight-color: transparent;
   }
 
   h1, h2, h3, h4 {
     font-family: var(--font-display);
+    text-wrap: balance;
   }
 
   button,
@@ -30,6 +58,15 @@
   textarea {
     touch-action: manipulation;
   }
+
+  button:focus-visible,
+  a:focus-visible,
+  select:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid var(--sf-brand);
+    outline-offset: 2px;
+  }
 }
 
 .tabular-nums {
@@ -38,6 +75,29 @@
 
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Recharts tooltip & axis harmony across Daylight Meadow and Night Pasture themes */
+.recharts-default-tooltip {
+  background-color: var(--sf-surface) !important;
+  border-color: var(--sf-border) !important;
+  border-radius: 10px !important;
+  color: var(--sf-ink) !important;
+  font-size: 12px !important;
+  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.14) !important;
+}
+
+.recharts-tooltip-item,
+.recharts-tooltip-label {
+  color: var(--sf-ink) !important;
+}
+
+.dark .recharts-cartesian-grid line {
+  stroke: #1F3528 !important;
+}
+
+.dark .recharts-text {
+  fill: #A6C0B0 !important;
 }
 
 @keyframes toast-slide-up {
@@ -59,6 +119,9 @@
   .toast-enter {
     animation: none;
   }
+  * {
+    transition-duration: 0.01ms !important;
+  }
 }
 
 @media print {
@@ -70,5 +133,6 @@
   }
   body {
     background: #ffffff !important;
+    color: #0C1C12 !important;
   }
 }

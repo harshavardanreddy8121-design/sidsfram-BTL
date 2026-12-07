@@ -1,17 +1,21 @@
 import React, { useState } from 'react';
-import { Briefcase, ClipboardList } from 'lucide-react';
+import { Briefcase, ClipboardList, Moon, Sun } from 'lucide-react';
 import { SignInPortal, signInWithGoogle } from '../lib/firebase';
 
 interface LoginViewProps {
   portal: SignInPortal;
   onPortalChange: (portal: SignInPortal) => void;
   externalError?: string | null;
+  theme?: 'light' | 'dark';
+  onToggleTheme?: () => void;
 }
 
 export const LoginView: React.FC<LoginViewProps> = ({
   portal,
   onPortalChange,
   externalError,
+  theme = 'light',
+  onToggleTheme,
 }) => {
   const [loading, setLoading] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -34,35 +38,61 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const isExecutivePortal = portal === 'full-timer';
 
   return (
-    <div className="min-h-screen bg-[#FAF9F4] flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-white border border-[#E5E5DC] rounded-2xl p-8 space-y-6">
-        <div className="flex items-center justify-center gap-3">
-          <img
-            src="/assets/aistudio/image_7cc9fec6.png"
-            alt="Sid's Farm Logo"
-            className="w-12 h-12 object-contain shrink-0"
-          />
-          <div>
-            <div className="font-bold text-lg text-[#111C14] leading-tight">Sid&apos;s Farm</div>
-            <div className="text-xs text-[#526658]">BTL Marketing</div>
+    <div className="min-h-screen bg-[#F3F6F3] dark:bg-[#08110C] text-[#0C1C12] dark:text-[#ECFDF4] flex items-center justify-center p-4 sm:p-6 transition-colors duration-200">
+      <div className="w-full max-w-md bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-3xl p-6 sm:p-8 shadow-[0_24px_60px_-24px_rgba(12,28,18,0.18)] space-y-6">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <img
+              src="/assets/aistudio/image_7cc9fec6.png"
+              alt="Sid's Farm Logo"
+              referrerPolicy="no-referrer"
+              className="w-11 h-11 object-contain rounded-xl bg-[#0F3D22] p-1 shrink-0"
+            />
+            <div>
+              <div className="font-display font-bold text-base tracking-tight text-[#0C1C12] dark:text-[#ECFDF4]">
+                Sid&apos;s Farm
+              </div>
+              <div className="text-[11px] text-[#0D6E47] dark:text-[#34D399] font-medium">
+                BTL Field Intelligence
+              </div>
+            </div>
           </div>
+          {onToggleTheme && (
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              aria-label={theme === 'dark' ? 'Switch to Daylight theme' : 'Switch to Night theme'}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] bg-[#F3F6F3] dark:bg-[#15261D] text-xs font-medium text-[#0C1C12] dark:text-[#ECFDF4] flex items-center gap-1.5 hover:border-[#0D6E47] transition-colors cursor-pointer"
+            >
+              {theme === 'dark' ? <Sun className="w-3.5 h-3.5 text-[#FBBF24]" /> : <Moon className="w-3.5 h-3.5 text-[#0D6E47]" />}
+            </button>
+          )}
         </div>
 
-        <div className="grid grid-cols-2 gap-2 p-1 bg-[#F3F7F4] border border-[#E2EAE3] rounded-xl">
+        <div className="space-y-1.5">
+          <h2 className="font-display text-xl sm:text-2xl font-bold text-[#0C1C12] dark:text-[#ECFDF4]">
+            {isExecutivePortal ? 'Marketing Executives Login' : 'Interns Login'}
+          </h2>
+          <p className="text-xs text-[#425B4B] dark:text-[#A6C0B0]">
+            Sign in with your authorized workspace Google account to access your field intelligence dashboard.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#EAF0EA] dark:bg-[#15261D] border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl">
           <button
             type="button"
             onClick={() => {
               setLocalError(null);
               onPortalChange('full-timer');
             }}
-            className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+            className={`min-h-[42px] flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
               isExecutivePortal
-                ? 'bg-[#166534] text-white'
-                : 'text-[#526658] hover:text-[#111C14]'
+                ? 'bg-[#0D6E47] dark:bg-[#10B981] text-white dark:text-[#04120B] shadow-sm'
+                : 'text-[#425B4B] dark:text-[#A6C0B0] hover:text-[#0C1C12]'
             }`}
           >
             <Briefcase className="w-3.5 h-3.5 shrink-0" />
-            <span>Marketing Executives</span>
+            <span>Executives</span>
           </button>
           <button
             type="button"
@@ -70,10 +100,10 @@ export const LoginView: React.FC<LoginViewProps> = ({
               setLocalError(null);
               onPortalChange('intern');
             }}
-            className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+            className={`min-h-[42px] flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
               !isExecutivePortal
-                ? 'bg-[#166534] text-white'
-                : 'text-[#526658] hover:text-[#111C14]'
+                ? 'bg-[#0D6E47] dark:bg-[#10B981] text-white dark:text-[#04120B] shadow-sm'
+                : 'text-[#425B4B] dark:text-[#A6C0B0] hover:text-[#0C1C12]'
             }`}
           >
             <ClipboardList className="w-3.5 h-3.5 shrink-0" />
@@ -81,12 +111,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
           </button>
         </div>
 
-        <h1 className="text-xl font-semibold text-center text-[#111C14]">
-          {isExecutivePortal ? 'Marketing Executives Login' : 'Interns Login'}
-        </h1>
-
         {errorMessage && (
-          <div className="p-3.5 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#991B1B] leading-relaxed">
+          <div className="p-3.5 rounded-xl bg-[#FEF2F2] dark:bg-[#2A1215] border border-[#FECACA] dark:border-[#7F1D1D] text-xs text-[#991B1B] dark:text-[#FCA5A5] leading-relaxed">
             {errorMessage}
           </div>
         )}
@@ -95,10 +121,10 @@ export const LoginView: React.FC<LoginViewProps> = ({
           type="button"
           onClick={() => handleGoogleSignIn(portal)}
           disabled={loading}
-          className={`w-full flex items-center justify-center gap-3 px-4 py-3 rounded-lg text-sm font-medium transition-colors disabled:opacity-60 cursor-pointer ${
+          className={`w-full min-h-[48px] flex items-center justify-center gap-3 px-4 py-3 rounded-xl text-sm font-semibold transition-all disabled:opacity-60 cursor-pointer ${
             isExecutivePortal
-              ? 'bg-[#166534] text-white hover:bg-[#14532D]'
-              : 'bg-white border border-[#166534] text-[#166534] hover:bg-[#F0F7F2]'
+              ? 'bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B]'
+              : 'bg-white dark:bg-[#15261D] border border-[#0D6E47] dark:border-[#34D399] text-[#0D6E47] dark:text-[#34D399] hover:bg-[#EAF0EA]'
           }`}
         >
           <span className="w-5 h-5 rounded-full bg-white flex items-center justify-center shrink-0">
@@ -109,14 +135,18 @@ export const LoginView: React.FC<LoginViewProps> = ({
               <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
             </svg>
           </span>
-          <span>
+          <span className="truncate">
             {loading
               ? 'Signing in...'
               : isExecutivePortal
-                ? 'Sign in with Google (Marketing Executives)'
+                ? 'Sign in with Google (Executives)'
                 : 'Sign in with Google (Interns)'}
           </span>
         </button>
+
+        <div className="pt-4 border-t border-[#D7E2D8] dark:border-[#1F3528] text-[11px] text-[#617869] dark:text-[#7C9887] text-center">
+          Authorized workspace accounts only
+        </div>
       </div>
     </div>
   );

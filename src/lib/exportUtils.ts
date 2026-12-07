@@ -52,7 +52,10 @@ export function exportRowsToPdf(filename: string, title: string, rows: Record<st
 }
 
 export async function compressImageFile(file: File, maxWidth = 1400, quality = 0.8): Promise<File> {
-  if (!file.type.startsWith('image/') || file.type === 'image/gif') return file;
+  const lowerName = String(file.name || '').toLowerCase();
+  const isImageByType = file.type.startsWith('image/');
+  const isImageByExt = /\.(jpe?g|png|webp|bmp|avif|heic|heif)$/i.test(lowerName);
+  if ((!isImageByType && !isImageByExt) || file.type === 'image/gif') return file;
   return new Promise((resolve) => {
     const img = new Image();
     const objectUrl = URL.createObjectURL(file);
@@ -60,15 +63,16 @@ export async function compressImageFile(file: File, maxWidth = 1400, quality = 0
       URL.revokeObjectURL(objectUrl);
       const scale = img.width > maxWidth ? maxWidth / img.width : 1;
       const canvas = document.createElement('canvas');
-      canvas.width = Math.round(img.width * scale);
-      canvas.height = Math.round(img.height * scale);
+      canvas.width = Math.max(1, Math.round(img.width * scale));
+      canvas.height = Math.max(1, Math.round(img.height * scale));
       const ctx = canvas.getContext('2d');
       if (!ctx) return resolve(file);
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
       canvas.toBlob(
         (blob) => {
           if (!blob) return resolve(file);
-          resolve(new File([blob], file.name.replace(/\.[^.]+$/, '.jpg'), { type: 'image/jpeg' }));
+          const outName = /\.[^.]+$/.test(file.name) ? file.name.replace(/\.[^.]+$/, '.jpg') : `${file.name || 'photo'}.jpg`;
+          resolve(new File([blob], outName, { type: 'image/jpeg' }));
         },
         'image/jpeg',
         quality

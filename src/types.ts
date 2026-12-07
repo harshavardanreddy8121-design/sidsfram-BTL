@@ -4,6 +4,9 @@ export type MemberTier = 'Full-Timer' | 'Intern';
 export type NavPage =
   | 'dashboard'
   | 'intern-dashboard'
+  | 'leadership-board'
+  | 'travel-allowance'
+  | 'attendance'
   | 'archive'
   | 'events'
   | 'create-event'
@@ -18,6 +21,7 @@ export type NavPage =
   | 'email-automation'
   | 'team'
   | 'brand-catalog'
+  | 'recce'
   | 'settings';
 
 export interface DbUser {
@@ -120,7 +124,10 @@ export interface FeedbackItem {
   severity: 'Low' | 'Medium' | 'High' | 'Critical';
   followUpRequired: boolean;
   assignedMemberName?: string | null;
+  actorName?: string | null;
   resolutionStatus: string;
+  resolutionNotes?: string | null;
+  createdAt?: string;
   followup?: {
     id: string;
     dueDate: string;
@@ -142,6 +149,11 @@ export interface MediaItem {
   mimeType: string;
   fileUrl: string;
   fileSize: number;
+  driveFileId?: string | null;
+  driveWebViewLink?: string | null;
+  driveFolderId?: string | null;
+  driveOwnerEmail?: string | null;
+  driveSyncedAt?: string | null;
   uploadedByName: string;
   uploadedAt: string;
   aiAnalysis?: {
@@ -150,6 +162,12 @@ export interface MediaItem {
     displayQuality?: string;
     activitiesObserved?: string[];
     competitorVisibility?: string;
+    arrangementMistakes?: string[];
+    attireCompliance?: string;
+    tshirtCheck?: string;
+    idCardCheck?: string;
+    footwearCheck?: string;
+    interactionQuality?: string;
     summary?: string;
     analyzedAt?: string;
   } | null;
@@ -160,6 +178,7 @@ export interface SalesRecord {
   eventId: string;
   eventName?: string;
   eventCategory?: string;
+  customerName?: string | null;
   productName: string;
   productCategory: string;
   recordType: 'sampling' | 'promotional_sale' | 'confirmed_order';
@@ -198,6 +217,9 @@ export interface AppRechargeItem {
   eventCode?: string;
   weekKey: string;
   customerName?: string | null;
+  mobileMasked?: string | null;
+  fullMobile?: string | null;
+  contactConsent?: boolean;
   appInstalled: boolean;
   recharged: boolean;
   rechargeAmount: number;
@@ -244,6 +266,8 @@ export const TRAVEL_RATE_PER_KM = 4;
 export type TravelTripStatus = 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED';
 export type TravelVerificationMethod = 'GPS_LIVE' | 'ROUTE_VERIFIED' | 'MANUAL_FALLBACK';
 
+export type TravelTripDirection = 'TO_EVENT' | 'TO_HOME';
+
 export interface TravelTripItem {
   id: string;
   eventId: string;
@@ -251,6 +275,7 @@ export interface TravelTripItem {
   eventName: string;
   eventLocation: string;
   tripDate: string;
+  tripDirection?: TravelTripDirection;
   userId: string;
   userName: string;
   userTier: MemberTier;
@@ -271,3 +296,128 @@ export interface TravelTripItem {
   notes?: string | null;
   isDemo?: boolean;
 }
+
+export type RecceCategory = 'Community' | 'Gym' | 'Retail Store';
+export type RecceLocationSource = 'GPS' | 'PLACE_SEARCH' | 'MANUAL_PIN';
+export type RecceStatus =
+  | 'Draft'
+  | 'Submitted'
+  | 'Under Review'
+  | 'Approved'
+  | 'Rejected'
+  | 'Changes Requested';
+export type RecceApprovalStatus = 'PENDING' | 'APPROVED' | 'CHANGES_REQUESTED' | 'REJECTED';
+export type RecceCommunityCategory = 'Premium' | 'High' | 'Medium' | 'Standard';
+export type RecceStallPlacement = 'Indoor' | 'Outdoor' | 'Both';
+export type RecceCommercialStatus = 'Free' | 'Paid' | 'Negotiable' | 'Barter';
+
+export interface BtlRecceItem {
+  id: string;
+  recceCode: string;
+  category: RecceCategory;
+  locationName: string;
+  fmNumber?: string | null;
+  branchName?: string | null;
+  contactPersonName: string;
+  contactNumber?: string | null;
+  fullAddress: string;
+  area: string;
+  city: string;
+  pinCode?: string | null;
+  latitude: number;
+  longitude: number;
+  googlePlaceId?: string | null;
+  gpsAccuracyMeters?: number | null;
+  locationCapturedAt?: string | null;
+  locationSource: RecceLocationSource;
+  recceDate: string;
+  conductedByUid: string;
+  conductedByName: string;
+  conductedByTier: MemberTier;
+  assignedExecutiveName?: string | null;
+  recceStatus: RecceStatus;
+  approvalStatus: RecceApprovalStatus;
+  approvalNotes?: string | null;
+  approvedByUid?: string | null;
+  approvedByName?: string | null;
+  approvedAtIso?: string | null;
+  convertedEventId?: string | null;
+  // Community metrics
+  totalFlats?: number | null;
+  occupiedFlats?: number | null;
+  vacantFlats?: number | null;
+  occupancyPercent?: number | null;
+  estimatedPopulation?: number | null;
+  towersCount?: number | null;
+  communityCategory?: RecceCommunityCategory | null;
+  existingMarketingActivities?: string | null;
+  permissionStatus?: string | null;
+  // Gym & Retail metrics
+  estimatedDailyFootfall?: number | null;
+  membershipEstimate?: number | null;
+  storeType?: string | null;
+  // Stall & Permissions
+  stallSpaceAvailable: boolean;
+  proposedStallLocation?: string | null;
+  stallSpaceAvailability?: string | null;
+  stallLengthFt?: string | null;
+  stallWidthFt?: string | null;
+  stallDimensionsText?: string | null;
+  stallPlacement?: RecceStallPlacement | null;
+  brandingPermission: boolean;
+  canopyPermission?: boolean;
+  promotionalActivityPermission?: boolean;
+  productDisplayPermission?: boolean;
+  samplingPermission?: boolean;
+  // Electricity & Facilities
+  electricityAvailable: boolean;
+  electricityProvidedByCommunity?: boolean;
+  powerSocketNearStall?: boolean;
+  additionalElectricityCharges?: string | null;
+  waterAvailability?: boolean;
+  rainProtection?: boolean;
+  parkingAvailability?: boolean;
+  otherFacilities?: string | null;
+  // Non-sensitive commercial summary (no bank details!)
+  commercialStatus?: RecceCommercialStatus | null;
+  stallRentalCharges?: number | null;
+  securityDeposit?: number | null;
+  paymentFrequency?: string | null;
+  paymentMode?: string | null;
+  paymentTermsSummary?: string | null;
+  hasRestrictedBankDetails: boolean;
+  // Photos & Remarks
+  photoUrls: string[];
+  photoDriveLinks?: string[] | null;
+  remarks?: string | null;
+  isDemo?: boolean;
+  createdBy: string;
+  authorizedUids?: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReccePaymentDetails {
+  ownerUid?: string;
+  accountHolderName?: string | null;
+  bankName?: string | null;
+  accountNumber?: string | null;
+  ifscCode?: string | null;
+  upiId?: string | null;
+  gstDetails?: string | null;
+  paymentTerms?: string | null;
+  paymentDueDate?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface FinanceAccessGrantItem {
+  uid: string;
+  email: string;
+  name?: string | null;
+  isActive: boolean;
+  grantedBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+

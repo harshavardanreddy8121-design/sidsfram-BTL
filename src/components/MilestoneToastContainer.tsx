@@ -32,65 +32,65 @@ function getToastMeta(item: ToastAlertItem) {
     return {
       category: 'Sales Record',
       icon: Award,
-      borderClass: 'border-[#86EFAC]',
-      iconBoxClass: 'bg-[#F0F7F2] text-[#166534] border-[#BBF7D0]',
-      kickerClass: 'text-[#166534]',
+      borderClass: 'border-[#86EFAC] dark:border-[#10B981]/50',
+      iconBoxClass: 'bg-[#ECF6F0] dark:bg-[#13291E] text-[#0D6E47] dark:text-[#34D399] border-[#BBF7D0] dark:border-[#1F3D2C]',
+      kickerClass: 'text-[#0D6E47] dark:text-[#34D399]',
     };
   }
   if (type === 'MILESTONE_EVENT_REVENUE' || type === 'MILESTONE_CONFIRMED_ORDER') {
     return {
       category: 'Revenue Milestone',
       icon: TrendingUp,
-      borderClass: 'border-[#86EFAC]',
-      iconBoxClass: 'bg-[#F0F7F2] text-[#166534] border-[#BBF7D0]',
-      kickerClass: 'text-[#166534]',
+      borderClass: 'border-[#86EFAC] dark:border-[#10B981]/50',
+      iconBoxClass: 'bg-[#ECF6F0] dark:bg-[#13291E] text-[#0D6E47] dark:text-[#34D399] border-[#BBF7D0] dark:border-[#1F3D2C]',
+      kickerClass: 'text-[#0D6E47] dark:text-[#34D399]',
     };
   }
   if (type === 'MILESTONE_INTERN_FEEDBACK_VOLUME' || type === 'MILESTONE_EVENT_FEEDBACK_VOLUME') {
     return {
       category: 'Feedback Milestone',
       icon: MessageSquare,
-      borderClass: 'border-[#86EFAC]',
-      iconBoxClass: 'bg-[#F0F7F2] text-[#166534] border-[#BBF7D0]',
-      kickerClass: 'text-[#166534]',
+      borderClass: 'border-[#86EFAC] dark:border-[#10B981]/50',
+      iconBoxClass: 'bg-[#ECF6F0] dark:bg-[#13291E] text-[#0D6E47] dark:text-[#34D399] border-[#BBF7D0] dark:border-[#1F3D2C]',
+      kickerClass: 'text-[#0D6E47] dark:text-[#34D399]',
     };
   }
   if (type === 'MILESTONE_COUPONS_VOLUME') {
     return {
       category: 'Coupons Milestone',
       icon: Ticket,
-      borderClass: 'border-[#86EFAC]',
-      iconBoxClass: 'bg-[#F0F7F2] text-[#166534] border-[#BBF7D0]',
-      kickerClass: 'text-[#166534]',
+      borderClass: 'border-[#86EFAC] dark:border-[#10B981]/50',
+      iconBoxClass: 'bg-[#ECF6F0] dark:bg-[#13291E] text-[#0D6E47] dark:text-[#34D399] border-[#BBF7D0] dark:border-[#1F3D2C]',
+      kickerClass: 'text-[#0D6E47] dark:text-[#34D399]',
     };
   }
   if (type === 'MILESTONE_APP_RECHARGE_VOLUME') {
     return {
       category: 'App Recharge Milestone',
       icon: Smartphone,
-      borderClass: 'border-[#86EFAC]',
-      iconBoxClass: 'bg-[#F0F7F2] text-[#166534] border-[#BBF7D0]',
-      kickerClass: 'text-[#166534]',
+      borderClass: 'border-[#86EFAC] dark:border-[#10B981]/50',
+      iconBoxClass: 'bg-[#ECF6F0] dark:bg-[#13291E] text-[#0D6E47] dark:text-[#34D399] border-[#BBF7D0] dark:border-[#1F3D2C]',
+      kickerClass: 'text-[#0D6E47] dark:text-[#34D399]',
     };
   }
   if (item.severity === 'critical' || item.severity === 'warning') {
     return {
       category: item.severity === 'critical' ? 'Critical Alert' : 'Field Warning',
       icon: AlertTriangle,
-      borderClass: item.severity === 'critical' ? 'border-[#FECACA]' : 'border-[#FDE68A]',
+      borderClass: item.severity === 'critical' ? 'border-[#FECACA] dark:border-[#7F1D1D]' : 'border-[#FDE68A] dark:border-[#92400E]',
       iconBoxClass:
         item.severity === 'critical'
-          ? 'bg-[#FEF2F2] text-[#DC2626] border-[#FECACA]'
-          : 'bg-[#FFFBEB] text-[#D97706] border-[#FDE68A]',
-      kickerClass: item.severity === 'critical' ? 'text-[#DC2626]' : 'text-[#B45309]',
+          ? 'bg-[#FEF2F2] dark:bg-[#2A1215] text-[#DC2626] dark:text-[#FCA5A5] border-[#FECACA] dark:border-[#7F1D1D]'
+          : 'bg-[#FFFBEB] dark:bg-[#241A08] text-[#D97706] dark:text-[#FBBF24] border-[#FDE68A] dark:border-[#92400E]',
+      kickerClass: item.severity === 'critical' ? 'text-[#DC2626] dark:text-[#FCA5A5]' : 'text-[#B45309] dark:text-[#FBBF24]',
     };
   }
   return {
     category: 'Leadership Update',
     icon: Bell,
-    borderClass: 'border-[#E2EAE3]',
-    iconBoxClass: 'bg-[#F8FAF8] text-[#166534] border-[#E2EAE3]',
-    kickerClass: 'text-[#166534]',
+    borderClass: 'border-[#D7E2D8] dark:border-[#1F3528]',
+    iconBoxClass: 'bg-[#F7FAF7] dark:bg-[#15261D] text-[#0D6E47] dark:text-[#34D399] border-[#D7E2D8] dark:border-[#1F3528]',
+    kickerClass: 'text-[#0D6E47] dark:text-[#34D399]',
   };
 }
 
@@ -124,11 +124,11 @@ const SingleToastCard: React.FC<{
       aria-live={item.severity === 'critical' ? 'assertive' : 'polite'}
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
-      className={`pointer-events-auto toast-enter bg-white border ${meta.borderClass} rounded-xl shadow-lg p-3.5 text-xs text-[#111C14]`}
+      className={`pointer-events-auto toast-enter bg-white/95 dark:bg-[#0F1C15]/95 backdrop-blur-md border ${meta.borderClass} rounded-2xl shadow-xl p-3.5 text-xs text-[#0C1C12] dark:text-[#ECFDF4]`}
     >
       <div className="flex items-start gap-3">
         <div
-          className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 mt-0.5 ${meta.iconBoxClass}`}
+          className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 mt-0.5 ${meta.iconBoxClass}`}
         >
           <Icon className="w-4 h-4" />
         </div>
@@ -137,12 +137,12 @@ const SingleToastCard: React.FC<{
           <div className="flex items-center justify-between gap-2">
             <div className="text-[11px] font-medium truncate flex items-center gap-1.5">
               <span className={meta.kickerClass}>{meta.category}</span>
-              <span className="text-[#8FA395]" aria-hidden="true">·</span>
-              <span className="text-[#6B7F71] font-mono tabular-nums">{timeLabel}</span>
+              <span className="text-[#7C9887]" aria-hidden="true">·</span>
+              <span className="text-[#617869] dark:text-[#7C9887] font-mono tabular-nums">{timeLabel}</span>
               {item.isPreview && (
                 <>
-                  <span className="text-[#8FA395]" aria-hidden="true">·</span>
-                  <span className="text-[#6B7F71]">Preview</span>
+                  <span className="text-[#7C9887]" aria-hidden="true">·</span>
+                  <span className="text-[#617869] dark:text-[#7C9887]">Preview</span>
                 </>
               )}
             </div>
@@ -150,15 +150,15 @@ const SingleToastCard: React.FC<{
               type="button"
               onClick={() => onDismiss(item.id)}
               aria-label="Dismiss notification"
-              className="p-1 rounded-md text-[#6B7F71] hover:text-[#111C14] hover:bg-[#F3F7F4] transition-colors cursor-pointer shrink-0 focus-visible:outline-2 focus-visible:outline-[#166534]"
+              className="p-1 rounded-lg text-[#617869] dark:text-[#A6C0B0] hover:text-[#0C1C12] dark:hover:text-white hover:bg-[#EAF0EA] dark:hover:bg-[#15261D] transition-colors cursor-pointer shrink-0"
             >
               <X className="w-3.5 h-3.5" />
             </button>
           </div>
 
-          <div className="font-semibold text-[#111C14] leading-snug">{item.title}</div>
+          <div className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4] leading-snug">{item.title}</div>
           {item.message && (
-            <p className="text-[11px] text-[#526658] leading-relaxed line-clamp-3">{item.message}</p>
+            <p className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0] leading-relaxed line-clamp-3">{item.message}</p>
           )}
 
           <div className="pt-1.5 flex items-center justify-between gap-3">
@@ -166,7 +166,7 @@ const SingleToastCard: React.FC<{
               <button
                 type="button"
                 onClick={() => onOpenEvent(item.eventId!, item.id, item.isPreview)}
-                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#166534] hover:underline cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#166534]"
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0D6E47] dark:text-[#34D399] hover:underline cursor-pointer whitespace-nowrap shrink-0"
               >
                 Open Event
                 <ArrowRight className="w-3 h-3" />
@@ -178,7 +178,7 @@ const SingleToastCard: React.FC<{
             <button
               type="button"
               onClick={() => onMarkRead(item.id, item.isPreview)}
-              className="inline-flex items-center gap-1 text-[11px] font-medium text-[#526658] hover:text-[#111C14] cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#166534]"
+              className="inline-flex items-center gap-1 text-[11px] font-medium text-[#425B4B] dark:text-[#A6C0B0] hover:text-[#0C1C12] dark:hover:text-white cursor-pointer whitespace-nowrap shrink-0"
             >
               <Check className="w-3 h-3" />
               {item.isPreview ? 'Close' : 'Mark Read'}
@@ -209,7 +209,7 @@ export const MilestoneToastContainer: React.FC<MilestoneToastContainerProps> = (
           <button
             type="button"
             onClick={onDismissAll}
-            className="px-2.5 py-1 bg-white border border-[#E2EAE3] rounded-lg shadow-sm text-[11px] font-medium text-[#526658] hover:text-[#111C14] hover:bg-[#F8FAF8] cursor-pointer whitespace-nowrap"
+            className="px-3 py-1 bg-white/95 dark:bg-[#0F1C15]/95 backdrop-blur-md border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl shadow-sm text-[11px] font-medium text-[#425B4B] dark:text-[#A6C0B0] hover:text-[#0C1C12] dark:hover:text-white cursor-pointer whitespace-nowrap"
           >
             Dismiss All ({toasts.length})
           </button>

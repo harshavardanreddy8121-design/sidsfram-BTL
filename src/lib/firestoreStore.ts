@@ -5,6 +5,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -14,6 +15,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
+import { SIDS_FARM_PRODUCTS } from '../data/sidsFarmCatalog';
 import { apiFetch } from './api';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import {
@@ -30,6 +32,7 @@ import {
   NotificationItem,
   SalesRecord,
   TRAVEL_RATE_PER_KM,
+  TravelTripDirection,
   TravelTripItem,
   TravelVerificationMethod,
   UserRole,
@@ -181,10 +184,10 @@ export async function logAuditFs(
   isDemo = false
 ) {
   const id = makeId('audit');
-  const path = `audit_logs/${id}`;
+  const effectiveUid = auth.currentUser?.uid || user.uid;
   try {
     await setDoc(doc(db, 'audit_logs', id), {
-      userId: user.uid,
+      userId: effectiveUid,
       userEmail: trunc(user.email, 200),
       userRole: trunc(user.roleName, 60),
       action: trunc(action, 100),
@@ -246,7 +249,7 @@ export async function syncCurrentUser(): Promise<{
     cachedUserIsFullTimer = false;
     cachedUserIsActive = false;
     throw new Error(
-      `Access paused for ${email}. Ask a Marketing Executive or Team Leader to re-enable your account in Interns & Team Access.`
+      `Access paused for ${email}. Ask a Marketing Executive or Team Leader to re-enable your account in Team & Executive Access.`
     );
   }
 
@@ -258,7 +261,7 @@ export async function syncCurrentUser(): Promise<{
         cachedUserIsFullTimer = false;
         cachedUserIsActive = false;
         throw new Error(
-          `Access not granted yet for ${email}. Ask a Marketing Executive or Team Leader to enter your intern details and email in Interns & Team Access first.`
+          `Access not granted yet for ${email}. Ask a Marketing Executive or Leadership Team member to add your Google email in Team & Executive Access first.`
         );
       }
 
@@ -507,15 +510,15 @@ export async function updateMemberRole(
     });
 
     const userRef = doc(db, 'users', targetUid);
-    const userSnap = await getDoc(userRef);
-    if (userSnap.exists()) {
+    const userSnap = await getDoc(userRef).catch(() => null);
+    if (userSnap && userSnap.exists()) {
       await updateDoc(userRef, {
         roleName,
         memberTier: nextTier,
         region: nextRegion,
         isActive: nextActive,
         updatedAt: serverTimestamp(),
-      });
+      }).catch(() => {});
 
       const email = String(userSnap.data().email || '').trim().toLowerCase();
       if (email && email.includes('@')) {
@@ -811,6 +814,63 @@ interface DashboardRawInputs {
   memberDirectory?: DashboardMemberProfile[];
 }
 
+export function computeEventEffectiveFootfall(
+  event: { id: string; actualFootfall?: number },
+  sources: {
+    feedback?: any[];
+    sales?: any[];
+    recharges?: any[];
+    coupons?: any[];
+    leads?: any[];
+    trials?: any[];
+  }
+): number {
+  const evId = event.id;
+  const manual = Math.max(0, Number(event.actualFootfall || 0));
+  const namedVisitors = new Set<string>();
+  let unnamedCount = 0;
+
+  const registerPerson = (rawName: unknown) => {
+    const clean = String(rawName || '').trim().toLowerCase();
+    if (clean && clean !== 'anonymous' && clean !== 'walk-in' && clean !== 'app user') {
+      namedVisitors.add(clean);
+    } else {
+      unnamedCount += 1;
+    }
+  };
+
+  for (const f of sources.feedback || []) {
+    if (f.eventId === evId) registerPerson(f.customerName);
+  }
+  for (const r of sources.recharges || []) {
+    if (r.eventId === evId) registerPerson(r.customerName);
+  }
+  for (const c of sources.coupons || []) {
+    if (c.eventId === evId) registerPerson(c.customerName);
+  }
+  for (const l of sources.leads || []) {
+    if (l.eventId === evId) registerPerson(l.leadName);
+  }
+  for (const s of sources.sales || []) {
+    if (s.eventId !== evId) continue;
+    const clean = String(s.customerName || '').trim().toLowerCase();
+    if (clean && clean !== 'anonymous' && clean !== 'walk-in') {
+      namedVisitors.add(clean);
+    } else {
+      const buyers = Number(s.purchasersCount || 0);
+      unnamedCount += buyers > 0 ? buyers : Number(s.unitsSold || 0) > 0 ? 1 : 0;
+    }
+  }
+
+  let trialsSum = 0;
+  for (const t of sources.trials || []) {
+    if (t.eventId === evId) trialsSum += Math.max(0, Number(t.trialsCount || 0));
+  }
+
+  const recordedFootfall = namedVisitors.size + unnamedCount;
+  return Math.max(manual, recordedFootfall, trialsSum);
+}
+
 export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?: string) {
   const {
     allEventsRaw,
@@ -832,19 +892,46 @@ export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?:
   const currentWeek = getWeekBounds(todayIso);
   const activeWeek: WeekBounds = (targetWeekKey ? getWeekBoundsFromKey(targetWeekKey) : null) || currentWeek;
 
-  const allEventsAllTime: BtlEvent[] = allEventsRaw
+  const baseEventsAllTime: BtlEvent[] = allEventsRaw
     .map((e) => ({ ...e, createdAt: toIso(e.createdAt) }))
     .sort((a, b) => String(b.eventDate || '').localeCompare(String(a.eventDate || '')));
+
+  const rawEventIds = new Set(baseEventsAllTime.map((e) => e.id));
+  const hasLiveEvent = (r: any) => Boolean(r?.eventId && rawEventIds.has(r.eventId));
+  const liveFeedback = allFeedback.filter(hasLiveEvent);
+  const liveSales = allSales.filter(hasLiveEvent);
+  const liveTrials = allTrials.filter(hasLiveEvent);
+  const liveLeads = allLeads.filter(hasLiveEvent);
+  const liveCompetitors = allCompetitors.filter(hasLiveEvent);
+  const liveReports = allReports.filter(hasLiveEvent);
+  const liveCoupons = allCoupons.filter(hasLiveEvent);
+  const liveRecharges = allRecharges.filter(hasLiveEvent);
+  const liveMedia = allMedia.filter(hasLiveEvent);
+  const liveTravelTrips = allTravelTrips.filter(hasLiveEvent);
+
+  const footfallSources = {
+    feedback: liveFeedback,
+    sales: liveSales,
+    recharges: liveRecharges,
+    coupons: liveCoupons,
+    leads: liveLeads,
+    trials: liveTrials,
+  };
+
+  const allEventsAllTime: BtlEvent[] = baseEventsAllTime.map((e) => ({
+    ...e,
+    actualFootfall: computeEventEffectiveFootfall(e, footfallSources),
+  }));
 
   const allEventById = new Map<string, BtlEvent>(allEventsAllTime.map((e) => [e.id, e]));
 
   const pastWeeks = collectPastWeeks(
     [
       ...allEventsAllTime.map((e) => e.eventDate),
-      ...allSales.map((s) => s.salesDate),
-      ...allFeedback.map((f) => f.feedbackDate),
-      ...allCoupons.map((c) => c.issuedDate),
-      ...allRecharges.map((r) => r.rechargeDate),
+      ...liveSales.map((s) => s.salesDate),
+      ...liveFeedback.map((f) => f.feedbackDate),
+      ...liveCoupons.map((c) => c.issuedDate),
+      ...liveRecharges.map((r) => r.rechargeDate),
     ],
     currentWeek.weekKey
   );
@@ -859,28 +946,28 @@ export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?:
     return toIso(createdAt).slice(0, 10);
   };
 
-  const weekFeedback = allFeedback.filter((f) => isDateInWeek(resolveRecordDate(f.feedbackDate, f.eventId, f.createdAt), activeWeek));
-  const weekSales = allSales.filter((s) => isDateInWeek(resolveRecordDate(s.salesDate, s.eventId, s.createdAt), activeWeek));
-  const weekTrials = allTrials.filter((t) => isDateInWeek(resolveRecordDate(t.trialDate, t.eventId, t.createdAt), activeWeek));
-  const weekCoupons = allCoupons.filter(
+  const weekFeedback = liveFeedback.filter((f) => isDateInWeek(resolveRecordDate(f.feedbackDate, f.eventId, f.createdAt), activeWeek));
+  const weekSales = liveSales.filter((s) => isDateInWeek(resolveRecordDate(s.salesDate, s.eventId, s.createdAt), activeWeek));
+  const weekTrials = liveTrials.filter((t) => isDateInWeek(resolveRecordDate(t.trialDate, t.eventId, t.createdAt), activeWeek));
+  const weekCoupons = liveCoupons.filter(
     (c) => c.weekKey === activeWeek.weekKey || isDateInWeek(resolveRecordDate(c.issuedDate, c.eventId, c.createdAt), activeWeek)
   );
-  const weekRecharges = allRecharges.filter(
+  const weekRecharges = liveRecharges.filter(
     (r) => r.weekKey === activeWeek.weekKey || isDateInWeek(resolveRecordDate(r.rechargeDate, r.eventId, r.createdAt), activeWeek)
   );
-  const weekLeads = allLeads.filter((l) =>
+  const weekLeads = liveLeads.filter((l) =>
     (l.eventId && weekEventIds.has(l.eventId)) || isDateInWeek(toIso(l.createdAt).slice(0, 10), activeWeek)
   );
-  const weekCompetitors = allCompetitors.filter((c) =>
+  const weekCompetitors = liveCompetitors.filter((c) =>
     (c.eventId && weekEventIds.has(c.eventId)) || isDateInWeek(toIso(c.createdAt).slice(0, 10), activeWeek)
   );
-  const weekReports = allReports.filter((r) =>
+  const weekReports = liveReports.filter((r) =>
     (r.eventId && weekEventIds.has(r.eventId)) || isDateInWeek(toIso(r.createdAt).slice(0, 10), activeWeek)
   );
-  const weekMedia = allMedia.filter((m) =>
+  const weekMedia = liveMedia.filter((m) =>
     (m.eventId && weekEventIds.has(m.eventId)) || isDateInWeek(toIso(m.uploadedAt).slice(0, 10), activeWeek)
   );
-  const normalizedTravelTrips: TravelTripItem[] = allTravelTrips
+  const normalizedTravelTrips: TravelTripItem[] = liveTravelTrips
     .map((t) => ({
       ...t,
       startedAtIso: t.startedAtIso || toIso(t.startedAt),
@@ -997,9 +1084,83 @@ export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?:
   }
 
   const issueMap = new Map<string, number>();
+  const COMPLAINT_CATEGORIES = new Set([
+    'Product Quality',
+    'Packaging',
+    'Availability',
+    'Distribution',
+    'Delivery',
+    'Customer Service',
+    'Pricing',
+  ]);
+  const isComplaintFeedback = (f: any): boolean => {
+    if (!f) return false;
+    if (f.sentiment === 'Negative' || f.severity === 'High' || f.severity === 'Critical') return true;
+    if (f.sentiment !== 'Positive' && COMPLAINT_CATEGORIES.has(String(f.category || ''))) return true;
+    return false;
+  };
+
+  type ComplaintProdAgg = {
+    product: string;
+    total: number;
+    negativeCount: number;
+    highSeverityCount: number;
+    openCount: number;
+    categories: Map<string, number>;
+    samples: any[];
+  };
+  const complaintByProductMap = new Map<string, ComplaintProdAgg>();
+  const complaintByCategoryMap = new Map<string, number>();
+  const recentComplaintsList: any[] = [];
+
   for (const f of weekFeedback) {
     if (f.sentiment === 'Negative' || f.severity !== 'Low') {
       issueMap.set(f.category, (issueMap.get(f.category) || 0) + 1);
+    }
+    if (isComplaintFeedback(f)) {
+      const prodName = String(f.product || 'General Dairy SKU').trim();
+      const catName = String(f.category || 'Other').trim();
+      complaintByCategoryMap.set(catName, (complaintByCategoryMap.get(catName) || 0) + 1);
+
+      const cur = complaintByProductMap.get(prodName) || {
+        product: prodName,
+        total: 0,
+        negativeCount: 0,
+        highSeverityCount: 0,
+        openCount: 0,
+        categories: new Map<string, number>(),
+        samples: [],
+      };
+      cur.total += 1;
+      if (f.sentiment === 'Negative') cur.negativeCount += 1;
+      if (f.severity === 'High' || f.severity === 'Critical') cur.highSeverityCount += 1;
+      if ((f.resolutionStatus || 'Open') !== 'Closed' && (f.resolutionStatus || 'Open') !== 'Resolved') {
+        cur.openCount += 1;
+      }
+      cur.categories.set(catName, (cur.categories.get(catName) || 0) + 1);
+
+      const evObj = allEventById.get(f.eventId);
+      const mappedItem = {
+        id: f.id,
+        feedbackCode: f.feedbackCode,
+        eventId: f.eventId,
+        eventName: evObj?.name || 'Event',
+        eventCode: evObj?.eventCode || '',
+        product: prodName,
+        category: catName,
+        sentiment: f.sentiment,
+        severity: f.severity,
+        resolutionStatus: f.resolutionStatus || 'Open',
+        feedbackText: f.feedbackText,
+        customerName: f.customerName || null,
+        contactConsent: Boolean(f.contactConsent),
+        createdBy: f.createdBy || null,
+        feedbackDate: resolveRecordDate(f.feedbackDate, f.eventId, f.createdAt),
+        actorName: f.assignedMemberName || (f.createdBy ? memberNameByUid.get(f.createdBy) : null) || 'Field Team',
+      };
+      if (cur.samples.length < 6) cur.samples.push(mappedItem);
+      complaintByProductMap.set(prodName, cur);
+      recentComplaintsList.push(mappedItem);
     }
   }
 
@@ -1098,6 +1259,104 @@ export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?:
     .sort((a, b) => b.timestamp.localeCompare(a.timestamp))
     .slice(0, 15);
 
+  const eventScorecards = allEvents.map((e) => {
+    const evSales = weekSales.filter((s) => s.eventId === e.id);
+    const evRecharges = weekRecharges.filter((r) => r.eventId === e.id);
+    const evCoupons = weekCoupons.filter((c) => c.eventId === e.id);
+    const evFb = weekFeedback.filter((f) => f.eventId === e.id);
+    const evTrials = weekTrials.filter((t) => t.eventId === e.id);
+    const evMedia = weekMedia.filter((m) => m.eventId === e.id);
+
+    const salesRev = evSales.reduce((s, r) => s + Number(r.totalRevenue || 0), 0);
+    const appRev = evRecharges.reduce((s, r) => s + Number(r.rechargeAmount || 0), 0);
+    const combinedRev = salesRev + appRev;
+    const unitsSold = evSales
+      .filter((s) => s.recordType !== 'sampling')
+      .reduce((s, r) => s + Number(r.unitsSold || 0), 0);
+    const trialsCount = evTrials.reduce((s, t) => s + Number(t.trialsCount || 0), 0);
+    const trialsConverted = evTrials.reduce((s, t) => s + Number(t.convertedCount || 0), 0);
+    const expenses = Number(e.eventExpenses || 0);
+    const complaintsCount = evFb.filter((f) => isComplaintFeedback(f)).length;
+    const mistakesFlaggedCount = evMedia.reduce(
+      (sum, m) => sum + (Array.isArray(m?.aiAnalysis?.arrangementMistakes) ? m.aiAnalysis.arrangementMistakes.length : 0),
+      0
+    );
+    const conversionBase = trialsCount > 0 ? trialsCount : Number(e.samplesDistributed || 0);
+    const conversionsNum = trialsCount > 0 ? trialsConverted : evSales.reduce((s, r) => s + Number(r.purchasersCount || 0), 0);
+
+    return {
+      id: e.id,
+      eventCode: e.eventCode,
+      fmNumber: e.fmNumber || e.smNumber || null,
+      name: e.name,
+      category: e.category,
+      location: e.location,
+      eventDate: e.eventDate,
+      status: e.status,
+      footfall: Number(e.actualFootfall || 0),
+      samples: Number(e.samplesDistributed || 0),
+      salesRevenue: salesRev,
+      appRevenue: appRev,
+      revenue: combinedRev,
+      unitsSold,
+      ordersCount: evSales.filter((s) => s.recordType !== 'sampling').length,
+      couponsCount: evCoupons.reduce((s, c) => s + Number(c.couponsCount || 0), 0),
+      appInstalls: evRecharges.filter((r) => Boolean(r.appInstalled)).length,
+      feedbackCount: evFb.length,
+      positiveFeedback: evFb.filter((f) => f.sentiment === 'Positive').length,
+      complaintsCount,
+      trialsCount,
+      trialsConverted,
+      conversionRatePct: conversionBase > 0 ? Number(((conversionsNum / conversionBase) * 100).toFixed(1)) : 0,
+      expenses,
+      roiPct: expenses > 0 ? Number((((combinedRev - expenses) / expenses) * 100).toFixed(1)) : null,
+      photosCount: evMedia.length,
+      mistakesFlaggedCount,
+    };
+  });
+
+  const weeklyFunnel = {
+    footfall: totalConsumersReached,
+    samples: totalSamplesDistributed,
+    trials: weekTrials.reduce((s, t) => s + Number(t.trialsCount || 0), 0),
+    trialsConverted: weekTrials.reduce((s, t) => s + Number(t.convertedCount || 0), 0),
+    buyersCount: weekSales.reduce((s, r) => s + Number(r.purchasersCount || 0), 0),
+    appInstalls: totalAppInstalls,
+    couponsGiven: totalCouponsGiven,
+    feedbackCount: totalFeedback,
+    complaintsCount: recentComplaintsList.length,
+  };
+
+  const productComplaints = {
+    totalComplaints: recentComplaintsList.length,
+    openComplaints: recentComplaintsList.filter(
+      (c) => (c.resolutionStatus || 'Open') !== 'Closed' && (c.resolutionStatus || 'Open') !== 'Resolved'
+    ).length,
+    byProduct: Array.from(complaintByProductMap.values())
+      .map((item) => {
+        const categories = Array.from(item.categories.entries())
+          .map(([category, count]) => ({ category, count }))
+          .sort((a, b) => b.count - a.count);
+        return {
+          product: item.product,
+          total: item.total,
+          negativeCount: item.negativeCount,
+          highSeverityCount: item.highSeverityCount,
+          openCount: item.openCount,
+          topCategory: categories[0]?.category || 'Other',
+          categories,
+          samples: item.samples,
+        };
+      })
+      .sort((a, b) => b.total - a.total || b.highSeverityCount - a.highSeverityCount),
+    byCategory: Array.from(complaintByCategoryMap.entries())
+      .map(([category, count]) => ({ category, count }))
+      .sort((a, b) => b.count - a.count),
+    recentComplaints: recentComplaintsList
+      .sort((a, b) => b.feedbackDate.localeCompare(a.feedbackDate))
+      .slice(0, 40),
+  };
+
   return {
     activeWeek,
     currentWeek,
@@ -1152,10 +1411,99 @@ export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?:
     topIssues: Array.from(issueMap.entries())
       .map(([category, count]) => ({ category, count }))
       .sort((a, b) => b.count - a.count),
+    productComplaints,
+    eventScorecards,
+    weeklyFunnel,
     locationPerformance: Array.from(locationMap.values()).sort((a, b) => b.revenue - a.revenue),
     teamExecution: Array.from(teamExecMap.values()).sort((a, b) => b.events - a.events),
     recentEvents: allEvents.slice(0, 6),
     weekEvents: allEvents,
+    weekSalesList: weekSales
+      .map((s) => ({
+        id: s.id,
+        eventId: s.eventId,
+        eventName: allEventById.get(s.eventId)?.name || '',
+        eventCode: allEventById.get(s.eventId)?.eventCode || '',
+        productName: s.productName,
+        productCategory: s.productCategory,
+        recordType: s.recordType,
+        unitsSold: Number(s.unitsSold || 0),
+        unitPrice: Number(s.unitPrice || 0),
+        totalRevenue: Number(s.totalRevenue || 0),
+        purchasersCount: Number(s.purchasersCount || 0),
+        salesDate: resolveRecordDate(s.salesDate, s.eventId, s.createdAt),
+        salesLocation: s.salesLocation || allEventById.get(s.eventId)?.location || '',
+        actorName: (s.createdBy ? memberNameByUid.get(s.createdBy) : null) || 'Field Team',
+      }))
+      .sort((a, b) => b.salesDate.localeCompare(a.salesDate)),
+    weekFeedbackList: weekFeedback
+      .map((f) => ({
+        id: f.id,
+        feedbackCode: f.feedbackCode,
+        eventId: f.eventId,
+        eventName: allEventById.get(f.eventId)?.name || '',
+        eventCode: allEventById.get(f.eventId)?.eventCode || '',
+        customerName: f.customerName || null,
+        contactConsent: Boolean(f.contactConsent),
+        followUpRequired: Boolean(f.followUpRequired),
+        product: f.product,
+        category: f.category,
+        sentiment: f.sentiment,
+        severity: f.severity,
+        feedbackText: f.feedbackText,
+        location: f.location || allEventById.get(f.eventId)?.location || '',
+        feedbackDate: resolveRecordDate(f.feedbackDate, f.eventId, f.createdAt),
+        resolutionStatus: f.resolutionStatus || 'Open',
+        resolutionNotes: f.resolutionNotes || null,
+        createdBy: f.createdBy || null,
+        actorName: f.assignedMemberName || (f.createdBy ? memberNameByUid.get(f.createdBy) : null) || 'Field Team',
+      }))
+      .sort((a, b) => b.feedbackDate.localeCompare(a.feedbackDate)),
+    weekCouponsList: weekCoupons
+      .map((c) => ({
+        id: c.id,
+        eventId: c.eventId,
+        eventName: allEventById.get(c.eventId)?.name || '',
+        eventCode: allEventById.get(c.eventId)?.eventCode || '',
+        customerName: c.customerName || null,
+        mobileMasked: c.mobileMasked || '••••',
+        couponsCount: Number(c.couponsCount || 0),
+        preferredVisitDate: c.preferredVisitDate || '',
+        issuedDate: resolveRecordDate(c.issuedDate, c.eventId, c.createdAt),
+        notes: c.notes || null,
+        recordedByName: c.recordedByName || (c.recordedBy ? memberNameByUid.get(c.recordedBy) : null) || 'Field Team',
+        createdAt: toIso(c.createdAt),
+      }))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    weekRechargesList: weekRecharges
+      .map((r) => ({
+        id: r.id,
+        eventId: r.eventId,
+        eventName: allEventById.get(r.eventId)?.name || '',
+        eventCode: allEventById.get(r.eventId)?.eventCode || '',
+        customerName: r.customerName || null,
+        mobileMasked: r.mobileMasked || null,
+        contactConsent: Boolean(r.contactConsent),
+        appInstalled: Boolean(r.appInstalled),
+        recharged: Boolean(r.recharged),
+        rechargeAmount: Number(r.rechargeAmount || 0),
+        planType: r.planType || null,
+        rechargeDate: resolveRecordDate(r.rechargeDate, r.eventId, r.createdAt),
+        recordedByName: r.recordedByName || (r.recordedBy ? memberNameByUid.get(r.recordedBy) : null) || 'Field Team',
+        createdAt: toIso(r.createdAt),
+      }))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    weekTrialsList: weekTrials
+      .map((t) => ({
+        id: t.id,
+        eventId: t.eventId,
+        eventName: allEventById.get(t.eventId)?.name || '',
+        productName: t.productName,
+        trialsCount: Number(t.trialsCount || 0),
+        convertedCount: Number(t.convertedCount || 0),
+        trialDate: resolveRecordDate(t.trialDate, t.eventId, t.createdAt),
+      }))
+      .sort((a, b) => b.trialDate.localeCompare(a.trialDate)),
     scheduledEvents: allEventsAllTime.filter((e) => e.status !== 'CANCELLED'),
     travelTrips: weekTravelTrips,
     allTravelTrips: normalizedTravelTrips,
@@ -1177,7 +1525,7 @@ export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?:
       weekEventIds: Array.from(weekEventIds),
       allEvents: allEventsAllTime,
       weekEvents: allEvents,
-      sales: allSales.map((s) => ({
+      sales: liveSales.map((s) => ({
         id: s.id,
         eventId: s.eventId,
         totalRevenue: Number(s.totalRevenue || 0),
@@ -1191,7 +1539,7 @@ export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?:
         date: resolveRecordDate(s.salesDate, s.eventId, s.createdAt),
         inActiveWeek: isDateInWeek(resolveRecordDate(s.salesDate, s.eventId, s.createdAt), activeWeek),
       })),
-      feedback: allFeedback.map((f) => ({
+      feedback: liveFeedback.map((f) => ({
         id: f.id,
         eventId: f.eventId,
         sentiment: f.sentiment,
@@ -1202,7 +1550,7 @@ export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?:
         date: resolveRecordDate(f.feedbackDate, f.eventId, f.createdAt),
         inActiveWeek: isDateInWeek(resolveRecordDate(f.feedbackDate, f.eventId, f.createdAt), activeWeek),
       })),
-      coupons: allCoupons.map((c) => ({
+      coupons: liveCoupons.map((c) => ({
         id: c.id,
         eventId: c.eventId,
         couponsCount: Number(c.couponsCount || 0),
@@ -1214,7 +1562,7 @@ export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?:
           c.weekKey === activeWeek.weekKey ||
           isDateInWeek(resolveRecordDate(c.issuedDate, c.eventId, c.createdAt), activeWeek),
       })),
-      recharges: allRecharges.map((r) => ({
+      recharges: liveRecharges.map((r) => ({
         id: r.id,
         eventId: r.eventId,
         appInstalled: Boolean(r.appInstalled),
@@ -1228,7 +1576,7 @@ export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?:
           r.weekKey === activeWeek.weekKey ||
           isDateInWeek(resolveRecordDate(r.rechargeDate, r.eventId, r.createdAt), activeWeek),
       })),
-      media: allMedia.map((m) => ({
+      media: liveMedia.map((m) => ({
         id: m.id,
         eventId: m.eventId,
         isDemo: Boolean(m.isDemo),
@@ -1518,9 +1866,29 @@ export async function listEventsFs(filters?: {
   userName?: string;
 }): Promise<BtlEvent[]> {
   const u = requireCurrentUser();
-  const rows = await queryScoped<any>('events');
+  const [rows, fbRows, saleRows, rechargeRows, couponRows, leadRows, trialRows] = await Promise.all([
+    queryScoped<any>('events'),
+    queryScoped<any>('customer_feedback').catch(() => [] as any[]),
+    queryScoped<any>('sales_records').catch(() => [] as any[]),
+    queryScoped<any>('app_recharges').catch(() => [] as any[]),
+    queryScoped<any>('farm_visit_coupons').catch(() => [] as any[]),
+    queryScoped<any>('leads').catch(() => [] as any[]),
+    queryScoped<any>('product_trials').catch(() => [] as any[]),
+  ]);
+  const footfallSources = {
+    feedback: fbRows,
+    sales: saleRows,
+    recharges: rechargeRows,
+    coupons: couponRows,
+    leads: leadRows,
+    trials: trialRows,
+  };
   let filtered: BtlEvent[] = rows
-    .map((e) => ({ ...e, createdAt: toIso(e.createdAt) }))
+    .map((e) => ({
+      ...e,
+      actualFootfall: computeEventEffectiveFootfall(e, footfallSources),
+      createdAt: toIso(e.createdAt),
+    }))
     .sort((a, b) => String(b.eventDate || '').localeCompare(String(a.eventDate || '')));
 
   if (filters?.userRole === 'Team Member' && filters?.scope !== 'all') {
@@ -1847,7 +2215,6 @@ export async function getEventBundleFs(eventId: string, currentUser: DbUser) {
 
     const memberDirectory = Array.from(uidToMember.values());
     const filterByEv = (arr: any[]) => arr.filter((x) => x.eventId === eventId);
-    const isLeadership = currentUser.roleName === 'Leadership Team';
     const dayOrder: Record<string, number> = { Friday: 1, Saturday: 2, Sunday: 3 };
 
     const attendance: EventAttendanceItem[] = attSnap.docs
@@ -1864,6 +2231,28 @@ export async function getEventBundleFs(eventId: string, currentUser: DbUser) {
         const dDiff = (dayOrder[a.eventDay] || 9) - (dayOrder[b.eventDay] || 9);
         return dDiff !== 0 ? dDiff : a.memberName.localeCompare(b.memberName);
       });
+
+    const eventFeedbackRows = filterByEv(allFb);
+    const eventSalesRows = filterByEv(allSales);
+    const eventTrialsRows = filterByEv(allTrials);
+    const eventLeadsRows = filterByEv(allLeads);
+    const eventCouponsRows = filterByEv(allCoupons);
+    const eventRechargesRows = filterByEv(allRecharges);
+    const effectiveFootfall = computeEventEffectiveFootfall(event, {
+      feedback: eventFeedbackRows,
+      sales: eventSalesRows,
+      trials: eventTrialsRows,
+      leads: eventLeadsRows,
+      coupons: eventCouponsRows,
+      recharges: eventRechargesRows,
+    });
+    event.actualFootfall = effectiveFootfall;
+
+    const [feedbackContacts, couponContacts, rechargeContacts] = await Promise.all([
+      getFeedbackContactsMapFs(eventFeedbackRows, currentUser),
+      getPrivateContactsMapFs('farm_visit_coupons', eventCouponsRows, currentUser),
+      getPrivateContactsMapFs('app_recharges', eventRechargesRows, currentUser),
+    ]);
 
     return {
       event,
@@ -1883,7 +2272,7 @@ export async function getEventBundleFs(eventId: string, currentUser: DbUser) {
           };
         })
         .sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt)),
-      feedback: filterByEv(allFb)
+      feedback: eventFeedbackRows
         .map((f) => {
           const actorUid = f.createdBy || null;
           return {
@@ -1891,7 +2280,7 @@ export async function getEventBundleFs(eventId: string, currentUser: DbUser) {
             actorUid,
             actorName: f.assignedMemberName || (actorUid ? uidToMember.get(actorUid)?.name : null) || null,
             hasExplicitActorName: Boolean(f.assignedMemberName),
-            customerContact: f.contactConsent ? (isLeadership ? '[Consent Recorded]' : null) : null,
+            customerContact: feedbackContacts.get(f.id) || null,
             createdAt: toIso(f.createdAt),
           };
         })
@@ -1931,6 +2320,7 @@ export async function getEventBundleFs(eventId: string, currentUser: DbUser) {
           const actorUid = c.recordedBy || c.createdBy || null;
           return {
             ...c,
+            fullMobile: couponContacts.get(c.id) || null,
             actorUid,
             actorName: c.recordedByName || (actorUid ? uidToMember.get(actorUid)?.name : null) || null,
             hasExplicitActorName: Boolean(c.recordedByName),
@@ -1943,6 +2333,7 @@ export async function getEventBundleFs(eventId: string, currentUser: DbUser) {
           const actorUid = r.recordedBy || r.createdBy || null;
           return {
             ...r,
+            fullMobile: rechargeContacts.get(r.id) || null,
             actorUid,
             actorName: r.recordedByName || (actorUid ? uidToMember.get(actorUid)?.name : null) || null,
             hasExplicitActorName: Boolean(r.recordedByName),
@@ -2034,13 +2425,131 @@ export async function updateEventStatusOrDetailsFs(
   return null;
 }
 
+const EVENT_LINKED_COLLECTIONS = [
+  'customer_feedback',
+  'leads',
+  'farm_visit_coupons',
+  'sales_records',
+  'product_trials',
+  'app_recharges',
+  'competitor_observations',
+  'event_media',
+  'ai_analyses',
+  'event_reports',
+  'email_logs',
+  'travel_trips',
+  'notifications',
+] as const;
+
+const PRIVATE_CONTACT_COLLECTIONS = new Set(['customer_feedback', 'leads', 'farm_visit_coupons', 'app_recharges']);
+
+async function deleteDocRefsInBatches(refs: any[]) {
+  const CHUNK_SIZE = 400;
+  for (let i = 0; i < refs.length; i += CHUNK_SIZE) {
+    const batch = writeBatch(db);
+    for (const ref of refs.slice(i, i + CHUNK_SIZE)) {
+      batch.delete(ref);
+    }
+    await batch.commit();
+  }
+}
+
 export async function deleteEventFs(eventId: string, currentUser: DbUser) {
   try {
+    const [tms, prods, atts] = await Promise.all([
+      getDocs(collection(db, 'events', eventId, 'team_members')).catch(() => ({ docs: [] as any[] })),
+      getDocs(collection(db, 'events', eventId, 'products')).catch(() => ({ docs: [] as any[] })),
+      getDocs(collection(db, 'events', eventId, 'attendance')).catch(() => ({ docs: [] as any[] })),
+    ]);
+
+    const linkedSnaps = await Promise.all(
+      EVENT_LINKED_COLLECTIONS.map(async (colName) => {
+        const snap = await getDocs(query(collection(db, colName), where('eventId', '==', eventId))).catch(
+          () => ({ docs: [] as any[] })
+        );
+        return { colName, docs: snap.docs };
+      })
+    );
+
+    // Delete optional private/contact subdocs first so no orphaned PII remains
+    await Promise.all(
+      linkedSnaps.flatMap(({ colName, docs }) =>
+        PRIVATE_CONTACT_COLLECTIONS.has(colName)
+          ? docs.map((d: any) =>
+              deleteDoc(doc(db, colName, d.id, 'private', 'contact')).catch(() => {})
+            )
+          : []
+      )
+    );
+
+    const refsToDelete: any[] = [
+      ...tms.docs.map((d: any) => d.ref),
+      ...prods.docs.map((d: any) => d.ref),
+      ...atts.docs.map((d: any) => d.ref),
+      ...linkedSnaps.flatMap(({ docs }) => docs.map((d: any) => d.ref)),
+    ];
+
+    if (refsToDelete.length > 0) {
+      await deleteDocRefsInBatches(refsToDelete);
+    }
+
     await deleteDoc(doc(db, 'events', eventId));
-    await logAuditFs(currentUser, 'DELETE_EVENT', 'event', eventId);
+    await logAuditFs(currentUser, 'DELETE_EVENT', 'event', eventId, {
+      cascadeDeletedCount: refsToDelete.length,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `events/${eventId}`);
   }
+}
+
+let orphanPurgePromise: Promise<number> | null = null;
+let orphanPurgeDone = false;
+
+export async function purgeOrphanedEventRecordsFs(): Promise<number> {
+  if (orphanPurgeDone) return 0;
+  if (orphanPurgePromise) return orphanPurgePromise;
+
+  orphanPurgePromise = (async () => {
+    try {
+      const evRows = await queryScoped<any>('events');
+      const liveEventIds = new Set(evRows.map((e) => e.id));
+
+      const colResults = await Promise.all(
+        EVENT_LINKED_COLLECTIONS.map(async (colName) => {
+          const rows = await queryScoped<any>(colName).catch(() => [] as any[]);
+          return {
+            colName,
+            orphans: rows.filter((r) => Boolean(r.eventId) && !liveEventIds.has(r.eventId)),
+          };
+        })
+      );
+
+      await Promise.all(
+        colResults.flatMap(({ colName, orphans }) =>
+          PRIVATE_CONTACT_COLLECTIONS.has(colName)
+            ? orphans.map((r) => deleteDoc(doc(db, colName, r.id, 'private', 'contact')).catch(() => {}))
+            : []
+        )
+      );
+
+      const orphanRefs = colResults.flatMap(({ colName, orphans }) =>
+        orphans.map((r) => doc(db, colName, r.id))
+      );
+
+      if (orphanRefs.length > 0) {
+        await deleteDocRefsInBatches(orphanRefs);
+      }
+
+      orphanPurgeDone = true;
+      return orphanRefs.length;
+    } catch {
+      return 0;
+    } finally {
+      orphanPurgePromise = null;
+    }
+  })();
+
+  return orphanPurgePromise;
 }
 
 export async function addEventTeamMemberFs(
@@ -2483,6 +2992,7 @@ export async function listMediaFs(): Promise<MediaItem[]> {
   const [mediaRows, eventRows] = await Promise.all([queryScoped<any>('event_media'), queryScoped<any>('events')]);
   const evMap = new Map(eventRows.map((e) => [e.id, e]));
   return mediaRows
+    .filter((m) => Boolean(m.eventId && evMap.has(m.eventId)))
     .map((m) => {
       const ev = evMap.get(m.eventId);
       return {
@@ -2496,6 +3006,47 @@ export async function listMediaFs(): Promise<MediaItem[]> {
     .sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt));
 }
 
+/**
+ * Executes an asynchronous function with exponential backoff and jitter.
+ * Designed to seamlessly survive intermittent network dropouts, HTTP 5xx glitches,
+ * or transient permission sync latency.
+ */
+export async function withExponentialBackoff<T>(
+  fn: (attempt: number) => Promise<T>,
+  options: {
+    maxRetries?: number;
+    initialDelayMs?: number;
+    maxDelayMs?: number;
+    factor?: number;
+    onRetry?: (attempt: number, delayMs: number, error: any) => void;
+  } = {}
+): Promise<T> {
+  const {
+    maxRetries = 3,
+    initialDelayMs = 600,
+    maxDelayMs = 6000,
+    factor = 2,
+    onRetry,
+  } = options;
+
+  let attempt = 0;
+  while (true) {
+    try {
+      return await fn(attempt);
+    } catch (err: any) {
+      attempt++;
+      if (attempt > maxRetries) {
+        throw err;
+      }
+      const rawDelay = initialDelayMs * Math.pow(factor, attempt - 1);
+      const jitter = Math.random() * 200;
+      const delay = Math.min(rawDelay + jitter, maxDelayMs);
+      onRetry?.(attempt, delay, err);
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+}
+
 export async function saveUploadedMediaFs(
   currentUser: DbUser,
   event: BtlEvent,
@@ -2507,50 +3058,165 @@ export async function saveUploadedMediaFs(
     mimeType: string;
     fileUrl: string;
     fileSize: number;
+    driveFileId?: string | null;
+    driveWebViewLink?: string | null;
+    driveFolderId?: string | null;
+    driveOwnerEmail?: string | null;
+    driveSyncedAt?: string | null;
     aiAnalysis?: any;
-  }[]
-) {
-  const authorizedUids = await getTeamAuthorizedUids(currentUser.uid);
-  for (const f of uploadedFiles) {
+  }[],
+  onProgress?: (savedCount: number, total: number, retryNotice?: string) => void
+): Promise<MediaItem[]> {
+  const authUser = auth.currentUser;
+  const effectiveUid = authUser?.uid || currentUser.uid;
+  const effectiveName = authUser?.displayName || currentUser.name || 'Marketing Executive';
+
+  // Ensure effectiveUid is included and clamp authorizedUids to max 25 to strictly comply with rules
+  const rawUids = await getTeamAuthorizedUids(effectiveUid);
+  const uidsSet = new Set<string>([
+    effectiveUid,
+    ...rawUids.filter((x) => typeof x === 'string' && x.length > 0 && x.length <= 128),
+  ]);
+  const authorizedUids = Array.from(uidsSet).slice(0, 25);
+
+  const savedItems: MediaItem[] = [];
+  for (let idx = 0; idx < uploadedFiles.length; idx++) {
+    const f = uploadedFiles[idx];
     const id = makeId('med');
+    const docData = {
+      eventId: event.id,
+      eventDay: f.eventDay ? trunc(f.eventDay, 20) : null,
+      mediaType: f.mediaType,
+      category: trunc(f.category, 80),
+      fileName: trunc(f.fileName, 240),
+      mimeType: trunc(f.mimeType, 100),
+      fileUrl: trunc(f.fileUrl, 500),
+      fileSize: Math.max(0, Number(f.fileSize || 0)),
+      driveFileId: f.driveFileId ? trunc(f.driveFileId, 200) : null,
+      driveWebViewLink: f.driveWebViewLink ? trunc(f.driveWebViewLink, 600) : null,
+      driveFolderId: f.driveFolderId ? trunc(f.driveFolderId, 200) : null,
+      driveOwnerEmail: f.driveOwnerEmail ? trunc(f.driveOwnerEmail, 200) : null,
+      driveSyncedAt: f.driveSyncedAt ? trunc(f.driveSyncedAt, 60) : null,
+      uploadedBy: effectiveUid,
+      uploadedByName: trunc(effectiveName, 120),
+      aiAnalysis: f.aiAnalysis || null,
+      isDemo: Boolean(event.isDemo),
+      createdBy: effectiveUid,
+      authorizedUids,
+      uploadedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
     try {
-      await setDoc(doc(db, 'event_media', id), {
+      // Exponential backoff retry mechanism for Firestore document persistence
+      await withExponentialBackoff(
+        async () => {
+          await setDoc(doc(db, 'event_media', id), docData);
+        },
+        {
+          maxRetries: 3,
+          initialDelayMs: 600,
+          onRetry: (attempt, delayMs, err) => {
+            // Proactively refresh auth token on retry to ensure fresh claims and resolve transient token staleness
+            auth.currentUser?.getIdToken(true).catch(() => {});
+            console.warn(
+              `Transient media save error for ${f.fileName} (attempt ${attempt}/3). Retrying in ${Math.round(
+                delayMs
+              )}ms...`,
+              err?.message
+            );
+            onProgress?.(savedItems.length, uploadedFiles.length, `Retrying record save (${attempt}/3)...`);
+          },
+        }
+      );
+
+      savedItems.push({
+        id,
         eventId: event.id,
-        eventDay: f.eventDay ? trunc(f.eventDay, 20) : null,
+        eventDay: docData.eventDay,
         mediaType: f.mediaType,
-        category: trunc(f.category, 80),
-        fileName: trunc(f.fileName, 240),
-        mimeType: trunc(f.mimeType, 100),
-        fileUrl: trunc(f.fileUrl, 500),
-        fileSize: Math.max(0, Number(f.fileSize || 0)),
-        uploadedBy: currentUser.uid,
-        uploadedByName: trunc(currentUser.name, 120),
-        aiAnalysis: f.aiAnalysis || null,
-        isDemo: Boolean(event.isDemo),
-        createdBy: currentUser.uid,
-        authorizedUids,
-        uploadedAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+        category: docData.category,
+        fileName: docData.fileName,
+        mimeType: docData.mimeType,
+        fileUrl: docData.fileUrl,
+        fileSize: docData.fileSize,
+        driveFileId: docData.driveFileId,
+        driveWebViewLink: docData.driveWebViewLink,
+        driveFolderId: docData.driveFolderId,
+        driveOwnerEmail: docData.driveOwnerEmail,
+        driveSyncedAt: docData.driveSyncedAt,
+        uploadedByName: docData.uploadedByName,
+        aiAnalysis: docData.aiAnalysis,
+        uploadedAt: new Date().toISOString(),
+        eventName: event.name,
+        eventCode: event.eventCode,
+        eventLocation: event.location,
       });
+      onProgress?.(savedItems.length, uploadedFiles.length);
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, `event_media/${id}`);
     }
   }
+
   await logAuditFs(currentUser, 'UPLOAD_MEDIA', 'event_media', event.id, { count: uploadedFiles.length });
+  return savedItems;
+}
+
+async function fetchImageUrlAsBase64(fileUrl: string): Promise<{ base64: string; mimeType: string } | null> {
+  if (typeof window === 'undefined' || !fileUrl) return null;
+  try {
+    const resp = await fetch(fileUrl);
+    if (!resp.ok) return null;
+    const blob = await resp.blob();
+    const base64 = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Failed to read image blob.'));
+      reader.readAsDataURL(blob);
+    });
+    return { base64, mimeType: blob.type || 'image/jpeg' };
+  } catch {
+    return null;
+  }
 }
 
 export async function analyzeMediaItemFs(item: MediaItem) {
-  const res = await apiFetch<{ aiAnalysis: any }>('/api/media/analyze', {
-    method: 'POST',
-    body: JSON.stringify({
-      fileUrl: item.fileUrl,
-      mimeType: item.mimeType,
-      eventName: item.eventName || 'BTL Event',
-      category: 'Community Activation',
-      venueName: item.eventLocation || 'Field Venue',
-      mediaCategory: item.category,
-    }),
-  });
+  let res: { aiAnalysis: any };
+  try {
+    res = await apiFetch<{ aiAnalysis: any }>('/api/media/analyze', {
+      method: 'POST',
+      body: JSON.stringify({
+        fileUrl: item.fileUrl,
+        driveFileId: item.driveFileId || null,
+        mimeType: item.mimeType,
+        eventName: item.eventName || 'BTL Event',
+        category: 'Community Activation',
+        venueName: item.eventLocation || 'Field Venue',
+        mediaCategory: item.category,
+      }),
+    });
+  } catch (err: any) {
+    const msg = String(err?.message || '');
+    if (/not found on storage/i.test(msg) && item.fileUrl) {
+      const fallback = await fetchImageUrlAsBase64(item.fileUrl);
+      if (!fallback?.base64) throw err;
+      res = await apiFetch<{ aiAnalysis: any }>('/api/media/analyze', {
+        method: 'POST',
+        body: JSON.stringify({
+          fileUrl: item.fileUrl,
+          driveFileId: item.driveFileId || null,
+          imageBase64: fallback.base64,
+          mimeType: fallback.mimeType || item.mimeType || 'image/jpeg',
+          eventName: item.eventName || 'BTL Event',
+          category: 'Community Activation',
+          venueName: item.eventLocation || 'Field Venue',
+          mediaCategory: item.category,
+        }),
+      });
+    } else {
+      throw err;
+    }
+  }
   try {
     await updateDoc(doc(db, 'event_media', item.id), {
       aiAnalysis: res.aiAnalysis,
@@ -2562,17 +3228,212 @@ export async function analyzeMediaItemFs(item: MediaItem) {
   return res.aiAnalysis;
 }
 
+export async function analyzePendingMediaBatchFs(
+  items: MediaItem[],
+  onProgress?: (completed: number, total: number) => void
+): Promise<{ analyzedCount: number; failedCount: number; errors: string[] }> {
+  const pending = items.filter((m) => m.mediaType === 'image' && (!m.aiAnalysis || !m.aiAnalysis.summary));
+  if (pending.length === 0) {
+    return { analyzedCount: 0, failedCount: 0, errors: [] };
+  }
+
+  let completed = 0;
+  let analyzedCount = 0;
+  let failedCount = 0;
+  const errors: string[] = [];
+  const CHUNK_SIZE = 5;
+
+  onProgress?.(0, pending.length);
+
+  for (let start = 0; start < pending.length; start += CHUNK_SIZE) {
+    const chunk = pending.slice(start, start + CHUNK_SIZE);
+    try {
+      const batchResp = await apiFetch<{
+        results: { id: string; aiAnalysis: any; error: string | null }[];
+      }>('/api/media/analyze-batch', {
+        method: 'POST',
+        body: JSON.stringify({
+          items: chunk.map((target) => ({
+            id: target.id,
+            fileUrl: target.fileUrl,
+            driveFileId: target.driveFileId || null,
+            mimeType: target.mimeType,
+            fileName: target.fileName,
+            eventName: target.eventName || 'BTL Event',
+            category: 'Community Activation',
+            venueName: target.eventLocation || 'Field Venue',
+            mediaCategory: target.category,
+          })),
+        }),
+      });
+
+      const retryMissingItems: MediaItem[] = [];
+      for (const row of batchResp.results || []) {
+        const target = chunk.find((c) => c.id === row.id);
+        if (!target) continue;
+        if (row.aiAnalysis) {
+          try {
+            await updateDoc(doc(db, 'event_media', target.id), {
+              aiAnalysis: row.aiAnalysis,
+              updatedAt: serverTimestamp(),
+            });
+            analyzedCount += 1;
+          } catch (err: any) {
+            failedCount += 1;
+            errors.push(`${target.fileName || target.category}: ${String(err?.message || 'Failed to save AI analysis')}`);
+          }
+        } else if (row.error && /not found on storage/i.test(row.error) && target.fileUrl) {
+          retryMissingItems.push(target);
+        } else {
+          failedCount += 1;
+          errors.push(`${target.fileName || target.category}: ${row.error || 'AI analysis failed'}`);
+        }
+      }
+
+      if (retryMissingItems.length > 0) {
+        const withBase64 = await Promise.all(
+          retryMissingItems.map(async (target) => {
+            const fallback = await fetchImageUrlAsBase64(target.fileUrl);
+            return { target, fallback };
+          })
+        );
+        const validFallbacks = withBase64.filter((x) => Boolean(x.fallback?.base64));
+        if (validFallbacks.length > 0) {
+          const fallbackResp = await apiFetch<{
+            results: { id: string; aiAnalysis: any; error: string | null }[];
+          }>('/api/media/analyze-batch', {
+            method: 'POST',
+            body: JSON.stringify({
+              items: validFallbacks.map(({ target, fallback }) => ({
+                id: target.id,
+                fileUrl: target.fileUrl,
+                driveFileId: target.driveFileId || null,
+                imageBase64: fallback!.base64,
+                mimeType: fallback!.mimeType || target.mimeType || 'image/jpeg',
+                fileName: target.fileName,
+                eventName: target.eventName || 'BTL Event',
+                category: 'Community Activation',
+                venueName: target.eventLocation || 'Field Venue',
+                mediaCategory: target.category,
+              })),
+            }),
+          });
+          for (const row of fallbackResp.results || []) {
+            const target = validFallbacks.find((v) => v.target.id === row.id)?.target;
+            if (!target) continue;
+            if (row.aiAnalysis) {
+              await updateDoc(doc(db, 'event_media', target.id), {
+                aiAnalysis: row.aiAnalysis,
+                updatedAt: serverTimestamp(),
+              });
+              analyzedCount += 1;
+            } else {
+              failedCount += 1;
+              errors.push(`${target.fileName || target.category}: ${row.error || 'AI analysis failed'}`);
+            }
+          }
+        }
+        for (const missing of withBase64.filter((x) => !x.fallback?.base64)) {
+          failedCount += 1;
+          errors.push(`${missing.target.fileName || missing.target.category}: Image file not found on storage.`);
+        }
+      }
+    } catch (err: any) {
+      const msg = String(err?.message || 'Batch AI analysis failed');
+      failedCount += chunk.length;
+      errors.push(msg);
+      if (/quota|429/i.test(msg)) {
+        const remaining = pending.length - (start + chunk.length);
+        if (remaining > 0) failedCount += remaining;
+        onProgress?.(pending.length, pending.length);
+        break;
+      }
+    }
+
+    completed += chunk.length;
+    onProgress?.(completed, pending.length);
+  }
+
+  return { analyzedCount, failedCount, errors };
+}
+
 // ---------------- CUSTOMER FEEDBACK ----------------
+
+export async function getPrivateContactFs(
+  colName: 'customer_feedback' | 'farm_visit_coupons' | 'app_recharges' | 'leads',
+  docId: string
+): Promise<string | null> {
+  if (!docId) return null;
+  try {
+    const snap = await getDoc(doc(db, colName, docId, 'private', 'contact'));
+    if (!snap.exists()) return null;
+    const val = String((snap.data() as any)?.contactValue || '').trim();
+    return val || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function getPrivateContactsMapFs(
+  colName: 'customer_feedback' | 'farm_visit_coupons' | 'app_recharges' | 'leads',
+  rows: { id: string; contactConsent?: boolean; mobileMasked?: string | null; createdBy?: string | null; recordedBy?: string | null }[],
+  currentUser?: DbUser
+): Promise<Map<string, string>> {
+  const map = new Map<string, string>();
+  const u = auth.currentUser;
+  if (!u || rows.length === 0) return map;
+  const canReadAllContacts =
+    isBootstrapUser(u) ||
+    cachedUserIsFullTimer ||
+    (currentUser ? isUserFullTimerOrLeader(currentUser) : false);
+
+  const targets = rows
+    .filter((r) => {
+      const hasPrivateDoc =
+        colName === 'farm_visit_coupons'
+          ? Boolean(r.mobileMasked || r.contactConsent)
+          : Boolean(r.contactConsent || r.mobileMasked);
+      const isCreator = r.createdBy === u.uid || r.recordedBy === u.uid;
+      return Boolean(r.id && hasPrivateDoc && (canReadAllContacts || isCreator));
+    })
+    .slice(0, 200);
+
+  if (targets.length === 0) return map;
+
+  const entries = await Promise.all(
+    targets.map(async (r) => {
+      const val = await getPrivateContactFs(colName, r.id);
+      return [r.id, val] as const;
+    })
+  );
+  for (const [id, val] of entries) {
+    if (val) map.set(id, val);
+  }
+  return map;
+}
+
+export async function getFeedbackContactFs(feedbackId: string): Promise<string | null> {
+  return getPrivateContactFs('customer_feedback', feedbackId);
+}
+
+export async function getFeedbackContactsMapFs(
+  feedbackRows: { id: string; contactConsent?: boolean; createdBy?: string | null }[],
+  currentUser?: DbUser
+): Promise<Map<string, string>> {
+  return getPrivateContactsMapFs('customer_feedback', feedbackRows, currentUser);
+}
 
 export async function listFeedbackFs(): Promise<FeedbackItem[]> {
   const [fbRows, eventRows] = await Promise.all([queryScoped<any>('customer_feedback'), queryScoped<any>('events')]);
   const evMap = new Map(eventRows.map((e) => [e.id, e]));
-  return fbRows
+  const validRows = fbRows.filter((f) => Boolean(f.eventId && evMap.has(f.eventId)));
+  const contactsMap = await getFeedbackContactsMapFs(validRows);
+  return validRows
     .map((f) => {
       const ev = evMap.get(f.eventId);
       return {
         ...f,
-        customerContact: f.contactConsent ? '[Consent Stored Securely]' : null,
+        customerContact: contactsMap.get(f.id) || null,
         eventName: ev?.name || '',
         eventCode: ev?.eventCode || '',
         createdAt: toIso(f.createdAt),
@@ -2588,7 +3449,8 @@ export async function createFeedbackFs(currentUser: DbUser, b: any) {
   const year = String(b.feedbackDate || '2026').slice(0, 4);
   const rand = Math.floor(100 + Math.random() * 899);
   const code = `FB-${year}-${rand}-${id.slice(-3).toUpperCase()}`;
-  const consent = Boolean(b.contactConsent);
+  const cleanContact = b.customerContact ? String(b.customerContact).trim() : '';
+  const consent = Boolean(b.contactConsent || cleanContact.length > 0);
 
   try {
     await setDoc(doc(db, 'customer_feedback', id), {
@@ -2614,10 +3476,10 @@ export async function createFeedbackFs(currentUser: DbUser, b: any) {
       updatedAt: serverTimestamp(),
     });
 
-    if (consent && b.customerContact && String(b.customerContact).trim()) {
+    if (consent && cleanContact.length > 0) {
       await setDoc(doc(db, 'customer_feedback', id, 'private', 'contact'), {
         ownerUid: u.uid,
-        contactValue: trunc(b.customerContact, 160),
+        contactValue: trunc(cleanContact, 160),
         contactConsent: true,
         createdAt: serverTimestamp(),
       });
@@ -2751,7 +3613,10 @@ export async function getSalesAnalyticsFs() {
   ]);
 
   const evMap = new Map(eventRows.map((e) => [e.id, e]));
+  const liveTrials = trialRows.filter((t) => Boolean(t.eventId && evMap.has(t.eventId)));
+  const liveLeads = leadRows.filter((l) => Boolean(l.eventId && evMap.has(l.eventId)));
   const sales: SalesRecord[] = salesRows
+    .filter((s) => Boolean(s.eventId && evMap.has(s.eventId)))
     .map((s) => {
       const ev = evMap.get(s.eventId);
       return {
@@ -2767,8 +3632,8 @@ export async function getSalesAnalyticsFs() {
   const totalPurchasers = sales.reduce((s, r) => s + Number(r.purchasersCount || 0), 0);
   const totalSamples = eventRows.reduce((s, e) => s + Number(e.samplesDistributed || 0), 0);
   const totalExpenses = eventRows.reduce((s, e) => s + Number(e.eventExpenses || 0), 0);
-  const totalTrials = trialRows.reduce((s, t) => s + Number(t.trialsCount || 0), 0);
-  const totalConverted = trialRows.reduce((s, t) => s + Number(t.convertedCount || 0), 0);
+  const totalTrials = liveTrials.reduce((s, t) => s + Number(t.trialsCount || 0), 0);
+  const totalConverted = liveTrials.reduce((s, t) => s + Number(t.convertedCount || 0), 0);
 
   const channelMap = new Map<string, { channel: string; revenue: number; samples: number; units: number }>();
   for (const e of eventRows) {
@@ -2786,8 +3651,8 @@ export async function getSalesAnalyticsFs() {
 
   return {
     sales,
-    trials: trialRows,
-    leads: leadRows,
+    trials: liveTrials,
+    leads: liveLeads,
     metrics: {
       totalRevenue,
       totalUnitsSold,
@@ -2795,7 +3660,7 @@ export async function getSalesAnalyticsFs() {
       avgRevenuePerEvent: eventRows.length ? Math.round(totalRevenue / eventRows.length) : 0,
       samplingToPurchaseConversion: totalSamples > 0 ? Number(((totalPurchasers / totalSamples) * 100).toFixed(1)) : 0,
       trialToPurchaseConversion: totalTrials > 0 ? Number(((totalConverted / totalTrials) * 100).toFixed(1)) : 0,
-      leadsPerEvent: eventRows.length ? Number((leadRows.length / eventRows.length).toFixed(1)) : 0,
+      leadsPerEvent: eventRows.length ? Number((liveLeads.length / eventRows.length).toFixed(1)) : 0,
       eventRoi: totalExpenses > 0 ? Number((((totalRevenue - totalExpenses) / totalExpenses) * 100).toFixed(1)) : null,
     },
     channelComparison: Array.from(channelMap.values()),
@@ -2811,6 +3676,7 @@ export async function createSaleFs(currentUser: DbUser, b: any) {
   try {
     await setDoc(doc(db, 'sales_records', id), {
       eventId: b.eventId,
+      customerName: b.customerName?.trim() ? trunc(b.customerName, 120) : null,
       productName: trunc(b.productName, 160),
       productCategory: trunc(b.productCategory || 'Milk', 80),
       recordType: b.recordType,
@@ -3008,11 +3874,14 @@ export async function createLeadFs(currentUser: DbUser, b: any) {
 export async function listFarmVisitCouponsFs(): Promise<FarmVisitCouponItem[]> {
   const [rows, evRows] = await Promise.all([queryScoped<any>('farm_visit_coupons'), queryScoped<any>('events')]);
   const evMap = new Map(evRows.map((e) => [e.id, e]));
-  return rows
+  const liveRows = rows.filter((c) => Boolean(c.eventId && evMap.has(c.eventId)));
+  const contactsMap = await getPrivateContactsMapFs('farm_visit_coupons', liveRows);
+  return liveRows
     .map((c) => {
       const ev = evMap.get(c.eventId);
       return {
         ...c,
+        fullMobile: contactsMap.get(c.id) || null,
         eventName: ev?.name || '',
         eventCode: ev?.eventCode || '',
         createdAt: toIso(c.createdAt),
@@ -3130,11 +3999,14 @@ export async function createFarmVisitCouponFs(
 export async function listAppRechargesFs(): Promise<AppRechargeItem[]> {
   const [rows, evRows] = await Promise.all([queryScoped<any>('app_recharges'), queryScoped<any>('events')]);
   const evMap = new Map(evRows.map((e) => [e.id, e]));
-  return rows
+  const liveRows = rows.filter((r) => Boolean(r.eventId && evMap.has(r.eventId)));
+  const contactsMap = await getPrivateContactsMapFs('app_recharges', liveRows);
+  return liveRows
     .map((r) => {
       const ev = evMap.get(r.eventId);
       return {
         ...r,
+        fullMobile: contactsMap.get(r.id) || null,
         eventName: ev?.name || '',
         eventCode: ev?.eventCode || '',
         createdAt: toIso(r.createdAt),
@@ -3148,6 +4020,7 @@ export async function createAppRechargeFs(
   b: {
     eventId: string;
     customerName?: string;
+    mobileNumber?: string;
     appInstalled: boolean;
     recharged: boolean;
     rechargeAmount: number;
@@ -3162,12 +4035,17 @@ export async function createAppRechargeFs(
   const rechargeDate = trunc(b.rechargeDate || getTodayIsoLocal(), 20);
   const weekKey = getWeekBounds(rechargeDate).weekKey;
   const amount = Math.max(0, Number(b.rechargeAmount || 0));
+  const cleanMobile = String(b.mobileNumber || '').trim();
+  const hasMobile = cleanMobile.length >= 6;
+  const mobileMasked = hasMobile ? maskMobileNumber(cleanMobile) : null;
 
   try {
     await setDoc(doc(db, 'app_recharges', id), {
       eventId: b.eventId,
       weekKey,
       customerName: b.customerName?.trim() ? trunc(b.customerName, 120) : null,
+      mobileMasked,
+      contactConsent: hasMobile,
       appInstalled: Boolean(b.appInstalled),
       recharged: Boolean(b.recharged || amount > 0),
       rechargeAmount: amount,
@@ -3181,6 +4059,15 @@ export async function createAppRechargeFs(
       authorizedUids,
       createdAt: serverTimestamp(),
     });
+
+    if (hasMobile) {
+      await setDoc(doc(db, 'app_recharges', id, 'private', 'contact'), {
+        ownerUid: u.uid,
+        contactValue: trunc(cleanMobile, 160),
+        contactConsent: true,
+        createdAt: serverTimestamp(),
+      });
+    }
 
     await logAuditFs(currentUser, 'RECORD_APP_RECHARGE', 'app_recharge', id, {
       eventId: b.eventId,
@@ -3243,27 +4130,49 @@ export async function createAppRechargeFs(
 }
 
 export async function searchPastWeeksArchiveFs(params?: { weekKey?: string; search?: string }) {
-  const [allEventsRaw, allFeedback, allSales, allCoupons, allRecharges] = await Promise.all([
+  const [allEventsRaw, allFeedback, allSales, allCoupons, allRecharges, allLeads, allTrials] = await Promise.all([
     queryScoped<any>('events'),
     queryScoped<any>('customer_feedback'),
     queryScoped<any>('sales_records'),
     queryScoped<any>('farm_visit_coupons'),
     queryScoped<any>('app_recharges'),
+    queryScoped<any>('leads').catch(() => [] as any[]),
+    queryScoped<any>('product_trials').catch(() => [] as any[]),
   ]);
 
   const currentWeek = getWeekBounds(getTodayIsoLocal());
+  const rawIds = new Set(allEventsRaw.map((e) => e.id));
+  const liveSales = allSales.filter((s) => Boolean(s.eventId && rawIds.has(s.eventId)));
+  const liveFeedback = allFeedback.filter((f) => Boolean(f.eventId && rawIds.has(f.eventId)));
+  const liveCoupons = allCoupons.filter((c) => Boolean(c.eventId && rawIds.has(c.eventId)));
+  const liveRecharges = allRecharges.filter((r) => Boolean(r.eventId && rawIds.has(r.eventId)));
+  const liveLeads = allLeads.filter((l) => Boolean(l.eventId && rawIds.has(l.eventId)));
+  const liveTrials = allTrials.filter((t) => Boolean(t.eventId && rawIds.has(t.eventId)));
+  const archiveSources = {
+    feedback: liveFeedback,
+    sales: liveSales,
+    coupons: liveCoupons,
+    recharges: liveRecharges,
+    leads: liveLeads,
+    trials: liveTrials,
+  };
+
   const allEvents: BtlEvent[] = allEventsRaw
-    .map((e) => ({ ...e, createdAt: toIso(e.createdAt) }))
+    .map((e) => ({
+      ...e,
+      actualFootfall: computeEventEffectiveFootfall(e, archiveSources),
+      createdAt: toIso(e.createdAt),
+    }))
     .sort((a, b) => String(b.eventDate || '').localeCompare(String(a.eventDate || '')));
   const evMap = new Map<string, BtlEvent>(allEvents.map((e) => [e.id, e]));
 
   const pastWeeks = collectPastWeeks(
     [
       ...allEvents.map((e) => e.eventDate),
-      ...allSales.map((s) => s.salesDate),
-      ...allFeedback.map((f) => f.feedbackDate),
-      ...allCoupons.map((c) => c.issuedDate),
-      ...allRecharges.map((r) => r.rechargeDate),
+      ...liveSales.map((s) => s.salesDate),
+      ...liveFeedback.map((f) => f.feedbackDate),
+      ...liveCoupons.map((c) => c.issuedDate),
+      ...liveRecharges.map((r) => r.rechargeDate),
     ],
     currentWeek.weekKey
   );
@@ -3285,20 +4194,20 @@ export async function searchPastWeeksArchiveFs(params?: { weekKey?: string; sear
     if (selectedBounds) return isEventInWeek(e, selectedBounds);
     return !isEventInWeek(e, currentWeek);
   });
-  let sales = allSales
+  let sales = liveSales
     .map((s) => ({
       ...s,
       eventName: evMap.get(s.eventId)?.name || '',
       fmNumber: evMap.get(s.eventId)?.fmNumber || evMap.get(s.eventId)?.smNumber || '',
     }))
     .filter((s) => isInTargetPast(s.salesDate));
-  let feedback = allFeedback
+  let feedback = liveFeedback
     .map((f) => ({ ...f, eventName: evMap.get(f.eventId)?.name || '', createdAt: toIso(f.createdAt) }))
     .filter((f) => isInTargetPast(f.feedbackDate));
-  let coupons = allCoupons
+  let coupons = liveCoupons
     .map((c) => ({ ...c, eventName: evMap.get(c.eventId)?.name || '', createdAt: toIso(c.createdAt) }))
     .filter((c) => isInTargetPast(c.issuedDate, c.weekKey));
-  let recharges = allRecharges
+  let recharges = liveRecharges
     .map((r) => ({ ...r, eventName: evMap.get(r.eventId)?.name || '', createdAt: toIso(r.createdAt) }))
     .filter((r) => isInTargetPast(r.rechargeDate, r.weekKey));
 
@@ -3351,6 +4260,141 @@ export async function searchPastWeeksArchiveFs(params?: { weekKey?: string; sear
   const combinedVal = totalRevenue + totalRechargeAmt;
   const roi = totalExpenses > 0 ? Number((((combinedVal - totalExpenses) / totalExpenses) * 100).toFixed(1)) : null;
 
+  const dailyMap = new Map<string, { month: string; footfall: number; revenue: number }>();
+  const categoryMap = new Map<string, { category: string; footfall: number; samples: number }>();
+
+  events.forEach((ev) => {
+    const dt = String(ev.eventDate || 'Other').slice(0, 10);
+    const rev = sales.filter((s) => s.eventId === ev.id).reduce((sum, s) => sum + Number(s.totalRevenue || 0), 0);
+    const existing = dailyMap.get(dt) || { month: dt, footfall: 0, revenue: 0 };
+    existing.footfall += Number(ev.actualFootfall || 0);
+    existing.revenue += rev;
+    dailyMap.set(dt, existing);
+
+    const cat = ev.category || 'Community Activation';
+    const catExisting = categoryMap.get(cat) || { category: cat, footfall: 0, samples: 0 };
+    catExisting.footfall += Number(ev.actualFootfall || 0);
+    catExisting.samples += Number(ev.samplesDistributed || 0);
+    categoryMap.set(cat, catExisting);
+  });
+
+  const monthlyPerformance = Array.from(dailyMap.values()).sort((a, b) => a.month.localeCompare(b.month));
+  const formatComparison = Array.from(categoryMap.values()).filter((c) =>
+    ['Community Activation', 'Gym Activation', 'Retail Store Activation'].includes(c.category)
+  );
+
+  const weeklyFunnel = {
+    footfall: totalFootfall,
+    samples: totalSamples,
+    trials: liveTrials.filter((t) => isInTargetPast(t.trialDate)).reduce((s, t) => s + Number(t.trialsCount || 0), 0),
+    trialsConverted: liveTrials.filter((t) => isInTargetPast(t.trialDate)).reduce((s, t) => s + Number(t.convertedCount || 0), 0),
+    buyersCount: new Set(sales.map((s) => s.eventId)).size,
+    appInstalls: recharges.filter((r) => r.appInstalled).length,
+    couponsGiven: totalCoupons,
+    feedbackCount: feedback.length,
+    complaintsCount: feedback.filter((f) => f.sentiment === 'Negative').length,
+  };
+
+  const eventScorecards = events.map((ev) => {
+    const evSales = sales.filter((s) => s.eventId === ev.id);
+    const rev = evSales.reduce((s, r) => s + Number(r.totalRevenue || 0), 0);
+    const units = evSales.reduce((s, r) => s + Number(r.unitsSold || 0), 0);
+    const evRecharges = recharges.filter((r) => r.eventId === ev.id);
+    const appInstalls = evRecharges.filter((r) => r.appInstalled).length;
+    const appRev = evRecharges.reduce((s, r) => s + Number(r.rechargeAmount || 0), 0);
+    const cCount = coupons.filter((c) => c.eventId === ev.id).reduce((s, c) => s + Number(c.couponsCount || 0), 0);
+    const fCount = feedback.filter((f) => f.eventId === ev.id && f.sentiment === 'Negative').length;
+    const totalRev = rev + appRev;
+    const foot = Number(ev.actualFootfall || 0);
+    const samp = Number(ev.samplesDistributed || 0);
+    const convPct = foot > 0 ? ((units / foot) * 100).toFixed(1) : '0.0';
+    return {
+      id: ev.id,
+      eventCode: ev.eventCode,
+      name: ev.name,
+      category: ev.category,
+      location: ev.location,
+      eventDate: ev.eventDate,
+      status: ev.status,
+      fmNumber: ev.fmNumber || ev.smNumber || '',
+      footfall: foot,
+      samples: samp,
+      revenue: totalRev,
+      salesRevenue: rev,
+      appRevenue: appRev,
+      unitsSold: units,
+      conversionRatePct: convPct,
+      appInstalls,
+      couponsCount: cCount,
+      complaintsCount: fCount,
+      mistakesFlaggedCount: 0,
+      expenses: Number(ev.eventExpenses || 0),
+    };
+  });
+
+  const productSalesMap = new Map<string, { product: string; revenue: number; units: number }>();
+  sales.forEach((s) => {
+    const prod = s.productName || 'Sids Farm Product';
+    const existing = productSalesMap.get(prod) || { product: prod, revenue: 0, units: 0 };
+    existing.revenue += Number(s.totalRevenue || 0);
+    existing.units += Number(s.unitsSold || 0);
+    productSalesMap.set(prod, existing);
+  });
+  const productSales = Array.from(productSalesMap.values()).sort((a, b) => b.revenue - a.revenue);
+
+  const positiveFeedback = feedback.filter((f) => f.sentiment === 'Positive').length;
+  const neutralFeedback = feedback.filter((f) => f.sentiment === 'Neutral').length;
+  const negativeFeedback = feedback.filter((f) => f.sentiment === 'Negative').length;
+  const sentimentDistribution = [
+    { name: 'Positive', value: positiveFeedback },
+    { name: 'Neutral', value: neutralFeedback },
+    { name: 'Negative', value: negativeFeedback },
+  ];
+
+  const complaintByProductMap = new Map<string, { product: string; total: number; highSeverityCount: number; openCount: number; topIssue: string }>();
+  const complaintByCategoryMap = new Map<string, number>();
+  feedback.filter((f) => f.sentiment === 'Negative').forEach((f) => {
+    const prod = f.product || 'General';
+    const isHigh = f.severity === 'High' || f.severity === 'Critical';
+    const isOpen = f.resolutionStatus !== 'Resolved';
+    const existing = complaintByProductMap.get(prod) || { product: prod, total: 0, highSeverityCount: 0, openCount: 0, topIssue: f.category || 'Quality' };
+    existing.total += 1;
+    if (isHigh) existing.highSeverityCount += 1;
+    if (isOpen) existing.openCount += 1;
+    complaintByProductMap.set(prod, existing);
+
+    const cat = f.category || 'General';
+    complaintByCategoryMap.set(cat, (complaintByCategoryMap.get(cat) || 0) + 1);
+  });
+  const productComplaints = {
+    totalComplaints: negativeFeedback,
+    openComplaints: feedback.filter((f) => f.sentiment === 'Negative' && f.resolutionStatus !== 'Resolved').length,
+    byProduct: Array.from(complaintByProductMap.values()).sort((a, b) => b.total - a.total),
+    byCategory: Array.from(complaintByCategoryMap.entries()).map(([category, count]) => ({ category, count })).sort((a, b) => b.count - a.count),
+  };
+
+  const locationMap = new Map<string, { location: string; revenue: number; footfall: number }>();
+  events.forEach((ev) => {
+    const loc = ev.location || 'Field Venue';
+    const rev = sales.filter((s) => s.eventId === ev.id).reduce((sum, s) => sum + Number(s.totalRevenue || 0), 0);
+    const existing = locationMap.get(loc) || { location: loc, revenue: 0, footfall: 0 };
+    existing.revenue += rev;
+    existing.footfall += Number(ev.actualFootfall || 0);
+    locationMap.set(loc, existing);
+  });
+  const locationPerformance = Array.from(locationMap.values()).sort((a, b) => b.revenue - a.revenue);
+
+  const teamExecMap = new Map<string, { leader: string; events: number; footfall: number; samples: number }>();
+  events.forEach((ev) => {
+    const leader = ev.teamLeaderName || ev.pocName || 'Field Executive';
+    const existing = teamExecMap.get(leader) || { leader, events: 0, footfall: 0, samples: 0 };
+    existing.events += 1;
+    existing.footfall += Number(ev.actualFootfall || 0);
+    existing.samples += Number(ev.samplesDistributed || 0);
+    teamExecMap.set(leader, existing);
+  });
+  const teamExecution = Array.from(teamExecMap.values()).sort((a, b) => b.events - a.events);
+
   return {
     currentWeek,
     pastWeeks,
@@ -3371,6 +4415,15 @@ export async function searchPastWeeksArchiveFs(params?: { weekKey?: string; sear
     feedback,
     coupons,
     recharges,
+    monthlyPerformance,
+    formatComparison,
+    weeklyFunnel,
+    eventScorecards,
+    productSales,
+    sentimentDistribution,
+    productComplaints,
+    locationPerformance,
+    teamExecution,
   };
 }
 
@@ -3380,6 +4433,7 @@ export async function listCompetitorsFs(): Promise<CompetitorItem[]> {
   const [compRows, evRows] = await Promise.all([queryScoped<any>('competitor_observations'), queryScoped<any>('events')]);
   const evMap = new Map(evRows.map((e) => [e.id, e]));
   return compRows
+    .filter((c) => Boolean(c.eventId && evMap.has(c.eventId)))
     .map((c) => {
       const ev = evMap.get(c.eventId);
       return {
@@ -3423,8 +4477,10 @@ export async function createCompetitorFs(currentUser: DbUser, b: any) {
 // ---------------- AI INSIGHTS & CHAT ----------------
 
 export async function getAiInsightsFs() {
-  const analyses = await queryScoped<any>('ai_analyses');
+  const [analyses, evRows] = await Promise.all([queryScoped<any>('ai_analyses'), queryScoped<any>('events')]);
+  const evIds = new Set(evRows.map((e) => e.id));
   const sorted = analyses
+    .filter((a) => a.analysisType === 'CROSS_EVENT' || Boolean(a.eventId && evIds.has(a.eventId)))
     .map((a) => ({ ...a, createdAt: toIso(a.createdAt) }))
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
@@ -3435,16 +4491,71 @@ export async function getAiInsightsFs() {
 }
 
 export async function refreshCrossEventInsightsFs(currentUser: DbUser) {
-  const [events, feedback, sales, competitors] = await Promise.all([
-    queryScoped<any>('events'),
-    queryScoped<any>('customer_feedback'),
-    queryScoped<any>('sales_records'),
-    queryScoped<any>('competitor_observations'),
-  ]);
+  const [rawEvents, rawFeedback, rawSales, rawCompetitors, rawCoupons, rawRecharges, rawLeads, rawTrials, rawMedia] =
+    await Promise.all([
+      queryScoped<any>('events'),
+      queryScoped<any>('customer_feedback'),
+      queryScoped<any>('sales_records'),
+      queryScoped<any>('competitor_observations'),
+      queryScoped<any>('farm_visit_coupons').catch(() => [] as any[]),
+      queryScoped<any>('app_recharges').catch(() => [] as any[]),
+      queryScoped<any>('leads').catch(() => [] as any[]),
+      queryScoped<any>('product_trials').catch(() => [] as any[]),
+      queryScoped<any>('event_media').catch(() => [] as any[]),
+    ]);
+  const evIds = new Set(rawEvents.map((e) => e.id));
+  const evMap = new Map(rawEvents.map((e) => [e.id, e]));
+  const feedback = rawFeedback.filter((f) => Boolean(f.eventId && evIds.has(f.eventId)));
+  const sales = rawSales.filter((s) => Boolean(s.eventId && evIds.has(s.eventId)));
+  const competitors = rawCompetitors.filter((c) => Boolean(c.eventId && evIds.has(c.eventId)));
+  let liveMedia = rawMedia.filter((m) => Boolean(m.eventId && evIds.has(m.eventId)));
+
+  // Automatically inspect pending uploaded event images so visualMediaIntelligence includes them
+  const pendingImages = liveMedia
+    .filter((m) => m.mediaType === 'image' && (!m.aiAnalysis || !m.aiAnalysis.summary))
+    .slice(0, 15)
+    .map((m) => ({
+      ...m,
+      eventName: evMap.get(m.eventId)?.name || '',
+      eventCode: evMap.get(m.eventId)?.eventCode || '',
+      eventLocation: evMap.get(m.eventId)?.location || evMap.get(m.eventId)?.venueName || '',
+    }));
+  if (pendingImages.length > 0) {
+    try {
+      const batchRes = await analyzePendingMediaBatchFs(pendingImages);
+      if (batchRes.analyzedCount > 0) {
+        const refreshedMedia = await queryScoped<any>('event_media').catch(() => liveMedia);
+        liveMedia = refreshedMedia.filter((m) => Boolean(m.eventId && evIds.has(m.eventId)));
+      }
+    } catch {
+      // Non-blocking: synthesize with any already-analyzed media
+    }
+  }
+
+  const insightSources = {
+    feedback,
+    sales,
+    coupons: rawCoupons.filter((c) => Boolean(c.eventId && evIds.has(c.eventId))),
+    recharges: rawRecharges.filter((r) => Boolean(r.eventId && evIds.has(r.eventId))),
+    leads: rawLeads.filter((l) => Boolean(l.eventId && evIds.has(l.eventId))),
+    trials: rawTrials.filter((t) => Boolean(t.eventId && evIds.has(t.eventId))),
+  };
+  const events = rawEvents.map((e) => ({
+    ...e,
+    actualFootfall: computeEventEffectiveFootfall(e, insightSources),
+  }));
+
+  const sanitizedMedia = liveMedia.slice(0, 45).map((m) => ({
+    eventId: m.eventId,
+    eventName: evMap.get(m.eventId)?.name || '',
+    category: m.category,
+    eventDay: m.eventDay || null,
+    aiAnalysis: m.aiAnalysis || null,
+  }));
 
   const res = await apiFetch<{ modelVersion: string; insights: any }>('/api/ai/insights', {
     method: 'POST',
-    body: JSON.stringify({ events, feedback, sales, competitors }),
+    body: JSON.stringify({ events, feedback, sales, competitors, media: sanitizedMedia }),
   });
 
   const id = makeId('ai');
@@ -3463,6 +4574,7 @@ export async function refreshCrossEventInsightsFs(currentUser: DbUser) {
       productIntelligence: insights.productIntelligence || {},
       locationIntelligence: insights.locationIntelligence || {},
       competitorIntelligence: insights.competitorIntelligence || {},
+      visualMediaIntelligence: insights.visualMediaIntelligence || {},
       marketingIntelligence: { recommendedActions: insights.marketingRecommendations || [] },
       missingDataFlags: [],
       isDemo: false,
@@ -3483,6 +4595,7 @@ export async function refreshCrossEventInsightsFs(currentUser: DbUser) {
     productIntelligence: insights.productIntelligence,
     locationIntelligence: insights.locationIntelligence,
     competitorIntelligence: insights.competitorIntelligence,
+    visualMediaIntelligence: insights.visualMediaIntelligence || {},
     marketingIntelligence: { recommendedActions: insights.marketingRecommendations || [] },
     createdAt: new Date().toISOString(),
   };
@@ -3492,14 +4605,130 @@ export async function askLeadershipAiChatFs(
   question: string,
   history: { role: 'user' | 'assistant'; text: string }[]
 ) {
-  const [events, feedback, sales, competitors, trials, leads] = await Promise.all([
-    queryScoped<any>('events'),
-    queryScoped<any>('customer_feedback'),
-    queryScoped<any>('sales_records'),
-    queryScoped<any>('competitor_observations'),
-    queryScoped<any>('product_trials'),
-    queryScoped<any>('leads'),
-  ]);
+  const [events, feedback, sales, competitors, trials, leads, coupons, recharges, travelTrips] =
+    await Promise.all([
+      queryScoped<any>('events').catch(() => [] as any[]),
+      queryScoped<any>('customer_feedback').catch(() => [] as any[]),
+      queryScoped<any>('sales_records').catch(() => [] as any[]),
+      queryScoped<any>('competitor_observations').catch(() => [] as any[]),
+      queryScoped<any>('product_trials').catch(() => [] as any[]),
+      queryScoped<any>('leads').catch(() => [] as any[]),
+      queryScoped<any>('farm_visit_coupons').catch(() => [] as any[]),
+      queryScoped<any>('app_recharges').catch(() => [] as any[]),
+      queryScoped<any>('travel_trips').catch(() => [] as any[]),
+    ]);
+
+  const evIdSet = new Set(events.map((e) => e.id));
+  const liveFeedback = feedback.filter((f) => Boolean(f.eventId && evIdSet.has(f.eventId)));
+  const liveSales = sales.filter((s) => Boolean(s.eventId && evIdSet.has(s.eventId)));
+  const liveCompetitors = competitors.filter((c) => Boolean(c.eventId && evIdSet.has(c.eventId)));
+  const liveTrials = trials.filter((t) => Boolean(t.eventId && evIdSet.has(t.eventId)));
+  const liveLeads = leads.filter((l) => Boolean(l.eventId && evIdSet.has(l.eventId)));
+  const liveCoupons = coupons.filter((c) => Boolean(c.eventId && evIdSet.has(c.eventId)));
+  const liveRecharges = recharges.filter((r) => Boolean(r.eventId && evIdSet.has(r.eventId)));
+  const liveTrips = travelTrips.filter((t) => Boolean(t.eventId && evIdSet.has(t.eventId)));
+
+  const compactSources = {
+    feedback: liveFeedback,
+    sales: liveSales,
+    trials: liveTrials,
+    leads: liveLeads,
+    coupons: liveCoupons,
+    recharges: liveRecharges,
+  };
+
+  const compactEvents = events.map((e) => ({
+    id: e.id,
+    eventCode: e.eventCode,
+    fmNumber: e.fmNumber || e.smNumber || null,
+    name: e.name,
+    category: e.category,
+    eventDate: e.eventDate,
+    endDate: e.endDate || null,
+    location: e.location,
+    venueName: e.venueName,
+    pocName: e.pocName || e.teamLeaderName,
+    assignedMemberNames: e.assignedMemberNames || [],
+    actualFootfall: computeEventEffectiveFootfall(e, compactSources),
+    samplesDistributed: Number(e.samplesDistributed || 0),
+    eventExpenses: Number(e.eventExpenses || 0),
+    status: e.status,
+  }));
+
+  const compactFeedback = liveFeedback.map((f) => ({
+    feedbackCode: f.feedbackCode,
+    eventId: f.eventId,
+    location: f.location,
+    product: f.product,
+    feedbackDate: f.feedbackDate,
+    category: f.category,
+    sentiment: f.sentiment,
+    severity: f.severity,
+    feedbackText: f.feedbackText,
+    assignedMemberName: f.assignedMemberName || null,
+  }));
+
+  const compactSales = liveSales.map((s) => ({
+    eventId: s.eventId,
+    productName: s.productName,
+    productCategory: s.productCategory,
+    recordType: s.recordType,
+    unitsSold: Number(s.unitsSold || 0),
+    unitPrice: Number(s.unitPrice || 0),
+    totalRevenue: Number(s.totalRevenue || 0),
+    purchasersCount: Number(s.purchasersCount || 0),
+    salesDate: s.salesDate,
+    salesLocation: s.salesLocation,
+  }));
+
+  const compactCompetitors = liveCompetitors.map((c) => ({
+    eventId: c.eventId,
+    competitorBrand: c.competitorBrand,
+    competitorProduct: c.competitorProduct,
+    competitorPrice: c.competitorPrice,
+    packagingSize: c.packagingSize,
+    promotionalOffers: c.promotionalOffers,
+    shelfVisibility: c.shelfVisibility,
+    consumerOpinion: c.consumerOpinion,
+    location: c.location,
+  }));
+
+  const compactTrials = liveTrials.map((t) => ({
+    eventId: t.eventId,
+    productName: t.productName,
+    trialsCount: Number(t.trialsCount || 0),
+    convertedCount: Number(t.convertedCount || 0),
+    trialDate: t.trialDate,
+  }));
+
+  const compactCoupons = liveCoupons.map((c) => ({
+    eventId: c.eventId,
+    couponsCount: Number(c.couponsCount || 0),
+    issuedDate: c.issuedDate,
+    preferredVisitDate: c.preferredVisitDate,
+    recordedByName: c.recordedByName,
+  }));
+
+  const compactRecharges = liveRecharges.map((r) => ({
+    eventId: r.eventId,
+    appInstalled: Boolean(r.appInstalled),
+    recharged: Boolean(r.recharged),
+    rechargeAmount: Number(r.rechargeAmount || 0),
+    planType: r.planType,
+    rechargeDate: r.rechargeDate,
+    recordedByName: r.recordedByName,
+  }));
+
+  const compactTrips = liveTrips.map((t) => ({
+    eventCode: t.eventCode,
+    eventName: t.eventName,
+    userName: t.userName,
+    userTier: t.userTier,
+    tripDate: t.tripDate,
+    status: t.status,
+    trackedDistanceKm: Number(t.trackedDistanceKm || 0),
+    allowanceAmountInr: Number(t.allowanceAmountInr || 0),
+  }));
 
   return await apiFetch('/api/ai/chat', {
     method: 'POST',
@@ -3507,12 +4736,15 @@ export async function askLeadershipAiChatFs(
       question,
       history,
       dbContext: {
-        events,
-        feedback,
-        sales,
-        competitors,
-        trials,
-        leadsCount: leads.length,
+        events: compactEvents,
+        feedback: compactFeedback,
+        sales: compactSales,
+        competitors: compactCompetitors,
+        trials: compactTrials,
+        leadsCount: liveLeads.length,
+        coupons: compactCoupons,
+        recharges: compactRecharges,
+        travelTrips: compactTrips,
       },
     }),
   });
@@ -3521,66 +4753,196 @@ export async function askLeadershipAiChatFs(
 // ---------------- REPORTS & EXPORTS ----------------
 
 export async function listReportsAndEmailLogsFs() {
-  const [reportsRaw, emailLogsRaw] = await Promise.all([
+  const [reportsRaw, emailLogsRaw, eventRows] = await Promise.all([
     queryScoped<any>('event_reports'),
     queryScoped<any>('email_logs'),
+    queryScoped<any>('events'),
   ]);
+  const evIds = new Set(eventRows.map((e) => e.id));
 
   return {
     reports: reportsRaw
+      .filter((r) => Boolean(r.eventId && evIds.has(r.eventId)))
       .map((r) => ({ ...r, createdAt: toIso(r.createdAt) }))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
     emailLogs: emailLogsRaw
+      .filter((e) => Boolean(e.eventId && evIds.has(e.eventId)))
       .map((e) => ({ ...e, sentAt: toIso(e.sentAt) }))
       .sort((a, b) => b.sentAt.localeCompare(a.sentAt)),
   };
 }
 
 export async function getExportRowsFs(type: string, eventId?: string | null): Promise<Record<string, any>[]> {
-  const [allEvents, allFeedback, allSales, allCompetitors, allLeads] = await Promise.all([
-    queryScoped<any>('events'),
-    queryScoped<any>('customer_feedback'),
-    queryScoped<any>('sales_records'),
-    queryScoped<any>('competitor_observations'),
-    queryScoped<any>('leads'),
-  ]);
+  const [rawEvents, rawFeedback, rawSales, rawCompetitors, rawLeads, rawCoupons, rawRecharges, rawTrials] =
+    await Promise.all([
+      queryScoped<any>('events'),
+      queryScoped<any>('customer_feedback'),
+      queryScoped<any>('sales_records'),
+      queryScoped<any>('competitor_observations'),
+      queryScoped<any>('leads'),
+      queryScoped<any>('farm_visit_coupons').catch(() => [] as any[]),
+      queryScoped<any>('app_recharges').catch(() => [] as any[]),
+      queryScoped<any>('product_trials').catch(() => [] as any[]),
+    ]);
 
-  const sortedEvents = [...allEvents].sort((a, b) => String(b.eventDate || '').localeCompare(String(a.eventDate || '')));
+  const rawEvIds = new Set(rawEvents.map((e) => e.id));
+  const matchEventFilter = (r: any) => !eventId || r.eventId === eventId;
+  const allFeedback = rawFeedback.filter((f) => Boolean(f.eventId && rawEvIds.has(f.eventId) && matchEventFilter(f)));
+  const allSales = rawSales.filter((s) => Boolean(s.eventId && rawEvIds.has(s.eventId) && matchEventFilter(s)));
+  const allCompetitors = rawCompetitors.filter((c) => Boolean(c.eventId && rawEvIds.has(c.eventId) && matchEventFilter(c)));
+  const allLeads = rawLeads.filter((l) => Boolean(l.eventId && rawEvIds.has(l.eventId) && matchEventFilter(l)));
+  const allCoupons = rawCoupons.filter((c) => Boolean(c.eventId && rawEvIds.has(c.eventId) && matchEventFilter(c)));
+  const allRecharges = rawRecharges.filter((r) => Boolean(r.eventId && rawEvIds.has(r.eventId) && matchEventFilter(r)));
+  const allTrials = rawTrials.filter((t) => Boolean(t.eventId && rawEvIds.has(t.eventId) && matchEventFilter(t)));
+
+  const exportSources = {
+    feedback: allFeedback,
+    sales: allSales,
+    leads: allLeads,
+    coupons: allCoupons,
+    recharges: allRecharges,
+    trials: allTrials,
+  };
+  const sortedEvents = [...rawEvents]
+    .map((e) => ({ ...e, actualFootfall: computeEventEffectiveFootfall(e, exportSources) }))
+    .sort((a, b) => String(b.eventDate || '').localeCompare(String(a.eventDate || '')));
   const eventMap = new Map(sortedEvents.map((e) => [e.id, e]));
 
   if (type === 'Customer Feedback Report') {
+    const fbContacts = await getPrivateContactsMapFs('customer_feedback', allFeedback);
     return allFeedback.map((f) => ({
       Code: f.feedbackCode,
       Event: eventMap.get(f.eventId)?.name || '',
+      EventCode: eventMap.get(f.eventId)?.eventCode || '',
       Date: f.feedbackDate,
       Location: f.location,
+      CustomerName: f.customerName || 'Anonymous',
+      CustomerPhone: fbContacts.get(f.id) || (f.contactConsent ? 'Protected' : '-'),
       Product: f.product,
       Category: f.category,
       Sentiment: f.sentiment,
       Severity: f.severity,
       Status: f.resolutionStatus,
+      RecordedBy: f.assignedMemberName || '',
       Feedback: f.feedbackText,
     }));
   }
-  if (type === 'Product Performance Report') {
-    const map = new Map<string, { Product: string; Category: string; UnitsSold: number; RevenueINR: number; FeedbackCount: number }>();
-    for (const s of allSales) {
-      const cur = map.get(s.productName) || {
-        Product: s.productName,
-        Category: s.productCategory,
+  if (type === 'Farm Visit Coupons Report') {
+    const cpnContacts = await getPrivateContactsMapFs('farm_visit_coupons', allCoupons);
+    return allCoupons.map((c) => ({
+      Event: eventMap.get(c.eventId)?.name || '',
+      EventCode: eventMap.get(c.eventId)?.eventCode || '',
+      CustomerName: c.customerName || 'Walk-in Family',
+      CustomerPhone: cpnContacts.get(c.id) || c.mobileMasked || '-',
+      CouponsGiven: Number(c.couponsCount || 0),
+      PreferredVisitDate: c.preferredVisitDate || '',
+      IssuedDate: c.issuedDate || '',
+      RecordedBy: c.recordedByName || '',
+      Notes: c.notes || '-',
+    }));
+  }
+  if (type === 'App Installs & Recharges Report') {
+    const rchContacts = await getPrivateContactsMapFs('app_recharges', allRecharges);
+    return allRecharges.map((r) => ({
+      Event: eventMap.get(r.eventId)?.name || '',
+      EventCode: eventMap.get(r.eventId)?.eventCode || '',
+      CustomerName: r.customerName || 'App Subscriber',
+      CustomerPhone: rchContacts.get(r.id) || r.mobileMasked || '-',
+      AppInstalled: r.appInstalled ? 'Yes' : 'No',
+      Recharged: r.recharged ? 'Yes' : 'No',
+      RechargeAmountINR: Number(r.rechargeAmount || 0),
+      PlanType: r.planType || '-',
+      RechargeDate: r.rechargeDate || '',
+      RecordedBy: r.recordedByName || '',
+      Notes: r.notes || '-',
+    }));
+  }
+  if (type === 'Product Performance Report' || type === 'Product-Wise Full Data Report') {
+    type ProdRow = {
+      Product: string;
+      Category: string;
+      EventsCount: number;
+      UnitsSold: number;
+      SamplingUnits: number;
+      RevenueINR: number;
+      TrialsCount: number;
+      TrialsConverted: number;
+      TotalFeedback: number;
+      PositiveFeedback: number;
+      ComplaintsCount: number;
+      CompetitorMentions: number;
+      _events: Set<string>;
+    };
+    const map = new Map<string, ProdRow>();
+    const ensureProd = (name: string, cat?: string): ProdRow => {
+      const clean = String(name || 'Other').trim();
+      const catalogMatch = SIDS_FARM_PRODUCTS.find((p) => p.name.toLowerCase() === clean.toLowerCase());
+      const existing = map.get(clean);
+      if (existing) return existing;
+      const created: ProdRow = {
+        Product: clean,
+        Category: cat || catalogMatch?.category || 'Dairy',
+        EventsCount: 0,
         UnitsSold: 0,
+        SamplingUnits: 0,
         RevenueINR: 0,
-        FeedbackCount: 0,
+        TrialsCount: 0,
+        TrialsConverted: 0,
+        TotalFeedback: 0,
+        PositiveFeedback: 0,
+        ComplaintsCount: 0,
+        CompetitorMentions: 0,
+        _events: new Set<string>(),
       };
-      cur.UnitsSold += Number(s.unitsSold || 0);
-      cur.RevenueINR += Number(s.totalRevenue || 0);
-      map.set(s.productName, cur);
+      map.set(clean, created);
+      return created;
+    };
+
+    for (const s of allSales) {
+      const cur = ensureProd(s.productName, s.productCategory);
+      if (s.eventId) cur._events.add(s.eventId);
+      if (s.recordType === 'sampling') {
+        cur.SamplingUnits += Number(s.unitsSold || 0);
+      } else {
+        cur.UnitsSold += Number(s.unitsSold || 0);
+        cur.RevenueINR += Number(s.totalRevenue || 0);
+      }
+    }
+    for (const t of allTrials) {
+      const cur = ensureProd(t.productName);
+      if (t.eventId) cur._events.add(t.eventId);
+      cur.TrialsCount += Number(t.trialsCount || 0);
+      cur.TrialsConverted += Number(t.convertedCount || 0);
     }
     for (const f of allFeedback) {
-      const cur = map.get(f.product);
-      if (cur) cur.FeedbackCount += 1;
+      const cur = ensureProd(f.product);
+      if (f.eventId) cur._events.add(f.eventId);
+      cur.TotalFeedback += 1;
+      if (f.sentiment === 'Positive') cur.PositiveFeedback += 1;
+      if (
+        f.sentiment === 'Negative' ||
+        f.severity === 'High' ||
+        f.severity === 'Critical' ||
+        (f.sentiment !== 'Positive' &&
+          ['Product Quality', 'Packaging', 'Availability', 'Distribution', 'Delivery', 'Customer Service', 'Pricing'].includes(
+            String(f.category || '')
+          ))
+      ) {
+        cur.ComplaintsCount += 1;
+      }
     }
-    return Array.from(map.values());
+    for (const c of allCompetitors) {
+      const cur = ensureProd(c.competitorProduct || 'Competitor Dairy');
+      if (c.eventId) cur._events.add(c.eventId);
+      cur.CompetitorMentions += 1;
+    }
+
+    return Array.from(map.values())
+      .map(({ _events, ...rest }) => ({
+        ...rest,
+        EventsCount: _events.size,
+      }))
+      .sort((a, b) => b.RevenueINR - a.RevenueINR || b.TotalFeedback - a.TotalFeedback);
   }
   if (type === 'Competitor Intelligence Report') {
     return allCompetitors.map((c) => ({
@@ -3651,6 +5013,194 @@ export async function getExportRowsFs(type: string, eventId?: string | null): Pr
       ReportStatus: e.reportStatus,
     };
   });
+}
+
+export async function getProductDrilldownFs(productQuery?: string) {
+  const [rawEvents, rawSales, rawTrials, rawFeedback, rawCompetitors] = await Promise.all([
+    queryScoped<any>('events'),
+    queryScoped<any>('sales_records'),
+    queryScoped<any>('product_trials'),
+    queryScoped<any>('customer_feedback'),
+    queryScoped<any>('competitor_observations'),
+  ]);
+
+  const evMap = new Map(rawEvents.map((e) => [e.id, e]));
+  const liveSales = rawSales.filter((s) => Boolean(s.eventId && evMap.has(s.eventId)));
+  const liveTrials = rawTrials.filter((t) => Boolean(t.eventId && evMap.has(t.eventId)));
+  const liveFeedback = rawFeedback.filter((f) => Boolean(f.eventId && evMap.has(f.eventId)));
+  const liveCompetitors = rawCompetitors.filter((c) => Boolean(c.eventId && evMap.has(c.eventId)));
+
+  const productOptionsSet = new Set<string>(SIDS_FARM_PRODUCTS.map((p) => p.name));
+  liveSales.forEach((s) => s.productName && productOptionsSet.add(String(s.productName).trim()));
+  liveTrials.forEach((t) => t.productName && productOptionsSet.add(String(t.productName).trim()));
+  liveFeedback.forEach((f) => f.product && productOptionsSet.add(String(f.product).trim()));
+  const availableProducts = Array.from(productOptionsSet);
+
+  const q = String(productQuery || '').trim().toLowerCase();
+  const matchesProduct = (val: unknown) => {
+    const clean = String(val || '').trim().toLowerCase();
+    if (!q) return false;
+    return clean === q || clean.includes(q);
+  };
+
+  if (!q) {
+    return {
+      availableProducts,
+      summary: null,
+      salesRows: [],
+      trialRows: [],
+      feedbackRows: [],
+      competitorRows: [],
+      exportRows: [],
+    };
+  }
+
+  const matchedSales = liveSales
+    .filter((s) => matchesProduct(s.productName))
+    .map((s) => ({
+      ...s,
+      eventName: evMap.get(s.eventId)?.name || '',
+      eventCode: evMap.get(s.eventId)?.eventCode || '',
+    }))
+    .sort((a, b) => String(b.salesDate || '').localeCompare(String(a.salesDate || '')));
+
+  const matchedTrials = liveTrials
+    .filter((t) => matchesProduct(t.productName))
+    .map((t) => ({
+      ...t,
+      eventName: evMap.get(t.eventId)?.name || '',
+      eventCode: evMap.get(t.eventId)?.eventCode || '',
+    }))
+    .sort((a, b) => String(b.trialDate || '').localeCompare(String(a.trialDate || '')));
+
+  const matchedFeedbackRaw = liveFeedback.filter((f) => matchesProduct(f.product));
+  const fbContacts = await getPrivateContactsMapFs('customer_feedback', matchedFeedbackRaw);
+  const matchedFeedback = matchedFeedbackRaw
+    .map((f) => ({
+      ...f,
+      customerPhone: fbContacts.get(f.id) || (f.contactConsent ? 'Protected' : null),
+      eventName: evMap.get(f.eventId)?.name || '',
+      eventCode: evMap.get(f.eventId)?.eventCode || '',
+    }))
+    .sort((a, b) => String(b.feedbackDate || '').localeCompare(String(a.feedbackDate || '')));
+
+  const matchedCompetitors = liveCompetitors
+    .filter((c) => matchesProduct(c.competitorProduct) || matchesProduct(c.consumerOpinion))
+    .map((c) => ({
+      ...c,
+      eventName: evMap.get(c.eventId)?.name || '',
+      eventCode: evMap.get(c.eventId)?.eventCode || '',
+    }));
+
+  const unitsSold = matchedSales
+    .filter((s) => s.recordType !== 'sampling')
+    .reduce((sum, s) => sum + Number(s.unitsSold || 0), 0);
+  const samplingUnits = matchedSales
+    .filter((s) => s.recordType === 'sampling')
+    .reduce((sum, s) => sum + Number(s.unitsSold || 0), 0);
+  const revenueInr = matchedSales.reduce((sum, s) => sum + Number(s.totalRevenue || 0), 0);
+  const purchasersCount = matchedSales.reduce((sum, s) => sum + Number(s.purchasersCount || 0), 0);
+  const trialsCount = matchedTrials.reduce((sum, t) => sum + Number(t.trialsCount || 0), 0);
+  const trialsConverted = matchedTrials.reduce((sum, t) => sum + Number(t.convertedCount || 0), 0);
+  const positiveCount = matchedFeedback.filter((f) => f.sentiment === 'Positive').length;
+  const complaintsCount = matchedFeedback.filter(
+    (f) =>
+      f.sentiment === 'Negative' ||
+      f.severity === 'High' ||
+      f.severity === 'Critical' ||
+      (f.sentiment !== 'Positive' &&
+        ['Product Quality', 'Packaging', 'Availability', 'Distribution', 'Delivery', 'Customer Service', 'Pricing'].includes(
+          String(f.category || '')
+        ))
+  ).length;
+  const eventIdSet = new Set([
+    ...matchedSales.map((s) => s.eventId),
+    ...matchedTrials.map((t) => t.eventId),
+    ...matchedFeedback.map((f) => f.eventId),
+  ]);
+
+  const exportRows: Record<string, any>[] = [
+    ...matchedSales.map((s) => ({
+      RecordType: `Sale (${s.recordType})`,
+      Product: s.productName,
+      Date: s.salesDate,
+      Event: s.eventName,
+      EventCode: s.eventCode,
+      Location: s.salesLocation,
+      CustomerName: s.customerName || '-',
+      CustomerPhone: '-',
+      Units: Number(s.unitsSold || 0),
+      RevenueINR: Number(s.totalRevenue || 0),
+      SentimentOrStatus: s.recordType,
+      Details: `${s.unitsSold} units @ INR ${s.unitPrice} (${s.purchasersCount} purchasers)`,
+    })),
+    ...matchedFeedback.map((f) => ({
+      RecordType: 'Customer Feedback',
+      Product: f.product,
+      Date: f.feedbackDate,
+      Event: f.eventName,
+      EventCode: f.eventCode,
+      Location: f.location,
+      CustomerName: f.customerName || 'Anonymous',
+      CustomerPhone: f.customerPhone || '-',
+      Units: 0,
+      RevenueINR: 0,
+      SentimentOrStatus: `${f.sentiment} (${f.severity}) · ${f.category}`,
+      Details: f.feedbackText,
+    })),
+    ...matchedTrials.map((t) => ({
+      RecordType: 'Product Trial',
+      Product: t.productName,
+      Date: t.trialDate,
+      Event: t.eventName,
+      EventCode: t.eventCode,
+      Location: evMap.get(t.eventId)?.location || '-',
+      CustomerName: '-',
+      CustomerPhone: '-',
+      Units: Number(t.trialsCount || 0),
+      RevenueINR: 0,
+      SentimentOrStatus: `${t.convertedCount} converted`,
+      Details: `${t.trialsCount} trials, ${t.convertedCount} purchased`,
+    })),
+    ...matchedCompetitors.map((c) => ({
+      RecordType: 'Competitor Mention',
+      Product: c.competitorProduct,
+      Date: evMap.get(c.eventId)?.eventDate || '-',
+      Event: c.eventName,
+      EventCode: c.eventCode,
+      Location: c.location,
+      CustomerName: c.competitorBrand,
+      CustomerPhone: '-',
+      Units: 0,
+      RevenueINR: Number(c.competitorPrice || 0),
+      SentimentOrStatus: c.shelfVisibility,
+      Details: c.consumerOpinion || c.promotionalOffers || '-',
+    })),
+  ];
+
+  return {
+    availableProducts,
+    summary: {
+      query: productQuery?.trim() || '',
+      unitsSold,
+      samplingUnits,
+      revenueInr,
+      purchasersCount,
+      trialsCount,
+      trialsConverted,
+      conversionRatePct: trialsCount > 0 ? Number(((trialsConverted / trialsCount) * 100).toFixed(1)) : 0,
+      feedbackCount: matchedFeedback.length,
+      positiveCount,
+      complaintsCount,
+      eventsCount: eventIdSet.size,
+      competitorCount: matchedCompetitors.length,
+    },
+    salesRows: matchedSales,
+    trialRows: matchedTrials,
+    feedbackRows: matchedFeedback,
+    competitorRows: matchedCompetitors,
+    exportRows,
+  };
 }
 
 // ---------------- NOTIFICATIONS & AUDIT LOGS ----------------
@@ -4259,6 +5809,8 @@ export async function clearDemoDatasetFs() {
           for (const d of tms.docs) await deleteDoc(d.ref);
           for (const d of prods.docs) await deleteDoc(d.ref);
           for (const d of atts.docs) await deleteDoc(d.ref);
+        } else if (PRIVATE_CONTACT_COLLECTIONS.has(colName)) {
+          await deleteDoc(doc(db, colName, r.id, 'private', 'contact')).catch(() => {});
         }
         await deleteDoc(doc(db, colName, r.id));
       } catch (err) {
@@ -4326,6 +5878,15 @@ export async function listTeamProductivityDataFs(currentUser: DbUser): Promise<T
       .sort((a, b) => String(b.eventDate || '').localeCompare(String(a.eventDate || '')));
 
     const evMap = new Map<string, BtlEvent>(events.map((e) => [e.id, e]));
+    const hasEvent = (r: any) => Boolean(r?.eventId && evMap.has(r.eventId));
+    const liveFeedback = allFeedback.filter(hasEvent);
+    const liveSales = allSales.filter(hasEvent);
+    const liveCoupons = allCoupons.filter(hasEvent);
+    const liveRecharges = allRecharges.filter(hasEvent);
+    const liveMedia = allMedia.filter(hasEvent);
+    const liveTrials = allTrials.filter(hasEvent);
+    const liveLeads = allLeads.filter(hasEvent);
+    const liveComp = allComp.filter(hasEvent);
 
     const scopedEvents = events.slice(0, 40);
     const subResults = await Promise.all(
@@ -4502,7 +6063,7 @@ export async function listTeamProductivityDataFs(currentUser: DbUser): Promise<T
       events,
       eventTeamMembers,
       attendance,
-      feedback: allFeedback.map((f) => {
+      feedback: liveFeedback.map((f) => {
         const actorUid = f.createdBy || null;
         const createdIso = toIso(f.createdAt);
         return {
@@ -4515,7 +6076,7 @@ export async function listTeamProductivityDataFs(currentUser: DbUser): Promise<T
           createdAt: createdIso,
         };
       }),
-      sales: allSales.map((s) => {
+      sales: liveSales.map((s) => {
         const actorUid = s.createdBy || null;
         const createdIso = toIso(s.createdAt);
         return {
@@ -4528,7 +6089,7 @@ export async function listTeamProductivityDataFs(currentUser: DbUser): Promise<T
           createdAt: createdIso,
         };
       }),
-      coupons: allCoupons.map((c) => {
+      coupons: liveCoupons.map((c) => {
         const actorUid = c.recordedBy || c.createdBy || null;
         const createdIso = toIso(c.createdAt);
         return {
@@ -4541,7 +6102,7 @@ export async function listTeamProductivityDataFs(currentUser: DbUser): Promise<T
           createdAt: createdIso,
         };
       }),
-      recharges: allRecharges.map((r) => {
+      recharges: liveRecharges.map((r) => {
         const actorUid = r.recordedBy || r.createdBy || null;
         const createdIso = toIso(r.createdAt);
         return {
@@ -4554,7 +6115,7 @@ export async function listTeamProductivityDataFs(currentUser: DbUser): Promise<T
           createdAt: createdIso,
         };
       }),
-      media: allMedia.map((m) => {
+      media: liveMedia.map((m) => {
         const actorUid = m.uploadedBy || m.createdBy || null;
         const uploadedIso = toIso(m.uploadedAt);
         return {
@@ -4567,7 +6128,7 @@ export async function listTeamProductivityDataFs(currentUser: DbUser): Promise<T
           uploadedAt: uploadedIso,
         };
       }),
-      trials: allTrials.map((t) => {
+      trials: liveTrials.map((t) => {
         const actorUid = t.createdBy || null;
         const createdIso = toIso(t.createdAt);
         return {
@@ -4580,7 +6141,7 @@ export async function listTeamProductivityDataFs(currentUser: DbUser): Promise<T
           createdAt: createdIso,
         };
       }),
-      leads: allLeads.map((l) => {
+      leads: liveLeads.map((l) => {
         const actorUid = l.createdBy || null;
         const createdIso = toIso(l.createdAt);
         return {
@@ -4593,7 +6154,7 @@ export async function listTeamProductivityDataFs(currentUser: DbUser): Promise<T
           createdAt: createdIso,
         };
       }),
-      competitors: allComp.map((c) => {
+      competitors: liveComp.map((c) => {
         const actorUid = c.createdBy || null;
         const createdIso = toIso(c.createdAt);
         return {
@@ -4637,7 +6198,13 @@ function clampLng(v: number): number {
 export async function startTravelTripFs(
   currentUser: DbUser,
   event: Pick<BtlEvent, 'id' | 'eventCode' | 'fmNumber' | 'smNumber' | 'name' | 'location' | 'venueName'>,
-  payload: { startLat: number; startLng: number; routeDistanceKm?: number | null; notes?: string | null }
+  payload: {
+    startLat: number;
+    startLng: number;
+    tripDirection?: TravelTripDirection;
+    routeDistanceKm?: number | null;
+    notes?: string | null;
+  }
 ): Promise<TravelTripItem> {
   const u = requireCurrentUser();
   const id = makeId('trv');
@@ -4646,6 +6213,7 @@ export async function startTravelTripFs(
     currentUser.memberTier === 'Full-Timer' || isUserFullTimerOrLeader(currentUser) ? 'Full-Timer' : 'Intern';
   const startedAtIso = new Date().toISOString();
   const tripDate = getTodayIsoLocal();
+  const tripDirection: TravelTripDirection = payload.tripDirection === 'TO_HOME' ? 'TO_HOME' : 'TO_EVENT';
   const fmCode = event.fmNumber || event.smNumber;
   const cleanCode = trunc(fmCode ? `FM ${fmCode}` : event.eventCode, 64);
   const cleanLocation = trunc(
@@ -4660,6 +6228,7 @@ export async function startTravelTripFs(
     eventName: trunc(event.name, 200),
     eventLocation: cleanLocation,
     tripDate,
+    tripDirection,
     userId: u.uid,
     userName: trunc(currentUser.name, 120),
     userTier: resolvedTier,
@@ -4693,6 +6262,7 @@ export async function startTravelTripFs(
     await logAuditFs(currentUser, 'START_TRAVEL_TRIP', 'travel_trip', id, {
       eventId: event.id,
       eventName: event.name,
+      tripDirection,
       startLat: docData.startLat,
       startLng: docData.startLng,
     });
@@ -4874,3 +6444,537 @@ export function subscribeTravelTripsFs(
     unsub2();
   };
 }
+
+// ---------------- DEDICATED ATTENDANCE OVERVIEW ----------------
+
+export interface AttendanceOverviewRecord extends EventAttendanceItem {
+  eventName: string;
+  eventCode: string;
+  fmNumber?: string | null;
+  eventDate: string;
+  eventEndDate?: string | null;
+  eventLocation: string;
+  eventStatus: string;
+  inActiveWeek: boolean;
+}
+
+export interface AttendanceOverviewDataset {
+  activeWeek: WeekBounds;
+  events: (BtlEvent & { inActiveWeek: boolean })[];
+  records: AttendanceOverviewRecord[];
+  isFullTimer: boolean;
+}
+
+const matchesUserIdentityForAttendance = (
+  att: Partial<EventAttendanceItem>,
+  user: DbUser,
+  authDisplayName?: string | null
+): boolean => {
+  const memberLower = String(att.memberName || '').trim().toLowerCase();
+  if (!memberLower) {
+    return att.recordedBy === user.uid;
+  }
+  const candidates = new Set<string>();
+  const userName = String(user.name || '').trim().toLowerCase();
+  if (userName) candidates.add(userName);
+  const disp = String(authDisplayName || '').trim().toLowerCase();
+  if (disp) candidates.add(disp);
+  const emailLocal = String(user.email || '').split('@')[0]?.trim().toLowerCase();
+  if (emailLocal && emailLocal.length >= 3) candidates.add(emailLocal);
+
+  if (candidates.has(memberLower)) return true;
+  for (const c of candidates) {
+    if (c.length >= 3 && (memberLower === c || memberLower.startsWith(`${c} `) || c.startsWith(`${memberLower} `))) {
+      return true;
+    }
+  }
+  return false;
+};
+
+const isEventAssignedToMember = (ev: BtlEvent, user: DbUser, authDisplayName?: string | null): boolean => {
+  const email = String(user.email || '').trim().toLowerCase();
+  const userName = String(user.name || '').trim().toLowerCase();
+  const disp = String(authDisplayName || '').trim().toLowerCase();
+  if (
+    email &&
+    Array.isArray(ev.assignedEmails) &&
+    ev.assignedEmails.some((em) => String(em || '').trim().toLowerCase() === email)
+  ) {
+    return true;
+  }
+  if (
+    Array.isArray(ev.assignedMemberNames) &&
+    ev.assignedMemberNames.some((nm) => {
+      const clean = String(nm || '').trim().toLowerCase();
+      return Boolean(clean && ((userName && clean === userName) || (disp && clean === disp)));
+    })
+  ) {
+    return true;
+  }
+  return false;
+};
+
+export async function listAttendanceOverviewFs(currentUser: DbUser): Promise<AttendanceOverviewDataset> {
+  const u = requireCurrentUser();
+  const fullTimer = isUserFullTimerOrLeader(currentUser);
+  const activeWeek = getWeekBounds(getTodayIsoLocal());
+
+  const allEventsRaw = await queryScoped<any>('events');
+  const sortedEvents: (BtlEvent & { inActiveWeek: boolean })[] = allEventsRaw
+    .map((e) => {
+      const mapped = { ...e, createdAt: toIso(e.createdAt) } as BtlEvent;
+      return {
+        ...mapped,
+        inActiveWeek: isEventInWeek(mapped, activeWeek),
+      };
+    })
+    .sort((a, b) => String(b.eventDate || '').localeCompare(String(a.eventDate || '')));
+
+  const candidateEvents = fullTimer
+    ? sortedEvents.slice(0, 50)
+    : sortedEvents.filter(
+        (ev, idx) =>
+          isEventAssignedToMember(ev, currentUser, u.displayName) ||
+          (ev as any).createdBy === u.uid ||
+          idx < 35
+      ).slice(0, 50);
+
+  const subSnaps = await Promise.all(
+    candidateEvents.map(async (ev) => {
+      const snap = await getDocs(query(collection(db, 'events', ev.id, 'attendance'), limit(100))).catch(
+        () => ({ docs: [] as any[] })
+      );
+      return { ev, docs: snap.docs };
+    })
+  );
+
+  const records: AttendanceOverviewRecord[] = [];
+  const eventsWithOwnAttendance = new Set<string>();
+
+  for (const { ev, docs } of subSnaps) {
+    for (const d of docs) {
+      const raw = d.data() as any;
+      const item: AttendanceOverviewRecord = {
+        id: d.id,
+        eventId: ev.id,
+        eventDay: raw.eventDay || 'Friday',
+        attendanceDate: String(raw.attendanceDate || ev.eventDate || ''),
+        memberName: String(raw.memberName || '').trim(),
+        roleInEvent: String(raw.roleInEvent || 'Field Executive'),
+        status: raw.status || 'Pending',
+        checkInTime: String(raw.checkInTime || ''),
+        checkOutTime: raw.checkOutTime || null,
+        notes: raw.notes || null,
+        recordedBy: String(raw.recordedBy || ''),
+        recordedByName: String(raw.recordedByName || ''),
+        isDemo: Boolean(raw.isDemo ?? ev.isDemo),
+        createdAt: toIso(raw.createdAt),
+        updatedAt: toIso(raw.updatedAt),
+        eventName: ev.name,
+        eventCode: ev.eventCode,
+        fmNumber: ev.fmNumber || ev.smNumber || null,
+        eventDate: ev.eventDate,
+        eventEndDate: ev.endDate || null,
+        eventLocation: ev.location,
+        eventStatus: ev.status,
+        inActiveWeek: ev.inActiveWeek || isDateInWeek(raw.attendanceDate, activeWeek),
+      };
+
+      if (fullTimer || matchesUserIdentityForAttendance(item, currentUser, u.displayName)) {
+        records.push(item);
+        eventsWithOwnAttendance.add(ev.id);
+      }
+    }
+  }
+
+  records.sort(
+    (a, b) =>
+      String(b.attendanceDate || b.eventDate || '').localeCompare(String(a.attendanceDate || a.eventDate || '')) ||
+      String(b.checkInTime || '').localeCompare(String(a.checkInTime || ''))
+  );
+
+  const visibleEvents = fullTimer
+    ? candidateEvents
+    : sortedEvents.filter(
+        (ev) =>
+          isEventAssignedToMember(ev, currentUser, u.displayName) ||
+          (ev as any).createdBy === u.uid ||
+          eventsWithOwnAttendance.has(ev.id)
+      );
+
+  return {
+    activeWeek,
+    events: visibleEvents,
+    records,
+    isFullTimer: fullTimer,
+  };
+}
+
+// ---------------- GOOGLE DRIVE PHOTO TRANSFER & DATA BACKUP ----------------
+
+export interface LocalUploadFileInfo {
+  fileName: string;
+  fileUrl: string;
+  mimeType: string;
+  sizeBytes: number;
+  modifiedAt: string;
+}
+
+export async function fetchLocalUploadFilesFs(): Promise<{
+  files: LocalUploadFileInfo[];
+  totalBytes: number;
+}> {
+  return await apiFetch<{ files: LocalUploadFileInfo[]; totalBytes: number }>('/api/drive/local-files');
+}
+
+export async function syncPhotosToGoogleDriveFs(
+  currentUser: DbUser,
+  mediaItems: MediaItem[],
+  unlinkedLocalFiles: LocalUploadFileInfo[],
+  onProgress?: (completed: number, total: number) => void
+): Promise<{
+  syncedCount: number;
+  failedCount: number;
+  ownerEmail: string;
+  rootFolderLink?: string;
+  photosFolderLink?: string;
+  errors: string[];
+}> {
+  const pendingDocs = mediaItems.filter(
+    (m) => !m.driveFileId && Boolean(m.fileUrl) && !String(m.fileUrl).startsWith('/src/assets/')
+  );
+  const knownFileUrls = new Set(mediaItems.map((m) => String(m.fileUrl || '').trim()));
+  const unlinkedQueue = (unlinkedLocalFiles || []).filter(
+    (f) => f.fileUrl && !knownFileUrls.has(String(f.fileUrl).trim())
+  );
+
+  type QueueItem = {
+    id?: string;
+    fileUrl: string;
+    fileName: string;
+    mimeType: string;
+    eventCode?: string;
+    eventName?: string;
+    category?: string;
+  };
+
+  const queue: QueueItem[] = [
+    ...pendingDocs.map((m) => ({
+      id: m.id,
+      fileUrl: m.fileUrl,
+      fileName: m.fileName || 'btl_photo.jpg',
+      mimeType: m.mimeType || 'image/jpeg',
+      eventCode: m.eventCode || '',
+      eventName: m.eventName || 'BTL Event',
+      category: m.category || 'Event Photo',
+    })),
+    ...unlinkedQueue.map((f) => ({
+      fileUrl: f.fileUrl,
+      fileName: f.fileName,
+      mimeType: f.mimeType || 'image/jpeg',
+      eventCode: '',
+      eventName: 'Unlinked & Legacy Photos',
+      category: 'Legacy Photo',
+    })),
+  ];
+
+  if (queue.length === 0) {
+    return {
+      syncedCount: 0,
+      failedCount: 0,
+      ownerEmail: currentUser.email,
+      errors: [],
+    };
+  }
+
+  let syncedCount = 0;
+  let failedCount = 0;
+  let completed = 0;
+  let ownerEmail = currentUser.email;
+  let rootFolderLink: string | undefined;
+  let photosFolderLink: string | undefined;
+  const errors: string[] = [];
+  const CHUNK_SIZE = 10;
+
+  onProgress?.(0, queue.length);
+
+  for (let i = 0; i < queue.length; i += CHUNK_SIZE) {
+    const chunk = queue.slice(i, i + CHUNK_SIZE);
+    const resp = await apiFetch<{
+      syncedCount: number;
+      failedCount: number;
+      ownerEmail?: string;
+      rootFolderLink?: string;
+      photosFolderLink?: string;
+      results: {
+        id?: string;
+        fileUrl: string;
+        fileName: string;
+        success: boolean;
+        driveFileId?: string;
+        driveWebViewLink?: string;
+        driveFolderId?: string;
+        driveOwnerEmail?: string;
+        driveSyncedAt?: string;
+        error?: string;
+      }[];
+    }>('/api/drive/sync-photos', {
+      method: 'POST',
+      body: JSON.stringify({ items: chunk }),
+    });
+
+    if (resp.ownerEmail) ownerEmail = resp.ownerEmail;
+    if (resp.rootFolderLink) rootFolderLink = resp.rootFolderLink;
+    if (resp.photosFolderLink) photosFolderLink = resp.photosFolderLink;
+
+    for (const row of resp.results || []) {
+      if (row.success && row.driveFileId) {
+        syncedCount += 1;
+        if (row.id) {
+          try {
+            await updateDoc(doc(db, 'event_media', row.id), {
+              driveFileId: trunc(row.driveFileId, 200),
+              driveWebViewLink: trunc(row.driveWebViewLink || '', 600),
+              driveFolderId: trunc(row.driveFolderId || '', 200),
+              driveOwnerEmail: trunc(row.driveOwnerEmail || ownerEmail, 200),
+              driveSyncedAt: trunc(row.driveSyncedAt || new Date().toISOString(), 60),
+              updatedAt: serverTimestamp(),
+            });
+          } catch {
+            // Do not fail completed Drive upload if Firestore doc metadata update hits transient error
+          }
+        }
+      } else {
+        failedCount += 1;
+        if (row.error) errors.push(`${row.fileName}: ${row.error}`);
+      }
+    }
+
+    completed += chunk.length;
+    onProgress?.(Math.min(completed, queue.length), queue.length);
+  }
+
+  await logAuditFs(currentUser, 'SYNC_MEDIA_TO_DRIVE', 'event_media', 'batch', {
+    syncedCount,
+    failedCount,
+    ownerEmail,
+  });
+
+  return {
+    syncedCount,
+    failedCount,
+    ownerEmail,
+    rootFolderLink,
+    photosFolderLink,
+    errors,
+  };
+}
+
+export async function backupAllBtlDataToGoogleDriveFs(
+  currentUser: DbUser,
+  options?: { shareEmails?: string[]; shareRootFolder?: boolean }
+): Promise<{
+  ownerEmail: string;
+  rootFolderId: string;
+  rootFolderLink: string;
+  backupsFolderId: string;
+  backupsFolderLink: string;
+  jsonFile: { id: string; name: string; webViewLink: string };
+  xlsxFile: { id: string; name: string; webViewLink: string };
+  shareResults: { email: string; shared: boolean; error?: string }[];
+  recordCounts: {
+    events: number;
+    sales: number;
+    feedback: number;
+    coupons: number;
+    recharges: number;
+    media: number;
+    travelTrips: number;
+  };
+}> {
+  const [
+    eventsRaw,
+    salesRaw,
+    feedbackRaw,
+    couponsRaw,
+    rechargesRaw,
+    trialsRaw,
+    leadsRaw,
+    competitorsRaw,
+    mediaRaw,
+    reportsRaw,
+    travelTripsRaw,
+  ] = await Promise.all([
+    queryScoped<any>('events'),
+    queryScoped<any>('sales_records'),
+    queryScoped<any>('customer_feedback'),
+    queryScoped<any>('farm_visit_coupons'),
+    queryScoped<any>('app_recharges'),
+    queryScoped<any>('product_trials'),
+    queryScoped<any>('leads'),
+    queryScoped<any>('competitor_observations'),
+    queryScoped<any>('event_media'),
+    queryScoped<any>('event_reports'),
+    queryScoped<any>('travel_trips'),
+  ]);
+
+  const evMap = new Map<string, any>(eventsRaw.map((e) => [e.id, e]));
+  const [fbContacts, cpnContacts, rchContacts, leadContacts] = await Promise.all([
+    getPrivateContactsMapFs('customer_feedback', feedbackRaw, currentUser),
+    getPrivateContactsMapFs('farm_visit_coupons', couponsRaw, currentUser),
+    getPrivateContactsMapFs('app_recharges', rechargesRaw, currentUser),
+    getPrivateContactsMapFs('leads', leadsRaw, currentUser),
+  ]);
+
+  const attSnaps = await Promise.all(
+    eventsRaw.slice(0, 80).map(async (ev) => {
+      const snap = await getDocs(query(collection(db, 'events', ev.id, 'attendance'), limit(100))).catch(
+        () => ({ docs: [] as any[] })
+      );
+      return snap.docs.map((d) => {
+        const raw = d.data() as any;
+        return {
+          id: d.id,
+          eventId: ev.id,
+          eventCode: ev.eventCode || '',
+          eventName: ev.name || '',
+          ...raw,
+          createdAt: toIso(raw.createdAt),
+          updatedAt: toIso(raw.updatedAt),
+        };
+      });
+    })
+  );
+  const attendance = attSnaps.flat();
+
+  const events = eventsRaw.map((e) => ({ ...e, createdAt: toIso(e.createdAt), updatedAt: toIso(e.updatedAt) }));
+  const sales = salesRaw.map((s) => ({
+    ...s,
+    eventName: evMap.get(s.eventId)?.name || '',
+    eventCode: evMap.get(s.eventId)?.eventCode || '',
+    createdAt: toIso(s.createdAt),
+  }));
+  const feedback = feedbackRaw.map((f) => ({
+    ...f,
+    customerContact: fbContacts.get(f.id) || null,
+    eventName: evMap.get(f.eventId)?.name || '',
+    eventCode: evMap.get(f.eventId)?.eventCode || '',
+    createdAt: toIso(f.createdAt),
+    updatedAt: toIso(f.updatedAt),
+  }));
+  const coupons = couponsRaw.map((c) => ({
+    ...c,
+    fullMobile: cpnContacts.get(c.id) || null,
+    eventName: evMap.get(c.eventId)?.name || '',
+    eventCode: evMap.get(c.eventId)?.eventCode || '',
+    createdAt: toIso(c.createdAt),
+  }));
+  const recharges = rechargesRaw.map((r) => ({
+    ...r,
+    fullMobile: rchContacts.get(r.id) || null,
+    eventName: evMap.get(r.eventId)?.name || '',
+    eventCode: evMap.get(r.eventId)?.eventCode || '',
+    createdAt: toIso(r.createdAt),
+  }));
+  const trials = trialsRaw.map((t) => ({
+    ...t,
+    eventName: evMap.get(t.eventId)?.name || '',
+    createdAt: toIso(t.createdAt),
+  }));
+  const leads = leadsRaw.map((l) => ({
+    ...l,
+    contactInfo: leadContacts.get(l.id) || null,
+    eventName: evMap.get(l.eventId)?.name || '',
+    createdAt: toIso(l.createdAt),
+  }));
+  const competitors = competitorsRaw.map((c) => ({
+    ...c,
+    eventName: evMap.get(c.eventId)?.name || '',
+    createdAt: toIso(c.createdAt),
+  }));
+  const media = mediaRaw.map((m) => ({
+    ...m,
+    eventName: evMap.get(m.eventId)?.name || 'Archived / Unlinked Event',
+    eventCode: evMap.get(m.eventId)?.eventCode || '',
+    uploadedAt: toIso(m.uploadedAt),
+    updatedAt: toIso(m.updatedAt),
+  }));
+  const reports = reportsRaw.map((r) => ({
+    ...r,
+    eventName: evMap.get(r.eventId)?.name || '',
+    eventCode: evMap.get(r.eventId)?.eventCode || r.eventCode || '',
+    createdAt: toIso(r.createdAt),
+  }));
+  const travelTrips = travelTripsRaw.map((t) => ({
+    ...t,
+    startedAtIso: toIso(t.startedAtIso || t.createdAt),
+    endedAtIso: toIso(t.endedAtIso),
+  }));
+
+  const resp = await apiFetch<any>('/api/drive/backup-data', {
+    method: 'POST',
+    body: JSON.stringify({
+      snapshot: {
+        exportedAt: new Date().toISOString(),
+        exportedByEmail: currentUser.email,
+        exportedByName: currentUser.name,
+        events,
+        attendance,
+        sales,
+        feedback,
+        coupons,
+        recharges,
+        trials,
+        leads,
+        competitors,
+        travelTrips,
+        media,
+        reports,
+      },
+      shareEmails: options?.shareEmails || [],
+      shareRootFolder: Boolean(options?.shareRootFolder),
+    }),
+  });
+
+  await logAuditFs(currentUser, 'BACKUP_DATA_TO_DRIVE', 'drive_backup', resp.xlsxFile?.id || 'backup', {
+    eventsCount: events.length,
+    mediaCount: media.length,
+    sharedWith: options?.shareEmails || [],
+  });
+
+  return {
+    ...resp,
+    recordCounts: {
+      events: events.length,
+      sales: sales.length,
+      feedback: feedback.length,
+      coupons: coupons.length,
+      recharges: recharges.length,
+      media: media.length,
+      travelTrips: travelTrips.length,
+    },
+  };
+}
+
+export async function shareGoogleDriveBtlFolderFs(
+  currentUser: DbUser,
+  emails: string[],
+  fileId?: string,
+  role: 'reader' | 'writer' = 'reader'
+): Promise<{
+  folderId: string;
+  folderLink: string;
+  shareResults: { email: string; shared: boolean; permissionId?: string; error?: string }[];
+}> {
+  const res = await apiFetch<any>('/api/drive/share', {
+    method: 'POST',
+    body: JSON.stringify({ emails, fileId, role }),
+  });
+  await logAuditFs(currentUser, 'SHARE_DRIVE_FOLDER', 'drive_folder', res.folderId || 'root', {
+    emails,
+    role,
+  });
+  return res;
+}
+
+
