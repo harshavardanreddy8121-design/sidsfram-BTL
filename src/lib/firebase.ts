@@ -10,20 +10,28 @@ import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db = getFirestore(app, (firebaseConfig as any).firestoreDatabaseId);
 export const auth = getAuth(app);
 
-const fullTimerProvider = new GoogleAuthProvider();
-fullTimerProvider.addScope('https://www.googleapis.com/auth/gmail.send');
-fullTimerProvider.addScope('https://www.googleapis.com/auth/drive.file');
-fullTimerProvider.setCustomParameters({ prompt: 'select_account' });
+const baseGoogleProvider = new GoogleAuthProvider();
+baseGoogleProvider.setCustomParameters({ prompt: 'select_account' });
 
-const internProvider = new GoogleAuthProvider();
-internProvider.setCustomParameters({ prompt: 'select_account' });
+export const DRIVE_AND_SHEETS_SCOPES = [
+  'https://www.googleapis.com/auth/drive.file',
+  'https://www.googleapis.com/auth/spreadsheets',
+] as const;
+
+export const GMAIL_SEND_SCOPE = 'https://www.googleapis.com/auth/gmail.send';
+
+export const WORKSPACE_SCOPES = [
+  ...DRIVE_AND_SHEETS_SCOPES,
+  GMAIL_SEND_SCOPE,
+] as const;
 
 // In-memory token cache (never stored in localStorage or sessionStorage)
 let cachedGoogleAccessToken: string | null = null;
 let cachedGoogleTokenExpiresAt = 0;
+let cachedTokenIncludesGmail = false;
 const workspaceTokenListeners = new Set<() => void>();
 
 function emitGoogleWorkspaceTokenChange() {
@@ -43,7 +51,7 @@ export function subscribeGoogleWorkspaceToken(listener: () => void): () => void 
   };
 }
 
-export type SignInPortal = 'full-timer' | 'intern';
+export type SignInPortal = 'full-timer' | 'intern' | 'leadership';
 
 export enum OperationType {
   CREATE = 'create',
@@ -108,38 +116,90 @@ async function testConnection() {
 }
 testConnection();
 
-export async function signInWithGoogle(
-  portal: SignInPortal = 'full-timer'
-): Promise<{ user: User; gmailAccessToken: string | null }> {
-  const selectedProvider = portal === 'intern' ? internProvider : fullTimerProvider;
-  const result = await signInWithPopup(auth, selectedProvider);
-  const credential = GoogleAuthProvider.credentialFromResult(result);
-  if (portal === 'full-timer' && credential?.accessToken) {
-    cachedGoogleAccessToken = credential.accessToken;
-    cachedGoogleTokenExpiresAt = Date.now() + 50 * 60 * 1000;
-  } else {
-    cachedGoogleAccessToken = null;
-    cachedGoogleTokenExpiresAt = 0;
-  }
-  emitGoogleWorkspaceTokenChange();
-  return { user: result.user, gmailAccessToken: cachedGoogleAccessToken };
+function isOAuthVerificationOrDeniedError(err: any): boolean {
+  const msg = String(err?.message || err?.code || '').toLowerCase();
+  return (
+    msg.includes('access_denied') ||
+    msg.includes('403') ||
+    msg.includes('verification') ||
+    msg.includes('admin_policy_enforced')
+  );
 }
 
-export async function reconnectGoogleWorkspace(): Promise<string | null> {
+function createWorkspaceProvider(includeGmail = true, loginHintEmail?: string | null): GoogleAuthProvider {
   const provider = new GoogleAuthProvider();
-  provider.addScope('https://www.googleapis.com/auth/gmail.send');
-  provider.addScope('https://www.googleapis.com/auth/drive.file');
-  if (auth.currentUser?.email) {
-    provider.setCustomParameters({ login_hint: auth.currentUser.email });
+  for (const scope of DRIVE_AND_SHEETS_SCOPES) {
+    provider.addScope(scope);
+  }
+  if (includeGmail) {
+    provider.addScope(GMAIL_SEND_SCOPE);
+  }
+  if (loginHintEmail) {
+    provider.setCustomParameters({ login_hint: loginHintEmail });
   } else {
     provider.setCustomParameters({ prompt: 'select_account' });
   }
-  const result = await signInWithPopup(auth, provider);
-  const credential = GoogleAuthProvider.credentialFromResult(result);
-  cachedGoogleAccessToken = credential?.accessToken ?? null;
-  cachedGoogleTokenExpiresAt = cachedGoogleAccessToken ? Date.now() + 50 * 60 * 1000 : 0;
+  return provider;
+}
+
+export async function signInWithGoogle(
+  _portal: SignInPortal = 'full-timer'
+): Promise<{ user: User; gmailAccessToken: string | null }> {
+  // Request minimal Workspace scopes right at sign-in so Google Drive, Sheets, and Gmail
+  // are automatically connected without requiring manual linking in Media Gallery.
+  const provider = createWorkspaceProvider(true);
+  try {
+    const result = await signInWithPopup(auth, provider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    cachedGoogleAccessToken = credential?.accessToken ?? null;
+    cachedGoogleTokenExpiresAt = cachedGoogleAccessToken ? Date.now() + 50 * 60 * 1000 : 0;
+    cachedTokenIncludesGmail = Boolean(cachedGoogleAccessToken);
+    emitGoogleWorkspaceTokenChange();
+    return { user: result.user, gmailAccessToken: cachedGoogleAccessToken };
+  } catch (err: any) {
+    if (isOAuthVerificationOrDeniedError(err)) {
+      const e = new Error(
+        'Google Workspace permissions (Drive / Sheets / Mail) were blocked because this account is not yet approved under Google OAuth Consent Screen Test Users. You can still sign in using Standard Sign-In below.'
+      ) as Error & { code?: string };
+      e.code = 'OAUTH_UNVERIFIED_BLOCKED';
+      throw e;
+    }
+    throw err;
+  }
+}
+
+export async function signInWithGoogleBasic(
+  _portal: SignInPortal = 'full-timer'
+): Promise<{ user: User; gmailAccessToken: null }> {
+  const result = await signInWithPopup(auth, baseGoogleProvider);
+  cachedGoogleAccessToken = null;
+  cachedGoogleTokenExpiresAt = 0;
+  cachedTokenIncludesGmail = false;
   emitGoogleWorkspaceTokenChange();
-  return cachedGoogleAccessToken;
+  return { user: result.user, gmailAccessToken: null };
+}
+
+export async function reconnectGoogleWorkspace(
+  mode: 'all' | 'drive' | 'gmail' = 'all'
+): Promise<string | null> {
+  const includeGmail = mode === 'all' || mode === 'gmail';
+  const provider = createWorkspaceProvider(includeGmail, auth.currentUser?.email);
+  try {
+    const result = await signInWithPopup(auth, provider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    cachedGoogleAccessToken = credential?.accessToken ?? null;
+    cachedGoogleTokenExpiresAt = cachedGoogleAccessToken ? Date.now() + 50 * 60 * 1000 : 0;
+    cachedTokenIncludesGmail = Boolean(cachedGoogleAccessToken) && includeGmail;
+    emitGoogleWorkspaceTokenChange();
+    return cachedGoogleAccessToken;
+  } catch (err: any) {
+    if (isOAuthVerificationOrDeniedError(err)) {
+      throw new Error(
+        'Google Workspace permissions (Drive / Sheets / Mail) are restricted to approved OAuth Test Users or Internal Workspace accounts in Google Cloud Console. Add this email under OAuth Consent Screen → Test Users, or use PDF / Excel (.xlsx) / Mail App options.'
+      );
+    }
+    throw err;
+  }
 }
 
 export function getGoogleWorkspaceAccessToken(): string | null {
@@ -147,19 +207,38 @@ export function getGoogleWorkspaceAccessToken(): string | null {
   if (cachedGoogleTokenExpiresAt > 0 && Date.now() > cachedGoogleTokenExpiresAt) {
     cachedGoogleAccessToken = null;
     cachedGoogleTokenExpiresAt = 0;
+    cachedTokenIncludesGmail = false;
     emitGoogleWorkspaceTokenChange();
     return null;
   }
   return cachedGoogleAccessToken;
 }
 
+export async function ensureGoogleDriveAccessToken(): Promise<string | null> {
+  const existing = getGoogleWorkspaceAccessToken();
+  if (existing) return existing;
+  try {
+    return await reconnectGoogleWorkspace('all');
+  } catch {
+    return null;
+  }
+}
+
+export async function ensureGmailAccessToken(): Promise<string | null> {
+  const existing = getGoogleWorkspaceAccessToken();
+  if (existing && cachedTokenIncludesGmail) return existing;
+  return await reconnectGoogleWorkspace('all');
+}
+
 export function getGmailAccessToken(): string | null {
-  return getGoogleWorkspaceAccessToken();
+  const existing = getGoogleWorkspaceAccessToken();
+  return existing && cachedTokenIncludesGmail ? existing : null;
 }
 
 export function clearGoogleWorkspaceAccessToken() {
   cachedGoogleAccessToken = null;
   cachedGoogleTokenExpiresAt = 0;
+  cachedTokenIncludesGmail = false;
   emitGoogleWorkspaceTokenChange();
 }
 

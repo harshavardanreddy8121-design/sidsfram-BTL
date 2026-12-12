@@ -18,33 +18,35 @@ import {
   TrendingUp,
   Trophy,
   Upload,
+  UserPlus,
   Users,
 } from 'lucide-react';
 import { SIDS_FARM_PRODUCTS } from '../data/sidsFarmCatalog';
 import { apiFetch } from '../lib/api';
-import { compressImageFile } from '../lib/exportUtils';
+import { uploadMediaFilesWithAutoDrive } from '../lib/mediaUpload';
 import {
   analyzePendingMediaBatchFs,
   createAppRechargeFs,
   createFarmVisitCouponFs,
   createFeedbackFs,
+  createLeadFs,
   createSaleFs,
   getDashboardData,
   listEventParticipationSnapshotFs,
   saveUploadedMediaFs,
   subscribeDashboardData,
-  withExponentialBackoff,
 } from '../lib/firestoreStore';
 import { evaluateMemberPerformanceCoaching } from '../lib/performanceCoach';
 import { getTodayIsoLocal } from '../lib/weekUtils';
-import { BtlEvent, DbUser, EventAttendanceItem, NavPage, TravelTripItem } from '../types';
+import { computeMemberTargetProgress } from '../lib/targetUtils';
+import { BtlEvent, DbUser, EventAttendanceItem, NavPage, TargetCadence, TravelTripItem } from '../types';
 import { TravelAllowanceLedger, TravelEventLauncherPanel } from './TravelRideTracker';
 import canopyBannerImg from '../assets/images/dashboard_canopy_banner_1796401181384.jpg';
 
 interface InternDashboardViewProps {
   currentUser: DbUser;
   onNavigate: (page: NavPage, eventId?: string) => void;
-  initialEntryTab?: 'feedback' | 'sales' | 'recharge' | 'coupon' | 'photos';
+  initialEntryTab?: 'feedback' | 'sales' | 'lead' | 'recharge' | 'coupon' | 'photos';
 }
 
 const FEEDBACK_CATEGORIES = [
@@ -112,7 +114,7 @@ export const InternDashboardView: React.FC<InternDashboardViewProps> = ({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'feedback' | 'sales' | 'recharge' | 'coupon' | 'photos'>(initialEntryTab);
+  const [activeTab, setActiveTab] = useState<'feedback' | 'sales' | 'lead' | 'recharge' | 'coupon' | 'photos'>(initialEntryTab);
   const [submitting, setSubmitting] = useState(false);
   const [participationSnapshot, setParticipationSnapshot] = useState<{
     attendance: EventAttendanceItem[];
@@ -154,6 +156,16 @@ export const InternDashboardView: React.FC<InternDashboardViewProps> = ({
     salesDate: todayIso,
   });
 
+  // 2b. Collecting Lead Form
+  const [leadForm, setLeadForm] = useState({
+    eventId: '',
+    leadName: '',
+    mobileNumber: '',
+    leadType: 'Stall Walk-In Lead',
+    interestedProducts: SIDS_FARM_PRODUCTS[0].name,
+    notes: '',
+  });
+
   // 3. App Install & Recharge Form
   const [rechargeForm, setRechargeForm] = useState({
     eventId: '',
@@ -193,6 +205,7 @@ export const InternDashboardView: React.FC<InternDashboardViewProps> = ({
   const selectEventForEntry = (eventId: string) => {
     setFbForm((p) => ({ ...p, eventId }));
     setSaleForm((p) => ({ ...p, eventId }));
+    setLeadForm((p) => ({ ...p, eventId }));
     setRechargeForm((p) => ({ ...p, eventId }));
     setCouponForm((p) => ({ ...p, eventId }));
     setPhotoForm((p) => ({ ...p, eventId }));
@@ -218,6 +231,7 @@ export const InternDashboardView: React.FC<InternDashboardViewProps> = ({
       const validIds = new Set(selectableEvents.map((e) => e.id));
       setFbForm((p) => (p.eventId && validIds.has(p.eventId) ? p : { ...p, eventId: defaultId }));
       setSaleForm((p) => (p.eventId && validIds.has(p.eventId) ? p : { ...p, eventId: defaultId }));
+      setLeadForm((p) => (p.eventId && validIds.has(p.eventId) ? p : { ...p, eventId: defaultId }));
       setRechargeForm((p) => (p.eventId && validIds.has(p.eventId) ? p : { ...p, eventId: defaultId }));
       setCouponForm((p) => (p.eventId && validIds.has(p.eventId) ? p : { ...p, eventId: defaultId }));
       setPhotoForm((p) => (p.eventId && validIds.has(p.eventId) ? p : { ...p, eventId: defaultId }));
@@ -364,6 +378,41 @@ export const InternDashboardView: React.FC<InternDashboardViewProps> = ({
     }
   };
 
+  const handleSubmitLead = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!leadForm.eventId || !leadForm.leadName.trim() || !leadForm.mobileNumber.trim()) return;
+    setSubmitting(true);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const ev = weekEvents.find((x) => x.id === leadForm.eventId);
+      await createLeadFs(currentUser, {
+        eventId: leadForm.eventId,
+        leadName: leadForm.leadName.trim(),
+        mobileNumber: leadForm.mobileNumber.trim(),
+        contactInfo: leadForm.mobileNumber.trim(),
+        contactConsent: true,
+        leadType: leadForm.leadType,
+        interestedProducts: leadForm.interestedProducts,
+        notes: leadForm.notes.trim(),
+        location: ev?.location || 'Hyderabad',
+        leadDate: todayIso,
+      });
+      setLeadForm((p) => ({
+        ...p,
+        leadName: '',
+        mobileNumber: '',
+        notes: '',
+      }));
+      setSuccessMsg('Lead captured and added to event pipeline.');
+      await loadWorkspace();
+    } catch (err: any) {
+      setError(err.message || 'Failed to save lead.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleSubmitRecharge = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!rechargeForm.eventId) return;
@@ -427,37 +476,21 @@ export const InternDashboardView: React.FC<InternDashboardViewProps> = ({
     setError(null);
     setSuccessMsg(null);
     try {
-      const BATCH_SIZE = 6;
-      const allUploaded: any[] = [];
-      for (let i = 0; i < photoFiles.length; i += BATCH_SIZE) {
-        const chunk = photoFiles.slice(i, i + BATCH_SIZE);
-        const formData = new FormData();
-        formData.append('eventName', ev.name);
-        formData.append('eventCode', ev.eventCode || '');
-        formData.append('eventCategory', ev.category);
-        formData.append('venueName', ev.venueName || ev.location);
-        formData.append('category', photoForm.category);
-        formData.append('runAiAnalysis', 'true');
-        for (const file of chunk) {
-          const compressed = await compressImageFile(file);
-          formData.append('files', compressed);
-        }
-        const uploaded = await withExponentialBackoff(
-          async () => {
-            return await apiFetch<{ files: any[] }>('/api/media/upload', { method: 'POST', body: formData });
-          },
-          {
-            maxRetries: 3,
-            initialDelayMs: 800,
-          }
-        );
-        allUploaded.push(...(uploaded.files || []));
-      }
+      const uploadRes = await uploadMediaFilesWithAutoDrive(photoFiles, {
+        eventName: ev.name,
+        eventCode: ev.eventCode || '',
+        eventCategory: ev.category,
+        venueName: ev.venueName || ev.location,
+        category: photoForm.category,
+        mediaSubfolder: 'photos',
+        runAiAnalysis: true,
+        syncToDrive: true,
+      });
 
       const savedItems = await saveUploadedMediaFs(
         currentUser,
         ev,
-        allUploaded.map((f: any) => ({ ...f, eventDay: photoForm.eventDay }))
+        uploadRes.files.map((f: any) => ({ ...f, eventDay: photoForm.eventDay }))
       );
 
       const pendingImages = savedItems.filter((item) => item.mediaType === 'image' && !item.aiAnalysis?.summary);
@@ -469,10 +502,14 @@ export const InternDashboardView: React.FC<InternDashboardViewProps> = ({
 
       setPhotoFiles([]);
       await loadWorkspace();
+      const driveNote =
+        uploadRes.driveSyncedCount > 0
+          ? ` Saved directly to Google Drive (${ev.name} / Photos).`
+          : '';
       if (retryErrors.length > 0) {
-        setError(`Uploaded ${savedItems.length} photo(s), but ${retryErrors.length} could not be analyzed by AI: ${retryErrors[0]}`);
+        setError(`Uploaded ${savedItems.length} photo(s)${driveNote}, but ${retryErrors.length} could not be analyzed by AI: ${retryErrors[0]}`);
       } else {
-        setSuccessMsg(`${savedItems.length} photo(s) uploaded and analyzed by AI for ${ev.name}.`);
+        setSuccessMsg(`${savedItems.length} photo(s) uploaded and analyzed by AI for ${ev.name}.${driveNote}`);
       }
     } catch (err: any) {
       setError(err.message || 'Photo upload failed.');
@@ -506,6 +543,12 @@ export const InternDashboardView: React.FC<InternDashboardViewProps> = ({
   const myCouponsCount = (lb.coupons || [])
     .filter((c: any) => c.inActiveWeek && matchesMe(c.actorUid, c.actorName))
     .reduce((sum: number, c: any) => sum + Number(c.couponsCount || 0), 0);
+  const myLeadsCount = (lb.leads || []).filter(
+    (l: any) => l.inActiveWeek && matchesMe(l.actorUid, l.actorName)
+  ).length;
+  const myRechargesCount = (lb.recharges || []).filter(
+    (r: any) => r.inActiveWeek && matchesMe(r.actorUid, r.actorName)
+  ).length;
 
   const myTrips = allTrips.filter((t) => matchesMe(t.userId, t.userName));
   const myCompletedTrips = myTrips.filter((t) => t.status === 'COMPLETED');
@@ -520,7 +563,7 @@ export const InternDashboardView: React.FC<InternDashboardViewProps> = ({
     },
     {
       label: 'My Field Logs (This Week)',
-      value: `${myFeedbackCount} feedback`,
+      value: `${myFeedbackCount} fb · ${myLeadsCount} leads`,
       sub: `Sales INR ${mySalesInr.toLocaleString('en-IN')} · ${myCouponsCount} coupons`,
     },
     {
@@ -533,6 +576,7 @@ export const InternDashboardView: React.FC<InternDashboardViewProps> = ({
   const tabs = [
     { id: 'feedback', label: 'Customer Feedback', icon: MessageSquare },
     { id: 'sales', label: 'Sales Entry', icon: IndianRupee },
+    { id: 'lead', label: 'Collecting Lead', icon: UserPlus },
     { id: 'recharge', label: 'App Install & Recharge', icon: Smartphone },
     { id: 'coupon', label: 'Farm Visit Coupons', icon: Ticket },
     { id: 'photos', label: 'Upload Photos', icon: Camera },
@@ -626,6 +670,90 @@ export const InternDashboardView: React.FC<InternDashboardViewProps> = ({
           </div>
         ))}
       </div>
+
+      {/* Leadership Assigned Targets & Personal Attainment Card */}
+      {(() => {
+        const targetProgress = computeMemberTargetProgress(
+          {
+            eventsParticipated: assignedEvents.length || 1,
+            leadsCount: myLeadsCount,
+            rechargesCount: myRechargesCount,
+            couponsCount: myCouponsCount,
+            salesRevenueInr: mySalesInr,
+            feedbackCount: myFeedbackCount,
+          },
+          data.teamTargets,
+          undefined,
+          currentUser.memberTier || currentUser.roleName || 'Intern'
+        );
+        return (
+          <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#D7E2D8] dark:border-[#1F3528]">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-[#F0F7F2] dark:bg-[#13291E] border border-[#BBF7D0] dark:border-[#1F3D2C] flex items-center justify-center text-[#0D6E47] dark:text-[#34D399]">
+                  <Target className="w-4 h-4" />
+                </div>
+                <div>
+                  <div className="text-xs font-bold text-[#0C1C12] dark:text-[#ECFDF4]">
+                    Assigned Team Targets ({targetProgress.cadence})
+                  </div>
+                  <div className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">
+                    {targetProgress.metCount} of {targetProgress.activeKpiCount} targets met · Overall Attainment: {targetProgress.overallPct}%
+                  </div>
+                </div>
+              </div>
+              <div className="w-full sm:w-48 bg-[#F3F6F3] dark:bg-[#122219] rounded-full h-3.5 overflow-hidden p-0.5 border border-[#D7E2D8] dark:border-[#1F3528]">
+                <div
+                  className="bg-[#0D6E47] dark:bg-[#10B981] h-full rounded-full transition-all duration-500"
+                  style={{ width: `${targetProgress.overallBarPct}%` }}
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+              {targetProgress.kpis.map((kpi) => (
+                <div
+                  key={kpi.key}
+                  className="p-3.5 rounded-xl bg-[#FAFDFB] dark:bg-[#122219] border border-[#D7E2D8] dark:border-[#1F3528] space-y-2"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-medium text-[#425B4B] dark:text-[#A6C0B0]">
+                      {kpi.label}
+                    </span>
+                    <span
+                      className={`text-[10px] font-bold font-mono px-1.5 py-0.5 rounded ${
+                        kpi.pct >= 100
+                          ? 'bg-[#E6F4EA] dark:bg-[#10261A] text-[#0D6E47] dark:text-[#34D399]'
+                          : kpi.pct >= 60
+                          ? 'bg-[#FEF3C7] dark:bg-[#231C0F] text-[#B45309] dark:text-[#FBBF24]'
+                          : 'bg-[#FEF2F2] dark:bg-[#241215] text-[#DC2626] dark:text-[#FCA5A5]'
+                      }`}
+                    >
+                      {kpi.pct}%
+                    </span>
+                  </div>
+                  <div className="flex items-baseline justify-between font-mono">
+                    <span className="text-base font-bold text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums">
+                      {kpi.unit === 'inr' ? `₹${kpi.achieved.toLocaleString('en-IN')}` : kpi.achieved}
+                    </span>
+                    <span className="text-[11px] text-[#617869] dark:text-[#7C9887] tabular-nums">
+                      / {kpi.unit === 'inr' ? `₹${kpi.target.toLocaleString('en-IN')}` : kpi.target}
+                    </span>
+                  </div>
+                  <div className="w-full bg-[#E2EAE3] dark:bg-[#1F3528] rounded-full h-1.5 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full ${
+                        kpi.pct >= 100 ? 'bg-[#0D6E47] dark:bg-[#10B981]' : 'bg-[#D97706]'
+                      }`}
+                      style={{ width: `${kpi.barPct}%` }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Live Performance Coaching & Instructions Card */}
       {coachingReport && (
@@ -724,9 +852,9 @@ export const InternDashboardView: React.FC<InternDashboardViewProps> = ({
                       if (
                         item.targetPage === 'intern-dashboard' &&
                         item.targetSection &&
-                        ['feedback', 'sales', 'recharge', 'coupon', 'photos'].includes(item.targetSection)
+                        ['feedback', 'sales', 'lead', 'recharge', 'coupon', 'photos'].includes(item.targetSection)
                       ) {
-                        setActiveTab(item.targetSection as 'feedback' | 'sales' | 'recharge' | 'coupon' | 'photos');
+                        setActiveTab(item.targetSection as 'feedback' | 'sales' | 'lead' | 'recharge' | 'coupon' | 'photos');
                         entrySectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                       } else {
                         onNavigate(item.targetPage, item.targetSection);
@@ -1122,6 +1250,106 @@ export const InternDashboardView: React.FC<InternDashboardViewProps> = ({
                     className="w-full sm:w-auto px-5 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl font-semibold disabled:opacity-50 cursor-pointer whitespace-nowrap transition-colors"
                   >
                     {submitting ? 'Saving...' : 'Save Sales Entry'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* 2b. Collecting Lead */}
+            {activeTab === 'lead' && (
+              <form onSubmit={handleSubmitLead} className="space-y-4">
+                <div className="p-3 rounded-xl bg-[#FAFDFB] dark:bg-[#122219] border border-[#D7E2D8] dark:border-[#1F3528] text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">
+                  Customer visited the stall without a purchase or full review? Capture their name and phone number here so the team can follow up.
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Event *</label>
+                    <select
+                      required
+                      value={leadForm.eventId}
+                      onChange={(e) => setLeadForm({ ...leadForm, eventId: e.target.value })}
+                      className={inputCls}
+                    >
+                      {weekEvents.map((ev) => (
+                        <option key={ev.id} value={ev.id}>
+                          {isEventAssignedToUser(ev, currentUser) ? '[Assigned] ' : ''}
+                          {formatEventLabel(ev)} — {ev.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Customer Name *</label>
+                    <input
+                      required
+                      value={leadForm.leadName}
+                      onChange={(e) => setLeadForm({ ...leadForm, leadName: e.target.value })}
+                      placeholder="e.g., Ramesh Kumar"
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Mobile Number *</label>
+                    <input
+                      required
+                      type="tel"
+                      value={leadForm.mobileNumber}
+                      onChange={(e) => setLeadForm({ ...leadForm, mobileNumber: e.target.value })}
+                      placeholder="10-digit mobile number"
+                      className={`${inputCls} font-mono`}
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Lead Type</label>
+                    <select
+                      value={leadForm.leadType}
+                      onChange={(e) => setLeadForm({ ...leadForm, leadType: e.target.value })}
+                      className={inputCls}
+                    >
+                      <option value="Stall Walk-In Lead">Stall Walk-In Lead</option>
+                      <option value="Consumer Subscription">Consumer Subscription</option>
+                      <option value="Home Trial Request">Home Trial Request</option>
+                      <option value="Society Bulk">Society Bulk</option>
+                      <option value="Retailer Inquiry">Retailer Inquiry</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Interested Product</label>
+                    <select
+                      value={leadForm.interestedProducts}
+                      onChange={(e) => setLeadForm({ ...leadForm, interestedProducts: e.target.value })}
+                      className={inputCls}
+                    >
+                      {SIDS_FARM_PRODUCTS.map((p) => (
+                        <option key={p.name} value={p.name}>{p.name}</option>
+                      ))}
+                      <option value="Multiple / General Inquiry">Multiple / General Inquiry</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Conversation Notes (optional)</label>
+                    <input
+                      value={leadForm.notes}
+                      onChange={(e) => setLeadForm({ ...leadForm, notes: e.target.value })}
+                      placeholder="e.g., Wants morning A2 milk trial callback"
+                      className={inputCls}
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+                  <span className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">
+                    Phone numbers are masked in shared summaries and accessible to team executives.
+                  </span>
+                  <button
+                    type="submit"
+                    disabled={submitting || !leadForm.leadName.trim() || !leadForm.mobileNumber.trim()}
+                    className="w-full sm:w-auto px-5 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl font-semibold disabled:opacity-50 cursor-pointer whitespace-nowrap transition-colors"
+                  >
+                    {submitting ? 'Saving...' : 'Save Collected Lead'}
                   </button>
                 </div>
               </form>

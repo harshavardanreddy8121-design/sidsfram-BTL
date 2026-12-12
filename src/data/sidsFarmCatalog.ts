@@ -75,7 +75,7 @@ export const SIDS_FARM_PRODUCTS: SidsFarmProduct[] = [
     name: 'Toned Milk (500ml)',
     category: 'Milk',
     packSize: '500ml',
-    priceInr: 36,
+    priceInr: 38,
     highlight: 'Light everyday milk for tea, coffee, and daily nutrition',
   },
   {
@@ -158,7 +158,7 @@ export const SIDS_FARM_PRODUCTS: SidsFarmProduct[] = [
     name: 'Malai Paneer (200g)',
     category: 'Paneer',
     packSize: '200g',
-    priceInr: 140,
+    priceInr: 150,
     highlight: 'Fresh, soft, high-protein paneer crafted from pure farm milk with zero preservatives',
   },
 

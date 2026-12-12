@@ -16,7 +16,7 @@ function getAiClient(): GoogleGenAI {
 }
 
 export const AI_MODEL_NAME = 'gemini-4-hydrogen';
-export const FALLBACK_AI_MODEL_NAME = 'gemini-3.1-flash-lite';
+export const FALLBACK_AI_MODEL_NAME = 'gemini-3.5-flash-lite';
 
 function parseJsonResponse<T = Record<string, any>>(rawText: string | undefined): T {
   const trimmed = String(rawText ?? '').trim();
@@ -126,7 +126,8 @@ async function generateContentWithFallback(
     const model = modelsToTry[i];
     const isFallback = i > 0;
     try {
-      return await withAiRetry(() => ai.models.generateContent(buildParams(model, isFallback)), isFallback ? 1 : 2);
+      // Fail fast on primary so 429/503 immediately cascades to the flash-lite fallback model
+      return await withAiRetry(() => ai.models.generateContent(buildParams(model, isFallback)), isFallback ? 1 : 0);
     } catch (err: any) {
       lastErr = err;
       const status = Number(err?.status || err?.code || 0);
@@ -1088,3 +1089,753 @@ ${question}`,
     };
   }
 }
+
+export interface FounderBriefPayload {
+  timeframeLabel: string;
+  categoryFilter: string;
+  localityFilter: string;
+  kpis: {
+    eventsCount: number;
+    totalFootfall: number;
+    totalSamples: number;
+    totalLeads: number;
+    totalConversions: number;
+    totalRevenueInr: number;
+    totalSpendInr: number;
+    travelSpendInr: number;
+    sampleCostInr: number;
+    trueCacInr: number | null;
+    samplingConversionPct: number;
+    kprAttainmentPct: number;
+  };
+  channels: {
+    channel: string;
+    events: number;
+    spendInr: number;
+    leads: number;
+    conversions: number;
+    revenueInr: number;
+    cacInr: number | null;
+  }[];
+  topLocalities: {
+    locality: string;
+    events: number;
+    conversions: number;
+    spendInr: number;
+    cacInr: number | null;
+    recceApproved: number;
+    recceActivated: number;
+  }[];
+  topEvents: { name: string; locality: string; spendInr: number; conversions: number; roiScore: number }[];
+  bottomEvents: { name: string; locality: string; spendInr: number; conversions: number; cpcInr: number | null }[];
+  feedbackHighlights: {
+    total: number;
+    positive: number;
+    negative: number;
+    topProducts: string[];
+    topComplaints: string[];
+    topCompetitors: string[];
+  };
+}
+
+export async function generateFounderWeeklyBrief(payload: FounderBriefPayload) {
+  const ai = getAiClient();
+
+  const prompt = `You are generating the "Founder's Weekly Briefing" for Sid's Farm Leadership.
+Philosophy: Position BTL not just as an offline channel, but as a Customer Intelligence, Product/Brand Intelligence, Event/Team Intelligence, and Location/Market Intelligence System answering: What happened? Why did it happen? What should we do next?
+
+FILTERED LEADERSHIP SNAPSHOT (${payload.timeframeLabel} · Category: ${payload.categoryFilter} · Locality: ${payload.localityFilter}):
+${JSON.stringify(payload)}
+
+Produce a razor-sharp executive briefing strictly grounded in the numbers above.
+Rules:
+- Reference exact rupee figures (INR), conversion %, event names, localities, and products present in the snapshot.
+- Never invent numbers or events not present in the snapshot.
+- If a dataset slice has zero records, state that honestly in dataGaps.`;
+
+  const response = await generateContentWithFallback(ai, (model, isFallback) => ({
+    model,
+    contents: prompt,
+    config: {
+      ...(isFallback ? {} : { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }),
+      systemInstruction: `You are Sid's Farm Chief BTL Intelligence Officer. ${SIDS_FARM_BRAND_CONTEXT}`,
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          headline: {
+            type: Type.STRING,
+            description: 'One concise executive sentence summarizing What Happened and Net ROI efficiency.',
+          },
+          biggestWins: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: '2-3 specific quantified wins across top channels, localities, or events.',
+          },
+          budgetLeaks: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: '2-3 specific budget leaks, high-CAC pockets, funnel drop-offs, or travel spend anomalies.',
+          },
+          territoryShifts: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: '2-3 actionable territory, recce-activation, or channel reallocation moves for next week.',
+          },
+          productAndCustomerPulse: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: '1-2 synthesized takeaways on SKU demand, customer complaints, or competitor pressure.',
+          },
+          dataGaps: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: 'Honest gaps or missing data points observed in this filtered snapshot.',
+          },
+        },
+        required: [
+          'headline',
+          'biggestWins',
+          'budgetLeaks',
+          'territoryShifts',
+          'productAndCustomerPulse',
+          'dataGaps',
+        ],
+      },
+    },
+  }));
+
+  const parsed = parseJsonResponse<{
+    headline?: string;
+    biggestWins?: string[];
+    budgetLeaks?: string[];
+    territoryShifts?: string[];
+    productAndCustomerPulse?: string[];
+    dataGaps?: string[];
+  }>(response.text);
+
+  if (!parsed?.headline && !Array.isArray(parsed?.biggestWins)) {
+    throw new Error('Gemini returned an incomplete Founder Brief. Please retry.');
+  }
+
+  return {
+    modelVersion: AI_MODEL_NAME,
+    generatedAt: new Date().toISOString(),
+    headline: String(parsed.headline || '').trim(),
+    biggestWins: Array.isArray(parsed.biggestWins) ? parsed.biggestWins.map(String).filter(Boolean) : [],
+    budgetLeaks: Array.isArray(parsed.budgetLeaks) ? parsed.budgetLeaks.map(String).filter(Boolean) : [],
+    territoryShifts: Array.isArray(parsed.territoryShifts) ? parsed.territoryShifts.map(String).filter(Boolean) : [],
+    productAndCustomerPulse: Array.isArray(parsed.productAndCustomerPulse)
+      ? parsed.productAndCustomerPulse.map(String).filter(Boolean)
+      : [],
+    dataGaps: Array.isArray(parsed.dataGaps) ? parsed.dataGaps.map(String).filter(Boolean) : [],
+  };
+}
+
+export const DEFAULT_RADAR_BRANDS = [
+  'Akshayakalpa Organic',
+  'Amul',
+  'Country Delight',
+  'Heritage Foods',
+  'Milky Mist',
+  'Provilac',
+  'Dodla Dairy',
+];
+
+const MARKET_PULSE_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+const GOOGLE_SEARCH_QUOTA_COOLDOWN_MS = 15 * 60 * 1000;
+const MARKET_PULSE_CACHE_TTL_MS = 3 * 60 * 1000;
+const MARKET_PULSE_UNCHANGED_RSS_TTL_MS = 10 * 60 * 1000;
+
+let googleSearchCooldownUntil = 0;
+const marketPulseCache = new Map<
+  string,
+  { timestamp: number; headlineSignature: string; payload: any }
+>();
+
+const MARKET_PULSE_RESPONSE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    marketSummary: { type: Type.STRING },
+    brandStrategies: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          brand: { type: Type.STRING },
+          headline: { type: Type.STRING },
+          primaryChannels: { type: Type.ARRAY, items: { type: Type.STRING } },
+          activeCampaignOrMove: { type: Type.STRING },
+          threatOrOpportunity: { type: Type.STRING },
+        },
+        required: ['brand', 'headline', 'primaryChannels', 'activeCampaignOrMove', 'threatOrOpportunity'],
+      },
+    },
+    trendPulse: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          trendTitle: { type: Type.STRING },
+          category: { type: Type.STRING },
+          description: { type: Type.STRING },
+          brandsInvolved: { type: Type.ARRAY, items: { type: Type.STRING } },
+          sidsFarmAction: { type: Type.STRING },
+        },
+        required: ['trendTitle', 'category', 'description', 'brandsInvolved', 'sidsFarmAction'],
+      },
+    },
+    updates: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          brand: { type: Type.STRING },
+          platform: { type: Type.STRING },
+          updateType: { type: Type.STRING },
+          title: { type: Type.STRING },
+          summary: { type: Type.STRING },
+          marketingTakeaway: { type: Type.STRING },
+          publishedHint: { type: Type.STRING },
+          sourceTitle: { type: Type.STRING },
+          sourceUrl: { type: Type.STRING },
+          priority: { type: Type.STRING },
+        },
+        required: [
+          'brand',
+          'platform',
+          'updateType',
+          'title',
+          'summary',
+          'marketingTakeaway',
+          'publishedHint',
+          'sourceTitle',
+          'sourceUrl',
+          'priority',
+        ],
+      },
+    },
+  },
+  required: ['marketSummary', 'brandStrategies', 'trendPulse', 'updates'],
+};
+
+function decodeXmlEntities(text: string): string {
+  return String(text || '')
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractDomain(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).hostname.replace(/^www\./, '');
+  } catch {
+    return 'web';
+  }
+}
+
+function hashStableId(input: string): string {
+  let h = 2166136261;
+  const s = input.toLowerCase().trim();
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `mru_${(h >>> 0).toString(36)}`;
+}
+
+async function fetchLiveDairyNewsHeadlines(brands: string[], focusTopic?: string): Promise<
+  { title: string; link: string; pubDate: string; source: string; channelHint: string; queryLabel: string }[]
+> {
+  const brandTerms = brands
+    .slice(0, 7)
+    .map((b) => `"${b.replace(/["<>]/g, '').trim()}"`)
+    .filter((b) => b.length > 2)
+    .join(' OR ');
+  const safeBrandGroup = brandTerms || '"Akshayakalpa Organic" OR "Amul" OR "Country Delight" OR "Heritage Foods" OR "Milky Mist"';
+  const topicSuffix = focusTopic?.trim() ? ` ${focusTopic.trim()}` : '';
+
+  const queryConfigs = [
+    {
+      label: 'Brand launches & dairy industry news',
+      channelHint: 'Web News',
+      q: `(${safeBrandGroup}) (dairy OR milk OR curd OR paneer OR ghee OR launch OR expansion)${topicSuffix}`,
+    },
+    {
+      label: 'LinkedIn posts & executive announcements',
+      channelHint: 'LinkedIn',
+      q: `(site:linkedin.com OR LinkedIn) (${safeBrandGroup})${topicSuffix}`,
+    },
+    {
+      label: 'YouTube & Instagram brand campaigns',
+      channelHint: 'YouTube / Instagram',
+      q: `(site:youtube.com OR YouTube OR Instagram OR campaign OR film OR ad) (${safeBrandGroup})${topicSuffix}`,
+    },
+    {
+      label: 'Quick-Commerce & protein dairy trends',
+      channelHint: 'Quick-Commerce',
+      q: `(Zepto OR Blinkit OR Instamart OR BigBasket OR "high protein" OR "A2 milk") (${safeBrandGroup})${topicSuffix}`,
+    },
+  ];
+
+  const items: {
+    title: string;
+    link: string;
+    pubDate: string;
+    source: string;
+    channelHint: string;
+    queryLabel: string;
+  }[] = [];
+  const seenLinks = new Set<string>();
+  const seenTitles = new Set<string>();
+
+  await Promise.all(
+    queryConfigs.map(async (cfg) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4500);
+      try {
+        const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(cfg.q)}&hl=en-IN&gl=IN&ceid=IN:en`;
+        const resp = await fetch(rssUrl, {
+          signal: controller.signal,
+          headers: { 'User-Agent': 'SidsFarm-MarketRadar/1.0' },
+        });
+        if (!resp.ok) return;
+        const xml = await resp.text();
+        const itemMatches = xml.matchAll(/<item>([\s\S]*?)<\/item>/g);
+        let count = 0;
+        for (const m of itemMatches) {
+          if (count >= 10) break;
+          const block = m[1];
+          const rawTitle = block.match(/<title>([\s\S]*?)<\/title>/i)?.[1] || '';
+          const rawLink = block.match(/<link>([\s\S]*?)<\/link>/i)?.[1] || '';
+          const rawPubDate = block.match(/<pubDate>([\s\S]*?)<\/pubDate>/i)?.[1] || '';
+          const rawSource = block.match(/<source[^>]*>([\s\S]*?)<\/source>/i)?.[1] || '';
+          const title = decodeXmlEntities(rawTitle);
+          const link = decodeXmlEntities(rawLink);
+          const pubDate = decodeXmlEntities(rawPubDate);
+          const source = decodeXmlEntities(rawSource) || extractDomain(link);
+          const titleKey = title.toLowerCase().slice(0, 90);
+          if (!title || !link.startsWith('http') || seenLinks.has(link) || seenTitles.has(titleKey)) continue;
+          seenLinks.add(link);
+          seenTitles.add(titleKey);
+          items.push({
+            title,
+            link,
+            pubDate,
+            source,
+            channelHint: cfg.channelHint,
+            queryLabel: cfg.label,
+          });
+          count++;
+        }
+      } catch {
+        // RSS enrichment continues cleanly across remaining feeds
+      } finally {
+        clearTimeout(timer);
+      }
+    })
+  );
+
+  items.sort((a, b) => {
+    const ta = Date.parse(a.pubDate) || 0;
+    const tb = Date.parse(b.pubDate) || 0;
+    return tb - ta;
+  });
+
+  return items.slice(0, 32);
+}
+
+function normalizePlatform(raw: string, url?: string):
+  | 'LinkedIn'
+  | 'Instagram'
+  | 'YouTube'
+  | 'Web News'
+  | 'Quick-Commerce'
+  | 'X / Twitter' {
+  const s = `${raw || ''} ${url || ''}`.toLowerCase();
+  if (s.includes('linkedin')) return 'LinkedIn';
+  if (s.includes('instagram') || s.includes('reel')) return 'Instagram';
+  if (s.includes('youtube') || s.includes('youtu.be')) return 'YouTube';
+  if (s.includes('x.com') || s.includes('twitter')) return 'X / Twitter';
+  if (s.includes('zepto') || s.includes('blinkit') || s.includes('instamart') || s.includes('bigbasket') || s.includes('q-commerce') || s.includes('quick')) {
+    return 'Quick-Commerce';
+  }
+  return 'Web News';
+}
+
+function normalizeUpdateType(raw: string):
+  | 'Product Launch'
+  | 'Campaign / Ad'
+  | 'Retail / Q-Commerce'
+  | 'Expansion / Funding'
+  | 'Packaging / Pricing'
+  | 'Social Trend' {
+  const s = String(raw || '').toLowerCase();
+  if (s.includes('launch') || s.includes('product') || s.includes('sku')) return 'Product Launch';
+  if (s.includes('campaign') || s.includes('ad') || s.includes('video') || s.includes('reel') || s.includes('film')) return 'Campaign / Ad';
+  if (s.includes('retail') || s.includes('commerce') || s.includes('zepto') || s.includes('blinkit') || s.includes('instamart') || s.includes('store')) {
+    return 'Retail / Q-Commerce';
+  }
+  if (s.includes('fund') || s.includes('expan') || s.includes('plant') || s.includes('partner') || s.includes('ceo') || s.includes('leader')) {
+    return 'Expansion / Funding';
+  }
+  if (s.includes('pack') || s.includes('pric') || s.includes('discount') || s.includes('offer')) return 'Packaging / Pricing';
+  return 'Social Trend';
+}
+
+export async function scanDairyMarketSocialPulse(options?: {
+  brands?: string[];
+  platforms?: string[];
+  focusTopic?: string;
+  force?: boolean;
+}) {
+  const ai = getAiClient();
+  const cleanBrands = (options?.brands && options.brands.length > 0 ? options.brands : DEFAULT_RADAR_BRANDS)
+    .map((b) => String(b || '').trim())
+    .filter(Boolean)
+    .slice(0, 12);
+  const cleanPlatforms =
+    options?.platforms && options.platforms.length > 0
+      ? options.platforms.map((p) => String(p).trim()).filter(Boolean)
+      : ['LinkedIn', 'Instagram', 'YouTube', 'Web News', 'Quick-Commerce'];
+  const focusTopic = String(options?.focusTopic || '').trim();
+  const nowIso = new Date().toISOString();
+
+  // Fetch live external news, LinkedIn, YouTube & Q-commerce RSS headlines in parallel (zero Gemini quota cost)
+  const rssHeadlines = await fetchLiveDairyNewsHeadlines(cleanBrands, focusTopic);
+  const headlineSignature = rssHeadlines
+    .slice(0, 10)
+    .map((h) => h.title)
+    .join('|');
+  const cacheKey = `${cleanBrands.map((b) => b.toLowerCase()).sort().join(',')}|${cleanPlatforms.join(',')}|${focusTopic.toLowerCase()}`;
+
+  if (!options?.force) {
+    const cached = marketPulseCache.get(cacheKey);
+    const ageMs = cached ? Date.now() - cached.timestamp : Number.POSITIVE_INFINITY;
+    const withinShortTtl = ageMs < MARKET_PULSE_CACHE_TTL_MS;
+    const sameLiveHeadlines =
+      Boolean(cached && headlineSignature && cached.headlineSignature === headlineSignature) &&
+      ageMs < MARKET_PULSE_UNCHANGED_RSS_TTL_MS;
+
+    if (cached && (withinShortTtl || sameLiveHeadlines)) {
+      return {
+        ...cached.payload,
+        scannedAt: nowIso,
+        rssHeadlineCount: rssHeadlines.length || cached.payload.rssHeadlineCount,
+      };
+    }
+  }
+
+  const prompt = `You are Sid's Farm Competitive Dairy Market & Social Media Intelligence Scanner.
+Current timestamp: ${nowIso}.
+
+TASK:
+Analyze live external web and social platform signals (LinkedIn posts & executive announcements, Instagram campaigns/reels, YouTube brand films/launches, Twitter/X, quick-commerce listings, and dairy/FMCG business news) for the LATEST real-world competitive moves and market trends in the Indian dairy & clean-nutrition industry.
+
+STRICT DATA ISOLATION RULE:
+- Use ONLY external public internet & social media sources (LinkedIn, Instagram, YouTube, news portals, quick-commerce announcements, official brand updates).
+- NEVER reference, fabricate, or pull from internal field events or offline BTL event logs.
+
+TRACKED COMPETITOR BRANDS:
+${cleanBrands.map((b, i) => `${i + 1}. ${b}`).join('\n')}
+
+TARGET PLATFORMS TO COVER:
+${cleanPlatforms.join(', ')}
+${focusTopic ? `\nSPECIAL FOCUS QUERY: ${focusTopic}` : ''}
+
+LIVE EXTERNAL NEWS & SOCIAL FEED CONTEXT (${rssHeadlines.length} recent items fetched live from Google News, LinkedIn, YouTube & Q-Commerce web coverage):
+${rssHeadlines.length > 0 ? JSON.stringify(rssHeadlines, null, 2) : 'Use live Google Search grounding to retrieve latest updates.'}
+
+Synthesize recent LinkedIn, Instagram, YouTube, and market news activity for Akshayakalpa Organic, Amul, and the other listed dairy brands, plus macro Indian dairy trends (high-protein milk/curd/paneer, A2 organic, quick-commerce expansion, festive/sustainability campaigns, price changes, new SKUs). Every update item MUST use a real sourceUrl from the live feed context or search grounding (never invent fake URLs). Cover as many distinct brands and platforms as present in the live context (aim for 8-14 updates across LinkedIn, YouTube, Quick-Commerce, Instagram, and Web News, a brandStrategies entry for each brand present, and 3-5 macro trendPulse items).
+
+OUTPUT FORMAT:
+Return ONLY a valid JSON object (no markdown fences outside JSON) with this exact structure:
+{
+  "marketSummary": "3-sentence executive synthesis of what competitors (especially Akshayakalpa & Amul) and the dairy market are doing right now across LinkedIn, Instagram, YouTube, and retail.",
+  "brandStrategies": [
+    {
+      "brand": "Brand name (e.g., Akshayakalpa Organic, Amul, Country Delight, ...)",
+      "headline": "Short 1-line summary of their current positioning/activity",
+      "primaryChannels": ["LinkedIn", "Instagram", "YouTube"],
+      "activeCampaignOrMove": "Concrete recent product launch, reel campaign, leadership LinkedIn post, or distribution move found in the live feed",
+      "threatOrOpportunity": "Strategic implication for Sid's Farm leadership"
+    }
+  ],
+  "trendPulse": [
+    {
+      "trendTitle": "Name of emerging market/social trend (e.g., High-Protein Clean Dairy, 10-Min Q-Commerce Packs)",
+      "category": "Product Innovation | Social Campaign | Quick-Commerce | Pricing & Packaging | Sustainability",
+      "description": "What is happening across the Indian dairy industry on social & news",
+      "brandsInvolved": ["Amul", "Akshayakalpa Organic"],
+      "sidsFarmAction": "Recommended strategic counter-move or content angle for Sid's Farm"
+    }
+  ],
+  "updates": [
+    {
+      "brand": "Brand name or Industry Trend",
+      "platform": "LinkedIn | Instagram | YouTube | Web News | Quick-Commerce | X / Twitter",
+      "updateType": "Product Launch | Campaign / Ad | Retail / Q-Commerce | Expansion / Funding | Packaging / Pricing | Social Trend",
+      "title": "Concise update headline describing the real post, launch, video, or news item",
+      "summary": "2-sentence factual summary of the post/announcement",
+      "marketingTakeaway": "1-sentence actionable takeaway for Sid's Farm leadership",
+      "publishedHint": "Approximate recency/date found (e.g., Dec 2026, Recent LinkedIn post, Latest YouTube campaign)",
+      "sourceTitle": "Publication, handle, or platform title",
+      "sourceUrl": "Real https:// URL from live feed or search results (never invent fake URLs)",
+      "priority": "High | Medium | Watch"
+    }
+  ]
+}`;
+
+  let groundedResponse: any = null;
+  let structuredJsonFromLiveRss = false;
+  let usedModel = AI_MODEL_NAME;
+  let lastErr: any;
+
+  // Step 1: Try Google Search Grounding if not currently in quota cooldown
+  if (Date.now() >= googleSearchCooldownUntil) {
+    const modelsToTry = [AI_MODEL_NAME, MARKET_PULSE_FALLBACK_MODEL];
+    for (let i = 0; i < modelsToTry.length; i++) {
+      const model = modelsToTry[i];
+      const isFallback = i > 0;
+      try {
+        groundedResponse = await withAiRetry(
+          () =>
+            ai.models.generateContent({
+              model,
+              contents: prompt,
+              config: {
+                ...(isFallback ? {} : { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }),
+                tools: [{ googleSearch: {} }],
+              },
+            }),
+          0
+        );
+        usedModel = model;
+        break;
+      } catch (err: any) {
+        lastErr = err;
+        const status = Number(err?.status || err?.code || 0);
+        if (isQuotaOrRateLimitError(err)) {
+          // Put Google Search Grounding into cooldown and immediately fall back to live-RSS + Gemini synthesis
+          googleSearchCooldownUntil = Date.now() + GOOGLE_SEARCH_QUOTA_COOLDOWN_MS;
+          console.warn(
+            `Google Search Grounding quota/rate-limit hit on ${model}; switching to live RSS + Gemini synthesis.`
+          );
+          break;
+        }
+        const canFallback =
+          !isFallback &&
+          (status === 503 || status === 404 || /not found|overload|unavailable/i.test(String(err?.message || '')));
+        if (canFallback) {
+          console.warn(`Market pulse primary model ${model} unavailable (${status}), falling back to ${MARKET_PULSE_FALLBACK_MODEL}.`);
+          continue;
+        }
+        break;
+      }
+    }
+  }
+
+  // Step 2: If Search Grounding was unavailable/quota-limited, synthesize from freshly fetched live RSS & social feeds using Gemini structured JSON (no search tool quota needed)
+  if (!groundedResponse && rssHeadlines.length > 0) {
+    try {
+      groundedResponse = await generateContentWithFallback(ai, (model, isFallback) => ({
+        model,
+        contents: prompt,
+        config: {
+          ...(isFallback ? {} : { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }),
+          responseMimeType: 'application/json',
+          responseSchema: MARKET_PULSE_RESPONSE_SCHEMA,
+        },
+      }));
+      usedModel = `${FALLBACK_AI_MODEL_NAME} (live-web-rss)`;
+      structuredJsonFromLiveRss = true;
+    } catch (rssSynthesisErr: any) {
+      lastErr = rssSynthesisErr;
+    }
+  }
+
+  if (!groundedResponse) {
+    const formatted = formatAiError(lastErr);
+    const cleanErr = new Error(formatted.message) as Error & { status?: number };
+    cleanErr.status = formatted.status;
+    throw cleanErr;
+  }
+
+  const rawText = String(groundedResponse.text ?? '').trim();
+  const groundingMeta = groundedResponse.candidates?.[0]?.groundingMetadata;
+  const groundingChunks: any[] = Array.isArray(groundingMeta?.groundingChunks)
+    ? groundingMeta.groundingChunks
+    : [];
+  const rawSearchQueries: string[] = Array.isArray(groundingMeta?.webSearchQueries)
+    ? groundingMeta.webSearchQueries.map((q: any) => String(q || '').trim()).filter(Boolean)
+    : [];
+  const searchQueries =
+    rawSearchQueries.length > 0
+      ? rawSearchQueries
+      : Array.from(new Set(rssHeadlines.map((r) => r.queryLabel))).slice(0, 6);
+
+  const webSourcesMap = new Map<string, { title: string; url: string; domain: string }>();
+  for (const ch of groundingChunks) {
+    const uri = String(ch?.web?.uri || '').trim();
+    const title = String(ch?.web?.title || '').trim();
+    if (uri && /^https?:\/\//i.test(uri) && !webSourcesMap.has(uri)) {
+      webSourcesMap.set(uri, {
+        title: title || extractDomain(uri),
+        url: uri,
+        domain: extractDomain(uri),
+      });
+    }
+  }
+  for (const rss of rssHeadlines) {
+    if (!webSourcesMap.has(rss.link)) {
+      webSourcesMap.set(rss.link, {
+        title: `${rss.source}: ${rss.title}`.slice(0, 120),
+        url: rss.link,
+        domain: extractDomain(rss.link),
+      });
+    }
+  }
+  const webSources = Array.from(webSourcesMap.values()).slice(0, 18);
+
+  let parsed: Record<string, any> | null = null;
+  try {
+    parsed = parseJsonResponse<Record<string, any>>(rawText);
+  } catch {
+    parsed = null;
+  }
+
+  // If grounded search returned markdown/prose instead of JSON, convert cleanly using JSON schema
+  if (!structuredJsonFromLiveRss && (!parsed || (!Array.isArray(parsed.updates) && !Array.isArray(parsed.brandStrategies)))) {
+    try {
+      const structuredResp = await generateContentWithFallback(ai, (model) => ({
+        model,
+        contents: `Convert this grounded dairy competitive intelligence research into clean structured JSON without losing any verified facts or URLs:
+
+RESEARCH TEXT:
+${rawText}
+
+VERIFIED WEB SOURCES:
+${JSON.stringify(webSources, null, 2)}`,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: MARKET_PULSE_RESPONSE_SCHEMA,
+        },
+      }));
+      parsed = parseJsonResponse<Record<string, any>>(structuredResp.text);
+    } catch {
+      parsed = {
+        marketSummary: rawText.slice(0, 700),
+        brandStrategies: [],
+        trendPulse: [],
+        updates: [],
+      };
+    }
+  }
+
+  const rawUpdates = Array.isArray(parsed?.updates) ? parsed.updates : [];
+  const updates = rawUpdates
+    .map((u: any, idx: number) => {
+      const brand = String(u?.brand || 'Dairy Industry').trim();
+      const title = String(u?.title || '').trim();
+      const summary = String(u?.summary || '').trim();
+      if (!title && !summary) return null;
+
+      let sourceUrl = String(u?.sourceUrl || '').trim();
+      if (!/^https?:\/\//i.test(sourceUrl)) {
+        const lowerBrand = brand.toLowerCase();
+        const matchingWeb = webSources.find(
+          (w) =>
+            w.title.toLowerCase().includes(lowerBrand) ||
+            w.url.toLowerCase().includes(lowerBrand.split(' ')[0])
+        );
+        sourceUrl =
+          matchingWeb?.url ||
+          webSources[idx % Math.max(1, webSources.length)]?.url ||
+          `https://www.google.com/search?q=${encodeURIComponent(`${brand} ${title}`)}`;
+      }
+
+      const platform = normalizePlatform(String(u?.platform || ''), sourceUrl);
+      const updateType = normalizeUpdateType(String(u?.updateType || ''));
+      const rawPriority = String(u?.priority || '').trim();
+      const priority: 'High' | 'Medium' | 'Watch' =
+        rawPriority === 'High' || rawPriority === 'Medium' || rawPriority === 'Watch'
+          ? rawPriority
+          : /launch|campaign|protein|akshayakalpa|amul/i.test(`${brand} ${title}`)
+          ? 'High'
+          : 'Medium';
+
+      return {
+        id: hashStableId(`${brand}|${platform}|${title}`),
+        brand,
+        platform,
+        updateType,
+        title: title.slice(0, 220),
+        summary: summary.slice(0, 600),
+        marketingTakeaway: String(u?.marketingTakeaway || '').trim().slice(0, 320),
+        publishedHint: String(u?.publishedHint || 'Live web scan').trim().slice(0, 64),
+        sourceTitle: String(u?.sourceTitle || extractDomain(sourceUrl)).trim().slice(0, 120),
+        sourceUrl: sourceUrl.slice(0, 600),
+        priority,
+        firstSeenAt: nowIso,
+        lastSeenAt: nowIso,
+      };
+    })
+    .filter((x: any): x is NonNullable<typeof x> => Boolean(x))
+    .slice(0, 24);
+
+  const brandStrategies = (Array.isArray(parsed?.brandStrategies) ? parsed.brandStrategies : [])
+    .map((b: any) => ({
+      brand: String(b?.brand || '').trim(),
+      headline: String(b?.headline || '').trim(),
+      primaryChannels: Array.isArray(b?.primaryChannels)
+        ? b.primaryChannels.map((c: any) => String(c || '').trim()).filter(Boolean).slice(0, 6)
+        : [],
+      activeCampaignOrMove: String(b?.activeCampaignOrMove || '').trim(),
+      threatOrOpportunity: String(b?.threatOrOpportunity || '').trim(),
+    }))
+    .filter((b: any) => Boolean(b.brand && (b.headline || b.activeCampaignOrMove)))
+    .slice(0, 12);
+
+  const trendPulse = (Array.isArray(parsed?.trendPulse) ? parsed.trendPulse : [])
+    .map((t: any) => ({
+      trendTitle: String(t?.trendTitle || '').trim(),
+      category: String(t?.category || 'Social Trend').trim(),
+      description: String(t?.description || '').trim(),
+      brandsInvolved: Array.isArray(t?.brandsInvolved)
+        ? t.brandsInvolved.map((b: any) => String(b || '').trim()).filter(Boolean).slice(0, 8)
+        : [],
+      sidsFarmAction: String(t?.sidsFarmAction || '').trim(),
+    }))
+    .filter((t: any) => Boolean(t.trendTitle && t.description))
+    .slice(0, 8);
+
+  const resultPayload = {
+    modelVersion: usedModel,
+    scannedAt: nowIso,
+    marketSummary:
+      String(parsed?.marketSummary || '').trim() ||
+      `Live competitive dairy scan completed across ${cleanPlatforms.join(', ')} for ${cleanBrands.join(', ')}.`,
+    brandStrategies,
+    trendPulse,
+    updates,
+    webSources,
+    searchQueries,
+    rssHeadlineCount: rssHeadlines.length,
+  };
+
+  marketPulseCache.set(cacheKey, {
+    timestamp: Date.now(),
+    headlineSignature,
+    payload: resultPayload,
+  });
+
+  return resultPayload;
+}
+
+

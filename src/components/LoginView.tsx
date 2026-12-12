@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { Briefcase, ClipboardList, Moon, Sun } from 'lucide-react';
-import { SignInPortal, signInWithGoogle } from '../lib/firebase';
+import { Briefcase, ClipboardList, Moon, ShieldCheck, Sun } from 'lucide-react';
+import { SignInPortal, signInWithGoogle, signInWithGoogleBasic } from '../lib/firebase';
 
 interface LoginViewProps {
   portal: SignInPortal;
@@ -19,23 +19,53 @@ export const LoginView: React.FC<LoginViewProps> = ({
 }) => {
   const [loading, setLoading] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [oauthBlocked, setOauthBlocked] = useState(false);
 
   const errorMessage = localError || externalError;
 
-  const handleGoogleSignIn = async (selectedPortal: SignInPortal) => {
+  const handleGoogleSignIn = async (selectedPortal: SignInPortal, basicOnly = false) => {
     setLoading(true);
     setLocalError(null);
+    if (!basicOnly) setOauthBlocked(false);
     onPortalChange(selectedPortal);
     try {
-      await signInWithGoogle(selectedPortal);
+      if (basicOnly) {
+        await signInWithGoogleBasic(selectedPortal);
+      } else {
+        await signInWithGoogle(selectedPortal);
+      }
     } catch (err: any) {
+      if (err?.code === 'OAUTH_UNVERIFIED_BLOCKED') {
+        setOauthBlocked(true);
+      }
       setLocalError(err?.message || 'Sign in was cancelled or failed. Please try again.');
     } finally {
       setLoading(false);
     }
   };
 
+  const isLeadershipPortal = portal === 'leadership';
   const isExecutivePortal = portal === 'full-timer';
+
+  const heading = isLeadershipPortal
+    ? 'Leadership Office Login'
+    : isExecutivePortal
+    ? 'Marketing Executives Login'
+    : 'Interns Login';
+
+  const subtitle = isLeadershipPortal
+    ? 'Office leadership command portal for event ROI, performance analytics, KPR progress, CAC, and ground-level intelligence.'
+    : isExecutivePortal
+    ? 'On-field marketing executive workspace for planning events, BTL recce, attendance, travel allowance, and execution.'
+    : 'Field intern data entry portal for customer feedback, sales, wallet recharges, farm coupons, and event photos.';
+
+  const buttonLabel = loading
+    ? 'Signing in...'
+    : isLeadershipPortal
+    ? 'Sign in with Google (Leadership)'
+    : isExecutivePortal
+    ? 'Sign in with Google (Executives)'
+    : 'Sign in with Google (Interns)';
 
   return (
     <div className="min-h-screen bg-[#F3F6F3] dark:bg-[#08110C] text-[#0C1C12] dark:text-[#ECFDF4] flex items-center justify-center p-4 sm:p-6 transition-colors duration-200">
@@ -71,21 +101,36 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
         <div className="space-y-1.5">
           <h2 className="font-display text-xl sm:text-2xl font-bold text-[#0C1C12] dark:text-[#ECFDF4]">
-            {isExecutivePortal ? 'Marketing Executives Login' : 'Interns Login'}
+            {heading}
           </h2>
-          <p className="text-xs text-[#425B4B] dark:text-[#A6C0B0]">
-            Sign in with your authorized workspace Google account to access your field intelligence dashboard.
+          <p className="text-xs text-[#425B4B] dark:text-[#A6C0B0] leading-relaxed">
+            {subtitle}
           </p>
         </div>
 
-        <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#EAF0EA] dark:bg-[#15261D] border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl">
+        <div className="grid grid-cols-3 gap-1.5 p-1 bg-[#EAF0EA] dark:bg-[#15261D] border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl">
+          <button
+            type="button"
+            onClick={() => {
+              setLocalError(null);
+              onPortalChange('leadership');
+            }}
+            className={`min-h-[42px] flex items-center justify-center gap-1.5 px-2 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+              isLeadershipPortal
+                ? 'bg-[#0D6E47] dark:bg-[#10B981] text-white dark:text-[#04120B] shadow-sm'
+                : 'text-[#425B4B] dark:text-[#A6C0B0] hover:text-[#0C1C12]'
+            }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+            <span>Leadership</span>
+          </button>
           <button
             type="button"
             onClick={() => {
               setLocalError(null);
               onPortalChange('full-timer');
             }}
-            className={`min-h-[42px] flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+            className={`min-h-[42px] flex items-center justify-center gap-1.5 px-2 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
               isExecutivePortal
                 ? 'bg-[#0D6E47] dark:bg-[#10B981] text-white dark:text-[#04120B] shadow-sm'
                 : 'text-[#425B4B] dark:text-[#A6C0B0] hover:text-[#0C1C12]'
@@ -100,8 +145,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
               setLocalError(null);
               onPortalChange('intern');
             }}
-            className={`min-h-[42px] flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
-              !isExecutivePortal
+            className={`min-h-[42px] flex items-center justify-center gap-1.5 px-2 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+              portal === 'intern'
                 ? 'bg-[#0D6E47] dark:bg-[#10B981] text-white dark:text-[#04120B] shadow-sm'
                 : 'text-[#425B4B] dark:text-[#A6C0B0] hover:text-[#0C1C12]'
             }`}
@@ -112,17 +157,27 @@ export const LoginView: React.FC<LoginViewProps> = ({
         </div>
 
         {errorMessage && (
-          <div className="p-3.5 rounded-xl bg-[#FEF2F2] dark:bg-[#2A1215] border border-[#FECACA] dark:border-[#7F1D1D] text-xs text-[#991B1B] dark:text-[#FCA5A5] leading-relaxed">
-            {errorMessage}
+          <div className="p-3.5 rounded-xl bg-[#FEF2F2] dark:bg-[#2A1215] border border-[#FECACA] dark:border-[#7F1D1D] text-xs text-[#991B1B] dark:text-[#FCA5A5] leading-relaxed space-y-2.5">
+            <div>{errorMessage}</div>
+            {oauthBlocked && (
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => handleGoogleSignIn(portal, true)}
+                className="w-full py-2 px-3 rounded-lg bg-white dark:bg-[#122219] border border-[#FCA5A5] dark:border-[#7F1D1D] text-[#0C1C12] dark:text-[#ECFDF4] font-semibold hover:bg-[#FAFDFB] cursor-pointer"
+              >
+                Continue with Standard Sign-In (Without Google Drive / Mail)
+              </button>
+            )}
           </div>
         )}
 
         <button
           type="button"
-          onClick={() => handleGoogleSignIn(portal)}
+          onClick={() => handleGoogleSignIn(portal, false)}
           disabled={loading}
           className={`w-full min-h-[48px] flex items-center justify-center gap-3 px-4 py-3 rounded-xl text-sm font-semibold transition-all disabled:opacity-60 cursor-pointer ${
-            isExecutivePortal
+            isLeadershipPortal || isExecutivePortal
               ? 'bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B]'
               : 'bg-white dark:bg-[#15261D] border border-[#0D6E47] dark:border-[#34D399] text-[#0D6E47] dark:text-[#34D399] hover:bg-[#EAF0EA]'
           }`}
@@ -135,13 +190,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
               <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
             </svg>
           </span>
-          <span className="truncate">
-            {loading
-              ? 'Signing in...'
-              : isExecutivePortal
-                ? 'Sign in with Google (Executives)'
-                : 'Sign in with Google (Interns)'}
-          </span>
+          <span className="truncate">{buttonLabel}</span>
         </button>
 
         <div className="pt-4 border-t border-[#D7E2D8] dark:border-[#1F3528] text-[11px] text-[#617869] dark:text-[#7C9887] text-center">

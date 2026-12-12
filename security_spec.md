@@ -2,7 +2,7 @@
 
 ## 1. Data Invariants
 1. **Verified Identity Gate**: Every authenticated read/write requires `request.auth != null && request.auth.token.email_verified == true`. Unverified email claims (including spoofed admin emails) are strictly denied.
-2. **No Self-Assigned Roles**: Regular users creating `/users/{uid}` or `/team_directory/{uid}` can only register as `roleName: "Team Member"` with `isActive: true`. Only the bootstrapped admin (`harshavardanreddy7730@gmail.com` with `email_verified == true`) or an existing entry in `/admins/{uid}` can promote roles or manage `/admins/{uid}`.
+2. **No Self-Assigned Roles**: Regular users creating `/users/{uid}` or `/team_directory/{uid}` can only register as `roleName: "Team Member"` with `isActive: true`. Only the bootstrapped admins (`harshavardanreddy7730@gmail.com` and `harshareddyota@gmail.com` with `email_verified == true`) or an existing entry in `/admins/{uid}` can promote roles or manage `/admins/{uid}`.
 3. **Referential Integrity (No Orphaned Records)**: Every child record (`event_media`, `customer_feedback`, `sales_records`, `product_trials`, `leads`, `competitor_observations`, `event_reports`, `email_logs`, and event subcollections) MUST reference an existing `/events/{eventId}` document via `exists()` on creation.
 4. **PII Isolation**:
    - `/users/{userId}` (containing `email` and `phone`) is readable only by the document owner or verified leadership/admins (`allow list` restricted to bootstrap admin).

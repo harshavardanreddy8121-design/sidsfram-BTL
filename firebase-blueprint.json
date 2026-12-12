@@ -74,7 +74,7 @@
         "eventCode": { "type": "string", "minLength": 3, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "fmNumber": { "type": "string", "maxLength": 64 },
         "smNumber": { "type": "string", "maxLength": 64 },
-        "name": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
         "category": {
           "type": "string",
           "enum": ["Community Activation", "Gym Activation", "Retail Store Activation", "Farm Visit", "Promotional Campaign", "Other"]
@@ -99,8 +99,18 @@
         "samplesDistributed": { "type": "number" },
         "eventBudget": { "type": "number" },
         "eventExpenses": { "type": "number" },
+        "communityFeeInr": { "type": "number" },
+        "communitySlipUrl": { "type": "string", "maxLength": 1000 },
+        "communitySlipName": { "type": "string", "maxLength": 200 },
+        "porterCostInr": { "type": "number" },
+        "miscExpenseInr": { "type": "number" },
+        "expenseNotes": { "type": "string", "maxLength": 2000 },
+        "closingSlipUrls": { "type": "array", "description": "Bounded list (max 10) of uploaded closing receipt URLs." },
+        "closedAtIso": { "type": "string", "maxLength": 64 },
+        "closedByName": { "type": "string", "maxLength": 120 },
         "objectives": { "type": "string", "maxLength": 2000 },
         "description": { "type": "string", "maxLength": 4000 },
+        "eventTargets": { "type": "object", "description": "Optional operational targets for leads, recharges, coupons, sales revenue, and feedback by cadence." },
         "status": { "type": "string", "enum": ["PLANNED", "IN_PROGRESS", "COMPLETED", "CANCELLED"] },
         "reportStatus": { "type": "string", "enum": ["PENDING", "GENERATED", "EMAILED", "FAILED"] },
         "isDemo": { "type": "boolean" },
@@ -653,6 +663,19 @@
       },
       "required": ["uid", "email", "isActive", "grantedBy", "createdAt", "updatedAt"]
     },
+    "DemoBootstrapState": {
+      "title": "DemoBootstrapState",
+      "description": "Persisted sentinel record tracking once-per-version 1-month mock dataset bootstrap and explicit user clear status.",
+      "type": "object",
+      "properties": {
+        "initialized": { "type": "boolean" },
+        "version": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "clearedByUser": { "type": "boolean" },
+        "seededBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["initialized", "version", "clearedByUser", "seededBy", "updatedAt"]
+    },
     "ConnectionTest": {
       "title": "ConnectionTest",
       "description": "Firestore boot connectivity check document.",
@@ -661,6 +684,87 @@
         "status": { "type": "string", "maxLength": 40 }
       },
       "required": ["status"]
+    },
+    "KprTarget": {
+      "title": "KprTarget",
+      "description": "Quarterly/Monthly Key Performance Result (KPR) target configured by Leadership Team.",
+      "type": "object",
+      "properties": {
+        "objective": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "metricKey": {
+          "type": "string",
+          "enum": ["new_subscribers", "events_executed", "societies_covered", "cost_per_lead", "sampling_conversion_pct", "total_revenue_inr", "app_installs", "custom"]
+        },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "period": { "type": "string", "enum": ["Weekly", "Monthly", "Quarterly"] },
+        "targetValue": { "type": "number" },
+        "weightPct": { "type": "number" },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "recommendedAction": { "type": "string", "maxLength": 500 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["objective", "metricKey", "ownerName", "period", "targetValue", "weightPct", "unit", "recommendedAction", "createdBy", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "LeadershipBudgetSettings": {
+      "title": "LeadershipBudgetSettings",
+      "description": "Allocated BTL budget and sample unit cost parameters for True CAC and burn-rate tracking.",
+      "type": "object",
+      "properties": {
+        "allocatedBudgetInr": { "type": "number" },
+        "sampleUnitCostInr": { "type": "number" },
+        "periodLabel": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["allocatedBudgetInr", "sampleUnitCostInr", "periodLabel", "updatedBy", "updatedAt"]
+    },
+    "MarketRadarFeed": {
+      "title": "MarketRadarFeed",
+      "description": "Persisted live competitive dairy social and web intelligence feed (strictly external sources: LinkedIn, Instagram, YouTube, X, Quick-Commerce, Web News).",
+      "type": "object",
+      "properties": {
+        "trackedBrands": { "type": "array", "description": "Bounded list (max 15) of competitor dairy brands monitored on social and web." },
+        "lastScannedAt": { "type": "string", "maxLength": 64 },
+        "lastScannedBy": { "type": "string", "maxLength": 128 },
+        "modelVersion": { "type": "string", "maxLength": 80 },
+        "marketSummary": { "type": "string", "maxLength": 2000 },
+        "scanCount": { "type": "number" },
+        "rssHeadlineCount": { "type": "number" },
+        "searchQueries": { "type": "array" },
+        "brandStrategies": { "type": "array" },
+        "trendPulse": { "type": "array" },
+        "webSources": { "type": "array" },
+        "updates": { "type": "array", "description": "Deduplicated bounded feed (max 50 items) of external social and web updates." },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["trackedBrands", "marketSummary", "scanCount", "brandStrategies", "trendPulse", "webSources", "updates", "updatedAt"]
+    },
+    "TeamTargets": {
+      "title": "TeamTargets",
+      "description": "Global team operational targets applied by Leadership across Interns and Marketing Executives by cadence (Per Event, Weekly, Monthly, Overall Month).",
+      "type": "object",
+      "properties": {
+        "activeCadence": { "type": "string", "enum": ["Per Event", "Weekly", "Monthly", "Overall Month"] },
+        "applyToInterns": { "type": "boolean" },
+        "applyToExecutives": { "type": "boolean" },
+        "perEvent": { "type": "object" },
+        "weekly": { "type": "object" },
+        "monthly": { "type": "object" },
+        "overallMonth": { "type": "object" },
+        "notes": { "type": "string", "maxLength": 400 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedByName": { "type": "string", "maxLength": 120 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["activeCadence", "applyToInterns", "applyToExecutives", "perEvent", "weekly", "monthly", "overallMonth"]
+    },
+    "EmailSettings": {
+      "title": "EmailSettings",
+      "description": "Platform settings placeholder reference.",
+      "type": "object"
     }
   },
   "firestore": {
@@ -689,8 +793,12 @@
       "description": "Pre-provisioned email access policies for Full-Timers and Interns."
     },
     "/settings/{settingId}": {
-      "schema": { "$ref": "#/entities/EmailSettings" },
-      "description": "Platform configuration such as email_automation."
+      "schema": { "$ref": "#/entities/TeamTargets" },
+      "description": "Platform configuration documents: email_automation, demo_bootstrap, leadership_budget, and team_targets."
+    },
+    "/kpr_targets/{targetId}": {
+      "schema": { "$ref": "#/entities/KprTarget" },
+      "description": "Leadership KPR progress & editable target definitions."
     },
     "/events/{eventId}": {
       "schema": { "$ref": "#/entities/Event" },
@@ -787,6 +895,10 @@
     "/audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },
       "description": "Immutable platform action and security audit trail."
+    },
+    "/market_radar_feeds/{feedId}": {
+      "schema": { "$ref": "#/entities/MarketRadarFeed" },
+      "description": "Persisted external competitive dairy social & web intelligence radar snapshot."
     }
   }
 }

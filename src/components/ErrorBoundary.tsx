@@ -36,7 +36,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
     }
 
     const isDailyQuota = parsedMsg.includes("Free daily read units per project");
-    const upgradeUrl = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/${firebaseConfig.firestoreDatabaseId}/data?openUpgradeDialog=true`;
+    const upgradeUrl = `https://console.firebase.google.com/project/${(firebaseConfig as any).projectId}/firestore/databases/${(firebaseConfig as any).firestoreDatabaseId}/data?openUpgradeDialog=true`;
 
     return (
       <div className="min-h-screen bg-[#F3F6F3] dark:bg-[#08110C] flex items-center justify-center p-6">

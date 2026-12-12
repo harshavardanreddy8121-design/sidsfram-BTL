@@ -2,6 +2,23 @@ import React, { useEffect, useState } from 'react';
 import { Cloud, ExternalLink, ImageOff } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { getGoogleWorkspaceAccessToken } from '../lib/firebase';
+import dairyShowcaseImg from '../assets/images/dairy_showcase_still_1796401181558.jpg';
+import canopyBannerImg from '../assets/images/dashboard_canopy_banner_1796401181384.jpg';
+import loginPastureImg from '../assets/images/login_pasture_hero_1796401181467.jpg';
+import communityEventImg from '../assets/images/sids_farm_community_event_1796216564249.jpg';
+import gymActivationImg from '../assets/images/sids_farm_gym_activation_1796216563816.jpg';
+import pastureHeroImg from '../assets/images/sids_farm_pasture_hero_1796216565143.jpg';
+import retailShelfImg from '../assets/images/sids_farm_retail_shelf_1796216563814.jpg';
+
+const BUNDLED_ASSET_MAP: Record<string, string> = {
+  '/src/assets/images/dairy_showcase_still_1796401181558.jpg': dairyShowcaseImg,
+  '/src/assets/images/dashboard_canopy_banner_1796401181384.jpg': canopyBannerImg,
+  '/src/assets/images/login_pasture_hero_1796401181467.jpg': loginPastureImg,
+  '/src/assets/images/sids_farm_community_event_1796216564249.jpg': communityEventImg,
+  '/src/assets/images/sids_farm_gym_activation_1796216563816.jpg': gymActivationImg,
+  '/src/assets/images/sids_farm_pasture_hero_1796216565143.jpg': pastureHeroImg,
+  '/src/assets/images/sids_farm_retail_shelf_1796216563814.jpg': retailShelfImg,
+};
 
 export const DriveMediaImg: React.FC<{
   fileUrl: string;
@@ -13,6 +30,7 @@ export const DriveMediaImg: React.FC<{
   const [localFailed, setLocalFailed] = useState(false);
   const [driveBlobUrl, setDriveBlobUrl] = useState<string | null>(null);
   const [driveLoadState, setDriveLoadState] = useState<'idle' | 'loading' | 'loaded' | 'auth_needed' | 'failed'>('idle');
+  const resolvedLocalUrl = BUNDLED_ASSET_MAP[fileUrl] || fileUrl;
 
   useEffect(() => {
     setLocalFailed(false);
@@ -55,7 +73,7 @@ export const DriveMediaImg: React.FC<{
     };
   }, [localFailed, driveFileId]);
 
-  const activeSrc = driveBlobUrl || (localFailed ? null : fileUrl);
+  const activeSrc = driveBlobUrl || (localFailed ? null : resolvedLocalUrl);
 
   if (!activeSrc || (localFailed && driveLoadState === 'failed')) {
     return (

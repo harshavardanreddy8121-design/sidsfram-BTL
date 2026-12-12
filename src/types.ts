@@ -2,6 +2,7 @@ export type UserRole = 'Team Member' | 'Team Leader' | 'Leadership Team';
 export type MemberTier = 'Full-Timer' | 'Intern';
 
 export type NavPage =
+  | 'leadership-dashboard'
   | 'dashboard'
   | 'intern-dashboard'
   | 'leadership-board'
@@ -23,6 +24,75 @@ export type NavPage =
   | 'brand-catalog'
   | 'recce'
   | 'settings';
+
+export type KprMetricKey =
+  | 'new_subscribers'
+  | 'events_executed'
+  | 'societies_covered'
+  | 'cost_per_lead'
+  | 'sampling_conversion_pct'
+  | 'total_revenue_inr'
+  | 'app_installs'
+  | 'custom';
+
+export interface LeadershipKprTarget {
+  id: string;
+  objective: string;
+  metricKey: KprMetricKey;
+  ownerName: string;
+  period: 'Weekly' | 'Monthly' | 'Quarterly';
+  targetValue: number;
+  weightPct: number;
+  unit: string;
+  recommendedAction: string;
+  createdBy?: string;
+  updatedBy?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface LeadershipBudgetConfig {
+  allocatedBudgetInr: number;
+  sampleUnitCostInr: number;
+  periodLabel: string;
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
+export type TargetCadence = 'Per Event' | 'Weekly' | 'Monthly' | 'Overall Month';
+
+export interface TargetMetricSet {
+  leadsTarget: number;
+  rechargesTarget: number;
+  couponsTarget: number;
+  salesInrTarget: number;
+  eventsTarget: number;
+}
+
+export interface EventTargetConfig {
+  cadence: TargetCadence;
+  leadsTarget: number;
+  rechargesTarget: number;
+  couponsTarget: number;
+  salesInrTarget: number;
+  feedbacksTarget?: number;
+  assignedByName?: string;
+  updatedAt?: string;
+}
+
+export interface TeamTargetsConfig {
+  activeCadence: TargetCadence;
+  applyToInterns: boolean;
+  applyToExecutives: boolean;
+  perEvent: TargetMetricSet;
+  weekly: TargetMetricSet;
+  monthly: TargetMetricSet;
+  overallMonth: TargetMetricSet;
+  notes?: string;
+  updatedBy?: string;
+  updatedByName?: string;
+  updatedAt?: string;
+}
 
 export interface DbUser {
   id: string;
@@ -80,8 +150,18 @@ export interface BtlEvent {
   samplesDistributed: number;
   eventBudget: number;
   eventExpenses: number;
+  communityFeeInr?: number;
+  communitySlipUrl?: string | null;
+  communitySlipName?: string | null;
+  porterCostInr?: number;
+  miscExpenseInr?: number;
+  expenseNotes?: string | null;
+  closingSlipUrls?: string[] | null;
+  closedAtIso?: string | null;
+  closedByName?: string | null;
   objectives: string;
   description: string;
+  eventTargets?: EventTargetConfig | null;
   status: string;
   reportStatus: string;
   isDemo?: boolean;
@@ -143,7 +223,7 @@ export interface MediaItem {
   eventCode?: string;
   eventLocation?: string;
   eventDay?: string | null;
-  mediaType: 'image' | 'video';
+  mediaType: 'image' | 'video' | 'document';
   category: string;
   fileName: string;
   mimeType: string;
@@ -421,3 +501,72 @@ export interface FinanceAccessGrantItem {
   updatedAt: string;
 }
 
+export type MarketRadarPlatform =
+  | 'LinkedIn'
+  | 'Instagram'
+  | 'YouTube'
+  | 'Web News'
+  | 'Quick-Commerce'
+  | 'X / Twitter';
+
+export type MarketRadarUpdateType =
+  | 'Product Launch'
+  | 'Campaign / Ad'
+  | 'Retail / Q-Commerce'
+  | 'Expansion / Funding'
+  | 'Packaging / Pricing'
+  | 'Social Trend';
+
+export interface MarketRadarUpdateItem {
+  id: string;
+  brand: string;
+  platform: MarketRadarPlatform;
+  updateType: MarketRadarUpdateType;
+  title: string;
+  summary: string;
+  marketingTakeaway: string;
+  publishedHint: string;
+  sourceTitle: string;
+  sourceUrl: string;
+  priority: 'High' | 'Medium' | 'Watch';
+  firstSeenAt: string;
+  lastSeenAt: string;
+  isNew?: boolean;
+}
+
+export interface MarketRadarBrandInsight {
+  brand: string;
+  headline: string;
+  primaryChannels: string[];
+  activeCampaignOrMove: string;
+  threatOrOpportunity: string;
+}
+
+export interface MarketRadarTrend {
+  trendTitle: string;
+  category: string;
+  description: string;
+  brandsInvolved: string[];
+  sidsFarmAction: string;
+}
+
+export interface MarketRadarWebSource {
+  title: string;
+  url: string;
+  domain: string;
+}
+
+export interface MarketRadarFeedSnapshot {
+  trackedBrands: string[];
+  lastScannedAt: string | null;
+  lastScannedBy?: string | null;
+  modelVersion?: string;
+  marketSummary: string;
+  scanCount: number;
+  rssHeadlineCount?: number;
+  searchQueries?: string[];
+  brandStrategies: MarketRadarBrandInsight[];
+  trendPulse: MarketRadarTrend[];
+  webSources: MarketRadarWebSource[];
+  updates: MarketRadarUpdateItem[];
+}

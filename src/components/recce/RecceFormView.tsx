@@ -16,9 +16,8 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { apiFetch } from '../../lib/api';
-import { compressImageFile } from '../../lib/exportUtils';
-import { isUserFullTimerOrLeader, listTeamMembers, withExponentialBackoff } from '../../lib/firestoreStore';
+import { isUserFullTimerOrLeader, listTeamMembers } from '../../lib/firestoreStore';
+import { uploadMediaFilesWithAutoDrive } from '../../lib/mediaUpload';
 import {
   BtlRecceFormPayload,
   createBtlRecceFs,
@@ -285,40 +284,34 @@ export const RecceFormView: React.FC<RecceFormViewProps> = ({
 
     setUploadingPhotos(true);
     setError(null);
-    setPhotoStatusMsg('Compressing and uploading photos...');
+    setPhotoStatusMsg('Compressing and uploading photos to Google Drive...');
     try {
-      const compressed = await Promise.all(files.map((f) => compressImageFile(f, 1400, 0.8)));
-      const fd = new FormData();
-      compressed.forEach((f) => fd.append('files', f));
-      fd.append('category', 'Recce Site Photo');
-      fd.append('eventName', form.locationName || category || 'BTL Recce');
-      fd.append('runAiAnalysis', 'false');
-      fd.append('syncToDrive', 'false');
+      const siteLabel = form.locationName.trim() || category || 'BTL Recce';
+      const uploadRes = await uploadMediaFilesWithAutoDrive(files, {
+        eventName: siteLabel,
+        eventCode: category ? `RECCE-${category.toUpperCase().replace(/\s+/g, '')}` : 'RECCE',
+        eventCategory: category || 'Recce',
+        venueName: locValue.area || siteLabel,
+        category: 'Recce Site Photo',
+        mediaSubfolder: 'photos',
+        runAiAnalysis: false,
+        syncToDrive: true,
+        onProgress: (text) => setPhotoStatusMsg(text),
+      });
 
-      const uploaded = await withExponentialBackoff(
-        () =>
-          apiFetch<{
-            files: { fileUrl: string; driveWebViewLink?: string | null }[];
-          }>('/api/media/upload', {
-            method: 'POST',
-            body: fd,
-          }),
-        {
-          maxRetries: 3,
-          initialDelayMs: 600,
-          onRetry: (attempt) => setPhotoStatusMsg(`Retrying photo upload (${attempt}/3)...`),
-        }
-      );
-
-      const newUrls = (uploaded.files || []).map((f) => f.fileUrl).filter(Boolean);
-      const newLinks = (uploaded.files || [])
+      const newUrls = uploadRes.files.map((f) => f.fileUrl).filter(Boolean);
+      const newLinks = uploadRes.files
         .map((f) => f.driveWebViewLink || '')
         .filter(Boolean);
       setPhotoUrls((prev) => [...prev, ...newUrls].slice(0, 15));
       if (newLinks.length > 0) {
         setPhotoDriveLinks((prev) => [...prev, ...newLinks].slice(0, 15));
       }
-      setPhotoStatusMsg(`${newUrls.length} photo(s) uploaded.`);
+      setPhotoStatusMsg(
+        uploadRes.driveSyncedCount > 0
+          ? `${newUrls.length} photo(s) uploaded & saved directly to Google Drive (${siteLabel}).`
+          : `${newUrls.length} photo(s) uploaded.`
+      );
     } catch (err: any) {
       setError(err?.message || 'Failed to upload recce photos.');
       setPhotoStatusMsg(null);

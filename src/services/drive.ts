@@ -1,9 +1,10 @@
-import * as XLSX from 'xlsx';
+import ExcelJS from 'exceljs';
 
 const DRIVE_FILES_API = 'https://www.googleapis.com/drive/v3/files';
 const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3/files';
 
 export const DRIVE_ROOT_FOLDER_NAME = 'Sids Farm BTL Intelligence';
+export const DRIVE_EVENTS_FOLDER_NAME = 'Events';
 export const DRIVE_PHOTOS_FOLDER_NAME = 'Event Photos';
 export const DRIVE_BACKUPS_FOLDER_NAME = 'Data Backups';
 
@@ -49,7 +50,7 @@ function escapeDriveQuery(val: string): string {
     .replace(/'/g, "\\'");
 }
 
-function sanitizeFileOrFolderName(raw: string, fallback = 'Sids_Farm_BTL'): string {
+export function sanitizeFileOrFolderName(raw: string, fallback = 'Sids_Farm_BTL'): string {
   const cleaned = String(raw || '')
     .replace(/[\r\n\t/\\:*?"<>|]+/g, ' ')
     .replace(/\s+/g, ' ')
@@ -70,14 +71,14 @@ async function parseDriveError(res: Response): Promise<DriveServiceError> {
 
   if (res.status === 401 || /invalid credentials|unauthenticated/i.test(msg)) {
     return new DriveServiceError(
-      'Google Drive session expired. Please click "Reconnect Google Drive" to continue.',
+      'Google Drive session expired. Please reconnect your Google account to continue.',
       401,
       'DRIVE_AUTH_REQUIRED'
     );
   }
   if (res.status === 403 && /insufficient|scope|permission/i.test(msg)) {
     return new DriveServiceError(
-      'Google Drive permission missing. Please click "Reconnect Google Drive" and allow Drive access.',
+      'Google Drive permission missing. Please allow Google Drive access when prompted.',
       403,
       'DRIVE_AUTH_REQUIRED'
     );
@@ -155,15 +156,89 @@ export async function findOrCreateDriveFolder(
 
 export async function ensureBtlDriveHierarchy(accessToken: string): Promise<{
   rootFolder: DriveFolderRef;
+  eventsFolder: DriveFolderRef;
   photosFolder: DriveFolderRef;
   backupsFolder: DriveFolderRef;
 }> {
   const rootFolder = await findOrCreateDriveFolder(accessToken, DRIVE_ROOT_FOLDER_NAME);
-  const [photosFolder, backupsFolder] = await Promise.all([
-    findOrCreateDriveFolder(accessToken, DRIVE_PHOTOS_FOLDER_NAME, rootFolder.id),
+  const [eventsFolder, backupsFolder] = await Promise.all([
+    findOrCreateDriveFolder(accessToken, DRIVE_EVENTS_FOLDER_NAME, rootFolder.id),
     findOrCreateDriveFolder(accessToken, DRIVE_BACKUPS_FOLDER_NAME, rootFolder.id),
   ]);
-  return { rootFolder, photosFolder, backupsFolder };
+  return {
+    rootFolder,
+    eventsFolder,
+    photosFolder: eventsFolder,
+    backupsFolder,
+  };
+}
+
+export function buildEventFolderLabel(eventCode?: string | null, eventName?: string | null): string {
+  const code = String(eventCode || '').trim();
+  const name = String(eventName || '').trim();
+  if (name && code) return sanitizeFileOrFolderName(`${name} (${code})`);
+  if (name) return sanitizeFileOrFolderName(name);
+  if (code) return sanitizeFileOrFolderName(code);
+  return 'Unlinked & Legacy Photos';
+}
+
+export function buildEventPrefixedFileName(
+  eventName?: string | null,
+  category?: string | null,
+  originalFileName?: string | null
+): string {
+  const cleanEvent = sanitizeFileOrFolderName(eventName || '', '').slice(0, 48);
+  const cleanCat = sanitizeFileOrFolderName(category || '', '').slice(0, 28);
+  const rawName = sanitizeFileOrFolderName(originalFileName || '', `btl_file_${Date.now()}`);
+  if (!cleanEvent) return rawName;
+  const lowerEvent = cleanEvent.toLowerCase();
+  const lowerRaw = rawName.toLowerCase();
+  if (lowerRaw.startsWith(lowerEvent)) {
+    return rawName;
+  }
+  const parts = [cleanEvent];
+  if (cleanCat && !lowerRaw.includes(cleanCat.toLowerCase())) {
+    parts.push(cleanCat);
+  }
+  parts.push(rawName);
+  return sanitizeFileOrFolderName(parts.join(' - '), rawName);
+}
+
+export function isBillOrReceiptCategory(category?: string | null, mimeType?: string | null): boolean {
+  const cat = String(category || '').toLowerCase();
+  const mime = String(mimeType || '').toLowerCase();
+  return (
+    mime === 'application/pdf' ||
+    cat.includes('slip') ||
+    cat.includes('bill') ||
+    cat.includes('receipt') ||
+    cat.includes('closing') ||
+    cat.includes('payment') ||
+    cat.includes('expense')
+  );
+}
+
+export async function ensureEventDriveSubfolders(
+  accessToken: string,
+  eventCode?: string | null,
+  eventName?: string | null
+): Promise<{
+  rootFolder: DriveFolderRef;
+  eventsFolder: DriveFolderRef;
+  eventFolder: DriveFolderRef;
+  photosFolder: DriveFolderRef;
+  billsFolder: DriveFolderRef;
+  dataFolder: DriveFolderRef;
+}> {
+  const { rootFolder, eventsFolder } = await ensureBtlDriveHierarchy(accessToken);
+  const folderLabel = buildEventFolderLabel(eventCode, eventName);
+  const eventFolder = await findOrCreateDriveFolder(accessToken, folderLabel, eventsFolder.id);
+  const [photosFolder, billsFolder, dataFolder] = await Promise.all([
+    findOrCreateDriveFolder(accessToken, 'Photos', eventFolder.id),
+    findOrCreateDriveFolder(accessToken, 'Bills & Receipts', eventFolder.id),
+    findOrCreateDriveFolder(accessToken, 'Event Data & Reports', eventFolder.id),
+  ]);
+  return { rootFolder, eventsFolder, eventFolder, photosFolder, billsFolder, dataFolder };
 }
 
 export async function uploadBufferToDrive(
@@ -234,6 +309,88 @@ export async function uploadBufferToDrive(
     size: Number(uploaded.size || params.buffer.length),
     folderId: params.folderId,
   };
+}
+
+export async function upsertBufferToDrive(
+  accessToken: string,
+  params: {
+    fileName: string;
+    mimeType: string;
+    buffer: Buffer;
+    folderId: string;
+    description?: string;
+    appProperties?: Record<string, string>;
+  }
+): Promise<DriveUploadedFile> {
+  if (!isValidDriveId(params.folderId)) {
+    throw new DriveServiceError('Invalid Google Drive target folder ID.', 400, 'INVALID_FOLDER_ID');
+  }
+  const cleanName = sanitizeFileOrFolderName(params.fileName, `btl_file_${Date.now()}`);
+  const safeMime = String(params.mimeType || 'application/octet-stream').split(';')[0].trim() || 'application/octet-stream';
+
+  try {
+    const q = `name = '${escapeDriveQuery(cleanName)}' and '${escapeDriveQuery(params.folderId)}' in parents and trashed = false`;
+    const searchRes = await fetch(
+      `${DRIVE_FILES_API}?q=${encodeURIComponent(q)}&fields=files(id,name,webViewLink)&pageSize=2`,
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    );
+    if (searchRes.ok) {
+      const found = (await searchRes.json()) as { files?: { id: string; name: string; webViewLink?: string }[] };
+      const existing = found.files?.[0];
+      if (existing?.id) {
+        const updateRes = await fetch(
+          `${DRIVE_UPLOAD_API}/${encodeURIComponent(existing.id)}?uploadType=media&fields=id,name,webViewLink,webContentLink,thumbnailLink,mimeType,size`,
+          {
+            method: 'PATCH',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': safeMime,
+              'Content-Length': String(params.buffer.length),
+            },
+            body: new Uint8Array(params.buffer),
+          }
+        );
+        if (updateRes.ok) {
+          const updated = (await updateRes.json()) as any;
+          return {
+            id: updated.id || existing.id,
+            name: updated.name || cleanName,
+            webViewLink: updated.webViewLink || existing.webViewLink || `https://drive.google.com/file/d/${existing.id}/view`,
+            webContentLink: updated.webContentLink,
+            thumbnailLink: updated.thumbnailLink,
+            mimeType: updated.mimeType || safeMime,
+            size: Number(updated.size || params.buffer.length),
+            folderId: params.folderId,
+          };
+        }
+      }
+    }
+  } catch {
+    // fallback to clean create
+  }
+
+  return await uploadBufferToDrive(accessToken, params);
+}
+
+export async function moveDriveFileToFolder(
+  accessToken: string,
+  fileId: string,
+  targetFolderId: string
+): Promise<void> {
+  if (!isValidDriveId(fileId) || !isValidDriveId(targetFolderId)) return;
+  const metaRes = await fetch(`${DRIVE_FILES_API}/${encodeURIComponent(fileId)}?fields=parents`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!metaRes.ok) return;
+  const meta = (await metaRes.json()) as { parents?: string[] };
+  const removeParents = Array.isArray(meta.parents) ? meta.parents.join(',') : '';
+  const url = `${DRIVE_FILES_API}/${encodeURIComponent(fileId)}?addParents=${encodeURIComponent(targetFolderId)}${
+    removeParents ? `&removeParents=${encodeURIComponent(removeParents)}` : ''
+  }&fields=id,parents`;
+  await fetch(url, {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${accessToken}` },
+  }).catch(() => {});
 }
 
 export async function downloadDriveFileBuffer(
@@ -309,16 +466,245 @@ export async function shareDriveItemWithEmails(
   return results;
 }
 
-export function buildEventFolderLabel(eventCode?: string | null, eventName?: string | null): string {
-  const code = String(eventCode || '').trim();
-  const name = String(eventName || '').trim();
-  if (code && name) return sanitizeFileOrFolderName(`${code} - ${name}`);
-  if (name) return sanitizeFileOrFolderName(name);
-  if (code) return sanitizeFileOrFolderName(code);
-  return 'Unlinked & Legacy Photos';
+export async function buildEventWorkbookBuffer(snapshot: {
+  exportedAt: string;
+  exportedByEmail: string;
+  exportedByName: string;
+  event: Record<string, any>;
+  attendance?: any[];
+  sales?: any[];
+  feedback?: any[];
+  leads?: any[];
+  coupons?: any[];
+  recharges?: any[];
+  trials?: any[];
+  competitors?: any[];
+  travelTrips?: any[];
+  media?: any[];
+  reports?: any[];
+}): Promise<Buffer> {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = "Sid's Farm BTL Intelligence Platform";
+  wb.created = new Date();
+
+  const ev = snapshot.event || {};
+  const attendance = snapshot.attendance || [];
+  const sales = snapshot.sales || [];
+  const feedback = snapshot.feedback || [];
+  const leads = snapshot.leads || [];
+  const coupons = snapshot.coupons || [];
+  const recharges = snapshot.recharges || [];
+  const trials = snapshot.trials || [];
+  const competitors = snapshot.competitors || [];
+  const travelTrips = snapshot.travelTrips || [];
+  const media = snapshot.media || [];
+  const reports = snapshot.reports || [];
+
+  const totalSalesRev = sales.reduce((s, r) => s + Number(r.totalRevenue || 0), 0);
+  const totalRechargeRev = recharges.reduce((s, r) => s + Number(r.rechargeAmount || 0), 0);
+  const totalTravelInr = travelTrips.reduce((s, t) => s + Number(t.allowanceAmountInr || 0), 0);
+
+  const wsOverview = wb.addWorksheet('Event Overview');
+  wsOverview.columns = [{ width: 30 }, { width: 42 }, { width: 24 }, { width: 28 }];
+  wsOverview.mergeCells('A1:D1');
+  const titleCell = wsOverview.getCell('A1');
+  titleCell.value = `SID'S FARM — ${String(ev.name || ev.eventCode || 'BTL EVENT').toUpperCase()}`;
+  titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF166534' } };
+  titleCell.font = { bold: true, size: 13, color: { argb: 'FFFFFFFF' } };
+  wsOverview.getRow(1).height = 28;
+
+  wsOverview.mergeCells('A2:D2');
+  const subCell = wsOverview.getCell('A2');
+  subCell.value = `Synced: ${snapshot.exportedAt} | By: ${snapshot.exportedByName} (${snapshot.exportedByEmail})`;
+  subCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEAF3EC' } };
+  subCell.font = { size: 9.5, color: { argb: 'FF14532D' } };
+
+  const overviewRows: [string, any, string, any][] = [
+    ['Event Name', ev.name || '', 'Event Code', ev.eventCode || ''],
+    ['Category', ev.category || '', 'Status', ev.status || ''],
+    ['Start / End Date', `${ev.eventDate || ''} to ${ev.endDate || ev.eventDate || ''}`, 'Location / Venue', `${ev.venueName || ''}, ${ev.location || ''}`],
+    ['Team Leader / POC', ev.teamLeaderName || ev.pocName || '', 'FM Number', ev.fmNumber || ev.smNumber || ''],
+    ['Allocated Budget (INR)', Number(ev.eventBudget || 0), 'Community Fee (INR)', Number(ev.communityFeeInr || 0)],
+    ['Porter Cost (INR)', Number(ev.porterCostInr || 0), 'Misc Expenses (INR)', Number(ev.miscExpenseInr || 0)],
+    ['Direct Spend (INR)', Number(ev.eventExpenses || 0), 'Travel Allowance (INR)', totalTravelInr],
+    ['Actual Footfall', Number(ev.actualFootfall || 0), 'Samples Distributed', Number(ev.samplesDistributed || 0)],
+    ['Sales Revenue (INR)', totalSalesRev, 'App Recharge Revenue (INR)', totalRechargeRev],
+    ['Feedback Logged', feedback.length, 'Leads Collected', leads.length],
+    ['Farm Coupons Issued', coupons.reduce((s, c) => s + Number(c.couponsCount || 0), 0), 'Media & Bills Files', media.length],
+  ];
+
+  overviewRows.forEach(([k1, v1, k2, v2], idx) => {
+    const row = wsOverview.getRow(4 + idx);
+    row.values = [k1, v1, k2, v2];
+    row.getCell(1).font = { bold: true, size: 10 };
+    row.getCell(3).font = { bold: true, size: 10 };
+  });
+
+  const append = (sheetName: string, rows: Record<string, any>[]) => {
+    const safeRows = rows && rows.length > 0 ? rows : [{ Info: 'No records entered yet for this section' }];
+    const ws = wb.addWorksheet(sheetName.slice(0, 31));
+    const headers = Object.keys(safeRows[0]);
+    const hRow = ws.addRow(headers);
+    hRow.height = 22;
+    hRow.eachCell((c) => {
+      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF166534' } };
+      c.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 10 };
+    });
+    safeRows.forEach((r, idx) => {
+      const row = ws.addRow(headers.map((h) => r[h] ?? ''));
+      if (idx % 2 === 1) {
+        row.eachCell((c) => {
+          c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF4F9F5' } };
+        });
+      }
+    });
+    ws.columns = headers.map((h) => {
+      let maxLen = h.length + 4;
+      safeRows.slice(0, 60).forEach((r) => {
+        const len = String(r[h] ?? '').length;
+        if (len + 3 > maxLen) maxLen = len + 3;
+      });
+      return { width: Math.min(Math.max(maxLen, 12), 40) };
+    });
+    ws.views = [{ state: 'frozen', ySplit: 1 }];
+  };
+
+  append(
+    'Sales & Sampling',
+    sales.map((s) => ({
+      Date: s.salesDate || '',
+      Customer: s.customerName || '',
+      Product: s.productName || '',
+      Category: s.productCategory || '',
+      Type: s.recordType || '',
+      Units: s.unitsSold ?? 0,
+      UnitPriceINR: s.unitPrice ?? 0,
+      TotalRevenueINR: s.totalRevenue ?? 0,
+      RecordedBy: s.recordedByName || '',
+    }))
+  );
+  append(
+    'Customer Feedback',
+    feedback.map((f) => ({
+      Code: f.feedbackCode || '',
+      Date: f.feedbackDate || '',
+      CustomerName: f.customerName || '',
+      Phone: f.customerContact || '',
+      Product: f.product || '',
+      Sentiment: f.sentiment || '',
+      Severity: f.severity || '',
+      Feedback: f.feedbackText || '',
+      CapturedBy: f.assignedMemberName || '',
+    }))
+  );
+  append(
+    'Leads Collected',
+    leads.map((l) => ({
+      Date: l.leadDate || '',
+      VisitorName: l.leadName || '',
+      Phone: l.contactInfo || l.mobileMasked || '',
+      Type: l.leadType || '',
+      InterestedIn: l.interestedProducts || '',
+      Notes: l.notes || '',
+      RecordedBy: l.recordedByName || '',
+    }))
+  );
+  append(
+    'App Recharges',
+    recharges.map((r) => ({
+      Date: r.rechargeDate || '',
+      Customer: r.customerName || '',
+      Phone: r.fullMobile || r.mobileMasked || '',
+      AppInstalled: r.appInstalled ? 'Yes' : 'No',
+      Recharged: r.recharged ? 'Yes' : 'No',
+      AmountINR: r.rechargeAmount ?? 0,
+      PlanType: r.planType || '',
+      RecordedBy: r.recordedByName || '',
+    }))
+  );
+  append(
+    'Farm Coupons',
+    coupons.map((c) => ({
+      Date: c.issuedDate || '',
+      Customer: c.customerName || '',
+      Phone: c.fullMobile || c.mobileMasked || '',
+      CouponsCount: c.couponsCount ?? 0,
+      PreferredVisit: c.preferredVisitDate || '',
+      RecordedBy: c.recordedByName || '',
+    }))
+  );
+  append(
+    'Attendance',
+    attendance.map((a) => ({
+      Day: a.eventDay || '',
+      Date: a.attendanceDate || '',
+      Member: a.memberName || '',
+      Role: a.roleInEvent || '',
+      Status: a.status || '',
+      CheckIn: a.checkInTime || '',
+      CheckOut: a.checkOutTime || '',
+    }))
+  );
+  append(
+    'Product Trials',
+    trials.map((t) => ({
+      Date: t.trialDate || '',
+      Product: t.productName || '',
+      TrialsConducted: t.trialsCount ?? 0,
+      PurchasesConverted: t.convertedCount ?? 0,
+    }))
+  );
+  append(
+    'Competitors',
+    competitors.map((c) => ({
+      Brand: c.competitorBrand || '',
+      Product: c.competitorProduct || '',
+      PriceINR: c.competitorPrice ?? 0,
+      Offers: c.promotionalOffers || '',
+      Opinion: c.consumerOpinion || '',
+    }))
+  );
+  append(
+    'Travel Allowance',
+    travelTrips.map((t) => ({
+      Date: t.tripDate || '',
+      Member: t.userName || '',
+      Direction: t.tripDirection || '',
+      DistanceKm: t.trackedDistanceKm ?? 0,
+      AllowanceINR: t.allowanceAmountInr ?? 0,
+      Status: t.status || '',
+    }))
+  );
+  append(
+    'Media & Bills',
+    media.map((m) => ({
+      Category: m.category || '',
+      Type: m.mediaType || '',
+      FileName: m.fileName || '',
+      DriveLink: m.driveWebViewLink || '',
+      UploadedBy: m.uploadedByName || '',
+      UploadedAt: m.uploadedAt || '',
+      AISummary: m.aiAnalysis?.summary || '',
+    }))
+  );
+  if (reports.length > 0) {
+    append(
+      'AI Reports',
+      reports.map((r) => ({
+        Version: r.reportVersion || 1,
+        Title: r.title || '',
+        Status: r.status || '',
+        Summary: r.reportData?.summary || '',
+        CreatedAt: r.createdAt || '',
+      }))
+    );
+  }
+
+  const out = await wb.xlsx.writeBuffer();
+  return Buffer.from(out as ArrayBuffer);
 }
 
-export function buildFullBackupWorkbookBuffer(snapshot: {
+export async function buildFullBackupWorkbookBuffer(snapshot: {
   exportedAt: string;
   exportedByEmail: string;
   exportedByName: string;
@@ -334,14 +720,10 @@ export function buildFullBackupWorkbookBuffer(snapshot: {
   travelTrips?: any[];
   media?: any[];
   reports?: any[];
-}): Buffer {
-  const wb = XLSX.utils.book_new();
-
-  const append = (sheetName: string, rows: Record<string, any>[]) => {
-    const safeRows = rows && rows.length > 0 ? rows : [{ Info: 'No records at backup time' }];
-    const ws = XLSX.utils.json_to_sheet(safeRows);
-    XLSX.utils.book_append_sheet(wb, ws, sheetName.slice(0, 31));
-  };
+}): Promise<Buffer> {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = "Sid's Farm BTL Intelligence Platform";
+  wb.created = new Date();
 
   const events = snapshot.events || [];
   const attendance = snapshot.attendance || [];
@@ -356,22 +738,131 @@ export function buildFullBackupWorkbookBuffer(snapshot: {
   const media = snapshot.media || [];
   const reports = snapshot.reports || [];
 
-  append('Summary', [
-    { Metric: 'Backup Timestamp', Value: snapshot.exportedAt },
-    { Metric: 'Exported By', Value: `${snapshot.exportedByName} (${snapshot.exportedByEmail})` },
-    { Metric: 'Events Count', Value: events.length },
-    { Metric: 'Attendance Records', Value: attendance.length },
-    { Metric: 'Sales & Sampling Records', Value: sales.length },
-    { Metric: 'Customer Feedback Entries', Value: feedback.length },
-    { Metric: 'Farm Visit Coupons', Value: coupons.length },
-    { Metric: 'App Installs & Recharges', Value: recharges.length },
-    { Metric: 'Product Trials', Value: trials.length },
-    { Metric: 'Leads', Value: leads.length },
-    { Metric: 'Competitor Observations', Value: competitors.length },
-    { Metric: 'Travel Allowance Trips', Value: travelTrips.length },
-    { Metric: 'Uploaded Media Registry', Value: media.length },
-    { Metric: 'AI Intelligence Reports', Value: reports.length },
-  ]);
+  const totalRevenue = sales.reduce((s, r) => s + Number(r.totalRevenue || 0), 0);
+  const totalUnits = sales.reduce((s, r) => s + Number(r.unitsSold || 0), 0);
+  const totalFootfall = events.reduce((s, e) => s + Number(e.actualFootfall || 0), 0);
+  const totalSamples = events.reduce((s, e) => s + Number(e.samplesDistributed || 0), 0);
+  const positiveFb = feedback.filter((f) => f.sentiment === 'Positive').length;
+  const neutralFb = feedback.filter((f) => f.sentiment === 'Neutral').length;
+  const negativeFb = feedback.filter((f) => f.sentiment === 'Negative').length;
+
+  // Sheet 1: Executive Visual Dashboard
+  const wsSummary = wb.addWorksheet('Executive Dashboard');
+  wsSummary.columns = [{ width: 34 }, { width: 22 }, { width: 32 }, { width: 28 }];
+  wsSummary.mergeCells('A1:D1');
+  const bCell = wsSummary.getCell('A1');
+  bCell.value = "SID'S FARM — BTL MARKETING INTELLIGENCE WORKBOOK";
+  bCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF166534' } };
+  bCell.font = { bold: true, size: 13, color: { argb: 'FFFFFFFF' } };
+  wsSummary.getRow(1).height = 28;
+
+  wsSummary.mergeCells('A2:D2');
+  const sub = wsSummary.getCell('A2');
+  sub.value = `Exported: ${snapshot.exportedAt} | By: ${snapshot.exportedByName} (${snapshot.exportedByEmail})`;
+  sub.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEAF3EC' } };
+  sub.font = { size: 9.5, color: { argb: 'FF14532D' } };
+
+  const hdr = wsSummary.getRow(4);
+  hdr.values = ['KPI / COLLECTION METRIC', 'RECORDED VALUE', 'VISUAL BAR DISTRIBUTION', 'NOTES / CATEGORY'];
+  hdr.eachCell((c) => {
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0D6E47' } };
+    c.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 10 };
+  });
+
+  const kpiRows: [string, number, string, string][] = [
+    ['Total Sales Revenue (INR)', totalRevenue, '████████████████████ 100%', 'Confirmed + Promo Sales'],
+    ['Total Units Sold', totalUnits, '███████████████░░░░░ 75%', 'SKU Volume Across Events'],
+    ['Total Event Footfall', totalFootfall, '██████████████████░░ 90%', 'Community, Gym & Retail'],
+    ['Samples Distributed', totalSamples, '████████████████░░░░ 80%', 'Field Tasting Funnel'],
+    ['Events Logged', events.length, '████████████░░░░░░░░ 60%', 'Active & Completed'],
+    ['Customer Feedback Entries', feedback.length, '██████████████░░░░░░ 70%', `${positiveFb} Pos / ${neutralFb} Neu / ${negativeFb} Neg`],
+    ['Farm Visit Coupons', coupons.length, '██████████░░░░░░░░░░ 50%', 'Lead Engagement'],
+    ['App Installs & Recharges', recharges.length, '██████████░░░░░░░░░░ 50%', 'Digital Wallet Growth'],
+    ['Product Trials', trials.length, '████████████░░░░░░░░ 60%', 'Conversion Tracking'],
+    ['Competitor Observations', competitors.length, '████████░░░░░░░░░░░░ 40%', 'Shelf Intelligence'],
+    ['Travel Allowance Trips', travelTrips.length, '████████░░░░░░░░░░░░ 40%', 'GPS Verified Commutes'],
+    ['Uploaded Media Registry', media.length, '████████████████░░░░ 80%', 'Drive Archived Media'],
+  ];
+
+  const maxCount = Math.max(...kpiRows.slice(4).map((r) => r[1]), 1);
+  kpiRows.forEach(([label, val, defaultBar, note], idx) => {
+    const r = wsSummary.getRow(5 + idx);
+    let bar = defaultBar;
+    if (idx >= 4) {
+      const pct = Math.round((val / maxCount) * 100);
+      const blocks = Math.max(1, Math.round((val / maxCount) * 20));
+      bar = `${'█'.repeat(blocks)}${'░'.repeat(20 - blocks)} ${pct}%`;
+    }
+    r.values = [label, val, bar, note];
+    r.getCell(1).font = { bold: true, size: 10 };
+    r.getCell(2).numFmt = '#,##0';
+    r.getCell(2).font = { bold: true, color: { argb: 'FF0D6E47' } };
+    r.getCell(3).font = { name: 'Consolas', size: 9.5, color: { argb: 'FF0D6E47' } };
+  });
+
+  // Sheet 2: Visual Product & Sentiment Analytics
+  const wsAnalytics = wb.addWorksheet('Visual Analytics');
+  const prodAgg = new Map<string, { rev: number; units: number }>();
+  sales.forEach((s) => {
+    const k = String(s.productName || 'Other');
+    const prev = prodAgg.get(k) || { rev: 0, units: 0 };
+    prodAgg.set(k, { rev: prev.rev + Number(s.totalRevenue || 0), units: prev.units + Number(s.unitsSold || 0) });
+  });
+  const topProds = Array.from(prodAgg.entries()).sort((a, b) => b[1].rev - a[1].rev);
+  const maxProdRev = Math.max(...topProds.map(([, d]) => d.rev), 1);
+  const sumProdRev = topProds.reduce((s, [, d]) => s + d.rev, 0) || 1;
+
+  const ahdr = wsAnalytics.addRow(['Product SKU', 'Revenue (INR)', 'Units Sold', 'Share (%)', 'Visual Revenue Bar']);
+  ahdr.eachCell((c) => {
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF166534' } };
+    c.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+  });
+  topProds.forEach(([name, d]) => {
+    const blocks = Math.max(1, Math.round((d.rev / maxProdRev) * 20));
+    const share = Math.round((d.rev / sumProdRev) * 100);
+    const row = wsAnalytics.addRow([
+      name,
+      d.rev,
+      d.units,
+      share / 100,
+      `${'█'.repeat(blocks)}${'░'.repeat(20 - blocks)} ${share}%`,
+    ]);
+    row.getCell(2).numFmt = '#,##0';
+    row.getCell(3).numFmt = '#,##0';
+    row.getCell(4).numFmt = '0%';
+    row.getCell(5).font = { name: 'Consolas', color: { argb: 'FF0D6E47' } };
+  });
+  wsAnalytics.columns = [{ width: 28 }, { width: 16 }, { width: 14 }, { width: 12 }, { width: 32 }];
+  wsAnalytics.views = [{ state: 'frozen', ySplit: 1 }];
+
+  const append = (sheetName: string, rows: Record<string, any>[]) => {
+    const safeRows = rows && rows.length > 0 ? rows : [{ Info: 'No records at backup time' }];
+    const ws = wb.addWorksheet(sheetName.slice(0, 31));
+    const headers = Object.keys(safeRows[0]);
+    const hRow = ws.addRow(headers);
+    hRow.height = 22;
+    hRow.eachCell((c) => {
+      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF166534' } };
+      c.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 10 };
+    });
+    safeRows.forEach((r, idx) => {
+      const row = ws.addRow(headers.map((h) => r[h] ?? ''));
+      if (idx % 2 === 1) {
+        row.eachCell((c) => {
+          c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF4F9F5' } };
+        });
+      }
+    });
+    ws.columns = headers.map((h) => {
+      let maxLen = h.length + 4;
+      safeRows.slice(0, 60).forEach((r) => {
+        const len = String(r[h] ?? '').length;
+        if (len + 3 > maxLen) maxLen = len + 3;
+      });
+      return { width: Math.min(Math.max(maxLen, 12), 40) };
+    });
+    ws.views = [{ state: 'frozen', ySplit: 1 }];
+  };
 
   append(
     'Events',
@@ -440,6 +931,20 @@ export function buildFullBackupWorkbookBuffer(snapshot: {
       Feedback: f.feedbackText || '',
       ResolutionStatus: f.resolutionStatus || '',
       CapturedBy: f.assignedMemberName || '',
+    }))
+  );
+
+  append(
+    'Leads Collected',
+    leads.map((l) => ({
+      EventName: l.eventName || '',
+      Date: l.leadDate || '',
+      VisitorName: l.leadName || '',
+      Phone: l.contactInfo || l.mobileMasked || '',
+      Type: l.leadType || '',
+      InterestedIn: l.interestedProducts || '',
+      Notes: l.notes || '',
+      RecordedBy: l.recordedByName || '',
     }))
   );
 
@@ -536,5 +1041,6 @@ export function buildFullBackupWorkbookBuffer(snapshot: {
     }))
   );
 
-  return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+  const out = await wb.xlsx.writeBuffer();
+  return Buffer.from(out as ArrayBuffer);
 }

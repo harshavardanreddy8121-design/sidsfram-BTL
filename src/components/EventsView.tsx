@@ -13,25 +13,32 @@ import {
   Cloud,
   Copy,
   ExternalLink,
+  FileSpreadsheet,
   FileText,
+  IndianRupee,
   Mail,
   MapPin,
   MessageSquare,
   Phone,
   Plus,
+  Receipt,
   Search,
   ShoppingBag,
   Smartphone,
   Sparkles,
   Ticket,
   Trash2,
+  Truck,
   Upload,
   UserCheck,
+  UserPlus,
   X,
 } from 'lucide-react';
 import { apiFetch, downloadReportPdf } from '../lib/api';
-import { compressImageFile } from '../lib/exportUtils';
-import { getGoogleWorkspaceAccessToken } from '../lib/firebase';
+import { exportRowsToExcel } from '../lib/exportUtils';
+import { exportReportToGoogleSheetsWithCharts, GoogleSheetExportResult } from '../lib/googleSheetsExport';
+import { ensureGmailAccessToken } from '../lib/firebase';
+import { uploadMediaFilesWithAutoDrive } from '../lib/mediaUpload';
 import {
   addEventTeamMemberFs,
   analyzeMediaItemFs,
@@ -41,6 +48,7 @@ import {
   createEventFs,
   createFarmVisitCouponFs,
   createFeedbackFs,
+  createLeadFs,
   createSaleFs,
   deleteEventFs,
   dispatchReportEmailFs,
@@ -52,8 +60,8 @@ import {
   saveAttendanceFs,
   saveUploadedMediaFs,
   SelectableTeamMember,
+  syncEventDataToDriveFs,
   updateEventStatusOrDetailsFs,
-  withExponentialBackoff,
 } from '../lib/firestoreStore';
 import { getTodayIsoLocal } from '../lib/weekUtils';
 import { SIDS_FARM_PRODUCTS } from '../data/sidsFarmCatalog';
@@ -480,6 +488,7 @@ export const EventsListView: React.FC<{
                     <th className="py-3 px-4 font-medium">Weekend (Fri–Sun)</th>
                     <th className="py-3 px-4 font-medium text-right">Footfall</th>
                     <th className="py-3 px-4 font-medium text-right">Samples</th>
+                    {canManageEvents && <th className="py-3 px-4 font-medium text-right">Spend / Budget</th>}
                     <th className="py-3 px-4 font-medium">Status</th>
                     <th className="py-3 px-4 font-medium">Report</th>
                     <th className="py-3 px-4 font-medium text-right">Actions</th>
@@ -515,6 +524,18 @@ export const EventsListView: React.FC<{
                       </td>
                       <td className="py-3 px-4 font-mono tabular-nums text-right text-[#0C1C12] dark:text-[#ECFDF4]">{ev.actualFootfall}</td>
                       <td className="py-3 px-4 font-mono tabular-nums text-right text-[#0C1C12] dark:text-[#ECFDF4]">{ev.samplesDistributed}</td>
+                      {canManageEvents && (
+                        <td className="py-3 px-4 font-mono tabular-nums text-right whitespace-nowrap">
+                          <div className="text-[#0C1C12] dark:text-[#ECFDF4] font-semibold">
+                            INR {Number(ev.eventExpenses || 0).toLocaleString('en-IN')}
+                          </div>
+                          {Number(ev.eventBudget || 0) > 0 && (
+                            <div className="text-[10px] text-[#617869] dark:text-[#7C9887]">
+                              of INR {Number(ev.eventBudget).toLocaleString('en-IN')}
+                            </div>
+                          )}
+                        </td>
+                      )}
                       <td className="py-3 px-4 font-medium">
                         <span
                           className={
@@ -607,6 +628,7 @@ export const CreateEventView: React.FC<{
     teamLeaderName: defaultLeaderName,
     samplesDistributed: 0,
     eventBudget: 0,
+    communityFeeInr: 0,
     objectives: '',
     description: '',
     status: 'PLANNED',
@@ -765,6 +787,8 @@ export const CreateEventView: React.FC<{
           location: '',
           fmNumber: '',
           venueName: '',
+          eventBudget: 0,
+          communityFeeInr: 0,
           objectives: '',
           description: '',
         }));
@@ -1095,6 +1119,60 @@ export const CreateEventView: React.FC<{
         </div>
       </div>
 
+      {/* Executive Budget & Community Venue Booking Payment */}
+      <div className="pt-5 border-t border-[#D7E2D8] dark:border-[#1F3528] space-y-3 text-xs">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h3 className="font-display text-sm font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
+              Event Budget &amp; Community Booking Payment
+            </h3>
+            <p className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">
+              Enter allocated budget, fee paid to the community/society, and attach payment slip before launch.
+            </p>
+          </div>
+          {(form.eventBudget > 0 || form.communityFeeInr > 0) && (
+            <span className="font-mono text-[11px] font-semibold text-[#0D6E47] dark:text-[#34D399] tabular-nums">
+              {form.eventBudget > 0
+                ? `Remaining: INR ${Math.max(0, form.eventBudget - form.communityFeeInr).toLocaleString('en-IN')}`
+                : `Advance: INR ${form.communityFeeInr.toLocaleString('en-IN')}`}
+            </span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1.5">
+              Allocated Event Budget (INR)
+            </label>
+            <input
+              type="number"
+              min={0}
+              value={form.eventBudget}
+              onChange={(e) => setForm({ ...form, eventBudget: Math.max(0, Number(e.target.value || 0)) })}
+              placeholder="e.g., 20000"
+              className="w-full min-h-[40px] px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] font-mono tabular-nums focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
+            />
+          </div>
+
+          <div>
+            <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1.5">
+              Community / Venue Fee (INR)
+            </label>
+            <input
+              type="number"
+              min={0}
+              value={form.communityFeeInr}
+              onChange={(e) => setForm({ ...form, communityFeeInr: Math.max(0, Number(e.target.value || 0)) })}
+              placeholder="Amount for venue/community"
+              className="w-full min-h-[40px] px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] font-mono tabular-nums focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
+            />
+          </div>
+        </div>
+        <p className="text-xs text-[#52796F] dark:text-[#94A3B8] italic mt-1.5">
+          Note: Payment slips and closing expense bills are uploaded at the time of closing the event.
+        </p>
+      </div>
+
       {/* Collapsible Optional Details */}
       <div className="pt-4 border-t border-[#D7E2D8] dark:border-[#1F3528]">
         <button
@@ -1103,7 +1181,7 @@ export const CreateEventView: React.FC<{
           className="flex items-center gap-1.5 text-xs font-medium text-[#0D6E47] dark:text-[#34D399] hover:underline cursor-pointer"
         >
           {showAdvanced ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-          {showAdvanced ? 'Hide optional venue, products & budget' : 'Add optional venue, products & budget'}
+          {showAdvanced ? 'Hide optional venue, products & timing' : 'Add optional venue, products & timing'}
         </button>
 
         {showAdvanced && (
@@ -1146,7 +1224,7 @@ export const CreateEventView: React.FC<{
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
                 <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Target Audience</label>
                 <input
@@ -1162,17 +1240,7 @@ export const CreateEventView: React.FC<{
                   type="number"
                   min={0}
                   value={form.samplesDistributed}
-                  onChange={(e) => setForm({ ...form, samplesDistributed: Number(e.target.value) })}
-                  className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] font-mono tabular-nums focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Event Budget (INR)</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={form.eventBudget}
-                  onChange={(e) => setForm({ ...form, eventBudget: Number(e.target.value) })}
+                  onChange={(e) => setForm({ ...form, samplesDistributed: Math.max(0, Number(e.target.value || 0)) })}
                   className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] font-mono tabular-nums focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                 />
               </div>
@@ -1260,13 +1328,30 @@ export const EventDetailsView: React.FC<{
   onBack: () => void;
 }> = ({ currentUser, eventId, onBack }) => {
   const [bundle, setBundle] = useState<any>(null);
-  const [tab, setTab] = useState<'overview' | 'feedback' | 'sales' | 'media' | 'competitors' | 'report'>('overview');
+  const [tab, setTab] = useState<'overview' | 'feedback' | 'sales' | 'leads' | 'media' | 'competitors' | 'settlement' | 'report'>('overview');
   const [activeDay, setActiveDay] = useState<WeekendDay>('Friday');
   const [loading, setLoading] = useState(true);
   const [runningReport, setRunningReport] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmSendReportId, setConfirmSendReportId] = useState<string | null>(null);
+  const [showClosingModal, setShowClosingModal] = useState(false);
+  const [closeAutoReport, setCloseAutoReport] = useState(true);
+  const [savingExpense, setSavingExpense] = useState(false);
+  const [uploadingCommunitySlip, setUploadingCommunitySlip] = useState(false);
+  const [uploadingClosingSlips, setUploadingClosingSlips] = useState(false);
+  const [expenseForm, setExpenseForm] = useState({
+    eventBudget: 0,
+    communityFeeInr: 0,
+    communitySlipUrl: '',
+    communitySlipName: '',
+    porterCostInr: 0,
+    miscExpenseInr: 0,
+    expenseNotes: '',
+    closingSlipUrls: [] as string[],
+    actualFootfall: 0,
+    samplesDistributed: 0,
+  });
 
   // Attendance drafts keyed by `${day}::${memberName}`
   const [attDrafts, setAttDrafts] = useState<
@@ -1347,6 +1432,17 @@ export const EventDetailsView: React.FC<{
   });
   const [savingRecharge, setSavingRecharge] = useState(false);
 
+  // Inline Collecting Lead form
+  const [showLeadForm, setShowLeadForm] = useState(false);
+  const [leadForm, setLeadForm] = useState({
+    leadName: '',
+    mobileNumber: '',
+    leadType: 'Stall Walk-In Lead',
+    interestedProducts: SIDS_PRODUCTS[0].name,
+    notes: '',
+  });
+  const [savingLead, setSavingLead] = useState(false);
+
   // Inline Media Tab form
   const [tabMediaCategory, setTabMediaCategory] = useState('Stall Photo');
   const [tabMediaDay, setTabMediaDay] = useState<string>('Friday');
@@ -1367,6 +1463,11 @@ export const EventDetailsView: React.FC<{
     consumerOpinion: '',
   });
   const [savingComp, setSavingComp] = useState(false);
+  const [eventSheetResult, setEventSheetResult] = useState<GoogleSheetExportResult | null>(null);
+  const [exportingEventSheet, setExportingEventSheet] = useState(false);
+  const [syncingEventDrive, setSyncingEventDrive] = useState(false);
+  const [eventDriveLinks, setEventDriveLinks] = useState<{ folderUrl?: string | null; sheetUrl?: string | null } | null>(null);
+  const [mailFallbackInfo, setMailFallbackInfo] = useState<{ mailtoHref: string; message: string } | null>(null);
 
   const loadDetails = async () => {
     setLoading(true);
@@ -1378,6 +1479,27 @@ export const EventDetailsView: React.FC<{
         return;
       }
       setBundle(res);
+      if (res.event) {
+        const legacyUnallocated = Math.max(
+          0,
+          Number(res.event.eventExpenses || 0) -
+            (Number(res.event.communityFeeInr || 0) +
+              Number(res.event.porterCostInr || 0) +
+              Number(res.event.miscExpenseInr || 0))
+        );
+        setExpenseForm({
+          eventBudget: Number(res.event.eventBudget || 0),
+          communityFeeInr: Number(res.event.communityFeeInr || 0),
+          communitySlipUrl: String(res.event.communitySlipUrl || ''),
+          communitySlipName: String(res.event.communitySlipName || ''),
+          porterCostInr: Number(res.event.porterCostInr || 0),
+          miscExpenseInr: Number(res.event.miscExpenseInr || 0) + legacyUnallocated,
+          expenseNotes: String(res.event.expenseNotes || ''),
+          closingSlipUrls: Array.isArray(res.event.closingSlipUrls) ? res.event.closingSlipUrls : [],
+          actualFootfall: Number(res.event.actualFootfall || 0),
+          samplesDistributed: Number(res.event.samplesDistributed || 0),
+        });
+      }
       const days: string[] =
         Array.isArray(res.event?.weekendDays) && res.event.weekendDays.length > 0
           ? res.event.weekendDays
@@ -1412,18 +1534,145 @@ export const EventDetailsView: React.FC<{
     }
   }, [eventId]);
 
-  const handleMarkCompletedAndReport = async () => {
-    setRunningReport(true);
-    setStatusMsg('Generating AI intelligence report...');
+  const uploadSettlementFile = async (file: File, slipCategory: string) => {
+    if (!bundle) throw new Error('Event not loaded');
+    const res = await uploadMediaFilesWithAutoDrive([file], {
+      eventName: bundle.event.name,
+      eventCode: bundle.event.eventCode || '',
+      eventCategory: bundle.event.category,
+      venueName: bundle.event.venueName || bundle.event.location,
+      category: slipCategory,
+      mediaSubfolder: 'bills',
+      runAiAnalysis: false,
+      syncToDrive: true,
+    });
+    const first = res.files?.[0];
+    if (!first?.fileUrl) throw new Error('Slip upload did not return a URL.');
+    if (res.driveEventFolderLink) {
+      setEventDriveLinks((prev) => ({ ...prev, folderUrl: res.driveEventFolderLink }));
+    }
+    return {
+      url: first.driveWebViewLink || first.fileUrl,
+      name: first.fileName || file.name,
+      driveSynced: Boolean(first.driveFileId),
+      driveWarning: res.driveWarnings[0] || null,
+    };
+  };
+
+  const handleUploadEventCommunitySlip = async (file: File | undefined) => {
+    if (!file) return;
+    setUploadingCommunitySlip(true);
     setError(null);
     try {
-      await updateEventStatusOrDetailsFs(eventId, currentUser, { status: 'COMPLETED', autoTriggerReport: true });
+      const res = await uploadSettlementFile(file, 'Community Payment Slip');
+      setExpenseForm((p) => ({ ...p, communitySlipUrl: res.url, communitySlipName: res.name }));
+      setStatusMsg(
+        res.driveSynced
+          ? `Community payment slip uploaded straight to Google Drive (${bundle?.event.name} / Bills & Receipts). Save expense draft or close event to store.`
+          : `Community payment slip attached locally${res.driveWarning ? ` (${res.driveWarning})` : ''}. Save expense draft or close event to store.`
+      );
+    } catch (err: any) {
+      setError(err?.message || 'Failed to upload community payment slip.');
+    } finally {
+      setUploadingCommunitySlip(false);
+    }
+  };
+
+  const handleUploadClosingSlips = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    setUploadingClosingSlips(true);
+    setError(null);
+    try {
+      const selected = Array.from(fileList).slice(0, 5);
+      const res = await uploadMediaFilesWithAutoDrive(selected, {
+        eventName: bundle?.event.name || 'BTL Event',
+        eventCode: bundle?.event.eventCode || '',
+        eventCategory: bundle?.event.category || '',
+        venueName: bundle?.event.venueName || bundle?.event.location || '',
+        category: 'Porter & Event Closing Slip',
+        mediaSubfolder: 'bills',
+        runAiAnalysis: false,
+        syncToDrive: true,
+      });
+      const newUrls = (res.files || []).map((f) => f.driveWebViewLink || f.fileUrl).filter(Boolean);
+      if (res.driveEventFolderLink) {
+        setEventDriveLinks((prev) => ({ ...prev, folderUrl: res.driveEventFolderLink }));
+      }
+      setExpenseForm((p) => ({
+        ...p,
+        closingSlipUrls: [...p.closingSlipUrls, ...newUrls].slice(0, 10),
+      }));
+      setStatusMsg(
+        res.driveSyncedCount > 0
+          ? `Attached ${newUrls.length} closing receipt(s) and saved directly to Google Drive (${bundle?.event.name} / Bills & Receipts).`
+          : `Attached ${newUrls.length} closing receipt(s)${res.driveWarnings[0] ? ` (${res.driveWarnings[0]})` : ''}.`
+      );
+    } catch (err: any) {
+      setError(err?.message || 'Failed to upload closing slips.');
+    } finally {
+      setUploadingClosingSlips(false);
+    }
+  };
+
+  const handleSaveExpenseDraft = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!bundle) return;
+    setSavingExpense(true);
+    setError(null);
+    setStatusMsg(null);
+    try {
+      await updateEventStatusOrDetailsFs(eventId, currentUser, {
+        eventBudget: expenseForm.eventBudget,
+        communityFeeInr: expenseForm.communityFeeInr,
+        communitySlipUrl: expenseForm.communitySlipUrl || null,
+        communitySlipName: expenseForm.communitySlipName || null,
+        porterCostInr: expenseForm.porterCostInr,
+        miscExpenseInr: expenseForm.miscExpenseInr,
+        expenseNotes: expenseForm.expenseNotes || null,
+        closingSlipUrls: expenseForm.closingSlipUrls,
+        actualFootfall: expenseForm.actualFootfall,
+        samplesDistributed: expenseForm.samplesDistributed,
+      });
       await loadDetails();
-      setTab('report');
-      setStatusMsg('Event marked COMPLETED and AI Intelligence Report generated.');
+      setStatusMsg('Event budget & itemized expense breakdown saved.');
+    } catch (err: any) {
+      setError(err?.message || 'Failed to save event expenses.');
+    } finally {
+      setSavingExpense(false);
+    }
+  };
+
+  const handleFinalizeClosing = async () => {
+    if (!bundle) return;
+    setRunningReport(true);
+    setStatusMsg(closeAutoReport ? 'Closing event, settling budget & generating AI report...' : 'Closing event & settling final budget...');
+    setError(null);
+    try {
+      await updateEventStatusOrDetailsFs(eventId, currentUser, {
+        eventBudget: expenseForm.eventBudget,
+        communityFeeInr: expenseForm.communityFeeInr,
+        communitySlipUrl: expenseForm.communitySlipUrl || null,
+        communitySlipName: expenseForm.communitySlipName || null,
+        porterCostInr: expenseForm.porterCostInr,
+        miscExpenseInr: expenseForm.miscExpenseInr,
+        expenseNotes: expenseForm.expenseNotes || null,
+        closingSlipUrls: expenseForm.closingSlipUrls,
+        actualFootfall: expenseForm.actualFootfall,
+        samplesDistributed: expenseForm.samplesDistributed,
+        closeEvent: true,
+        autoTriggerReport: closeAutoReport,
+      });
+      setShowClosingModal(false);
+      await loadDetails();
+      setTab('settlement');
+      setStatusMsg(
+        closeAutoReport
+          ? 'Event closed with full expense settlement and AI Intelligence Report generated.'
+          : 'Event closed and final budget vs. spend summary saved.'
+      );
     } catch (err: any) {
       setStatusMsg(null);
-      setError(err.message || 'AI report generation failed.');
+      setError(err?.message || 'Failed to close event.');
       await loadDetails().catch(() => {});
     } finally {
       setRunningReport(false);
@@ -1446,22 +1695,60 @@ export const EventDetailsView: React.FC<{
     }
   };
 
+  const handleSyncEventToDrive = async () => {
+    setSyncingEventDrive(true);
+    setError(null);
+    setStatusMsg(null);
+    try {
+      const res = await syncEventDataToDriveFs(eventId, currentUser, { promptAuth: true });
+      if (res?.synced) {
+        setEventDriveLinks({ folderUrl: res.eventFolderLink, sheetUrl: res.xlsxLink });
+        setStatusMsg(
+          `All event data (${bundle?.event.name}) synced to Google Drive folder.`
+        );
+      } else {
+        setError('Google Drive sync could not complete without Google authorization.');
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Failed syncing event data to Google Drive.');
+    } finally {
+      setSyncingEventDrive(false);
+    }
+  };
+
   const handleSendEmailConfirmed = async (reportId: string) => {
     setConfirmSendReportId(null);
     setRunningReport(true);
     setError(null);
+    setMailFallbackInfo(null);
     try {
       const target = bundle?.reports?.find((r: any) => r.id === reportId);
       if (!target) throw new Error('Report not found.');
+
+      let authWarning: string | null = null;
+      try {
+        await ensureGmailAccessToken();
+      } catch (authErr: any) {
+        authWarning = authErr?.message || 'Gmail authorization unavailable right now.';
+      }
+
       const res = await dispatchReportEmailFs(target, currentUser);
       await loadDetails();
-      setStatusMsg(
-        res.sendResult?.success
-          ? `Leadership email delivered via ${res.sendResult.provider}.`
-          : res.sendResult?.error || 'Email logged.'
-      );
+
+      if (res.sendResult?.success) {
+        setStatusMsg(`Leadership email delivered via ${res.sendResult.provider}.`);
+      } else {
+        const recipientsList = Array.isArray(res.recipients) ? res.recipients : [];
+        const toAddress = recipientsList.join(',');
+        const subjectText = encodeURIComponent(String(target.emailSubject || `${bundle?.event?.name || 'BTL Event'} Intelligence Report`));
+        const bodyText = encodeURIComponent(String(target.emailBody || '').slice(0, 1800));
+        const mailtoHref = `mailto:${encodeURIComponent(toAddress)}?subject=${subjectText}&body=${bodyText}`;
+        const infoMsg = authWarning || res.sendResult?.error || 'Direct Gmail sending is waiting for authorization or configured recipients.';
+        setMailFallbackInfo({ mailtoHref, message: infoMsg });
+        setStatusMsg(infoMsg);
+      }
     } catch (err: any) {
-      setError(err.message);
+      setError(err?.message || 'Unable to process email dispatch.');
     } finally {
       setRunningReport(false);
     }
@@ -1587,45 +1874,21 @@ export const EventDetailsView: React.FC<{
     setError(null);
     setStatusMsg(null);
     try {
-      const BATCH_SIZE = 6;
-      const allUploaded: any[] = [];
-      const canAutoDrive = isUserFullTimerOrLeader(currentUser) && Boolean(getGoogleWorkspaceAccessToken());
-      let driveSyncedTotal = 0;
-
-      for (let i = 0; i < dayPhotoFiles.length; i += BATCH_SIZE) {
-        const chunk = dayPhotoFiles.slice(i, i + BATCH_SIZE);
-        const formData = new FormData();
-        formData.append('eventName', bundle.event.name);
-        formData.append('eventCode', bundle.event.eventCode || '');
-        formData.append('eventCategory', bundle.event.category);
-        formData.append('venueName', bundle.event.venueName || bundle.event.location);
-        formData.append('category', dayPhotoCategory);
-        formData.append('runAiAnalysis', 'true');
-        formData.append('syncToDrive', String(canAutoDrive));
-        for (const file of chunk) {
-          const compressed = await compressImageFile(file);
-          formData.append('files', compressed);
-        }
-        const uploaded = await withExponentialBackoff(
-          async () => {
-            return await apiFetch<{ files: any[]; driveSyncedCount?: number }>('/api/media/upload', {
-              method: 'POST',
-              body: formData,
-            });
-          },
-          {
-            maxRetries: 3,
-            initialDelayMs: 800,
-          }
-        );
-        allUploaded.push(...(uploaded.files || []));
-        driveSyncedTotal += Number(uploaded.driveSyncedCount || 0);
-      }
+      const uploaded = await uploadMediaFilesWithAutoDrive(dayPhotoFiles, {
+        eventName: bundle.event.name,
+        eventCode: bundle.event.eventCode || '',
+        eventCategory: bundle.event.category,
+        venueName: bundle.event.venueName || bundle.event.location,
+        category: dayPhotoCategory,
+        mediaSubfolder: 'photos',
+        runAiAnalysis: true,
+        syncToDrive: true,
+      });
 
       const savedItems = await saveUploadedMediaFs(
         currentUser,
         bundle.event,
-        allUploaded.map((f: any) => ({ ...f, eventDay: activeDay }))
+        uploaded.files.map((f) => ({ ...f, eventDay: activeDay }))
       );
 
       const pendingImages = savedItems.filter((item) => item.mediaType === 'image' && !item.aiAnalysis?.summary);
@@ -1635,9 +1898,17 @@ export const EventDetailsView: React.FC<{
         retryErrors = retryRes.errors;
       }
 
+      if (uploaded.driveEventFolderLink) {
+        setEventDriveLinks((prev) => ({ ...prev, folderUrl: uploaded.driveEventFolderLink }));
+      }
       setDayPhotoFiles([]);
       await loadDetails();
-      const driveNote = driveSyncedTotal > 0 ? ` (${driveSyncedTotal} backed up to Google Drive)` : '';
+      const driveNote =
+        uploaded.driveSyncedCount > 0
+          ? ` (${uploaded.driveSyncedCount} saved straight to Google Drive folder "${bundle.event.name}")`
+          : uploaded.driveWarnings[0]
+          ? ` (Drive note: ${uploaded.driveWarnings[0]})`
+          : '';
       if (retryErrors.length > 0) {
         setError(`${dayPhotoCategory} uploaded for ${activeDay}${driveNote}, but ${retryErrors.length} photo(s) failed AI analysis: ${retryErrors[0]}`);
       } else {
@@ -1775,6 +2046,35 @@ export const EventDetailsView: React.FC<{
     }
   };
 
+  const handleSaveInlineLead = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bundle || !leadForm.leadName.trim() || !leadForm.mobileNumber.trim()) return;
+    setSavingLead(true);
+    setError(null);
+    try {
+      await createLeadFs(currentUser, {
+        eventId: bundle.event.id,
+        leadName: leadForm.leadName.trim(),
+        mobileNumber: leadForm.mobileNumber.trim(),
+        contactInfo: leadForm.mobileNumber.trim(),
+        contactConsent: true,
+        leadType: leadForm.leadType,
+        interestedProducts: leadForm.interestedProducts,
+        notes: leadForm.notes.trim(),
+        location: bundle.event.location,
+        leadDate: getWeekendDatesMap(bundle.event.eventDate)[activeDay] || bundle.event.eventDate,
+      });
+      setLeadForm((p) => ({ ...p, leadName: '', mobileNumber: '', notes: '' }));
+      setShowLeadForm(false);
+      await loadDetails();
+      setStatusMsg('Lead captured for this event.');
+    } catch (err: any) {
+      setError(err?.message || 'Failed to save lead.');
+    } finally {
+      setSavingLead(false);
+    }
+  };
+
   const handleUploadTabMedia = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!bundle || tabMediaFiles.length === 0) return;
@@ -1782,62 +2082,49 @@ export const EventDetailsView: React.FC<{
     setError(null);
     setStatusMsg(null);
     try {
-      const BATCH_SIZE = 6;
-      const allUploaded: any[] = [];
-      const canAutoDrive = isUserFullTimerOrLeader(currentUser) && Boolean(getGoogleWorkspaceAccessToken());
-      let driveSyncedTotal = 0;
-
-      for (let i = 0; i < tabMediaFiles.length; i += BATCH_SIZE) {
-        const chunk = tabMediaFiles.slice(i, i + BATCH_SIZE);
-        const formData = new FormData();
-        formData.append('eventName', bundle.event.name);
-        formData.append('eventCode', bundle.event.eventCode || '');
-        formData.append('eventCategory', bundle.event.category);
-        formData.append('venueName', bundle.event.venueName || bundle.event.location);
-        formData.append('category', tabMediaCategory);
-        formData.append('runAiAnalysis', 'true');
-        formData.append('syncToDrive', String(canAutoDrive));
-        for (const file of chunk) {
-          const compressed = await compressImageFile(file);
-          formData.append('files', compressed);
-        }
-        const uploaded = await withExponentialBackoff(
-          async () => {
-            return await apiFetch<{ files: any[]; driveSyncedCount?: number }>('/api/media/upload', {
-              method: 'POST',
-              body: formData,
-            });
-          },
-          {
-            maxRetries: 3,
-            initialDelayMs: 800,
-          }
-        );
-        allUploaded.push(...(uploaded.files || []));
-        driveSyncedTotal += Number(uploaded.driveSyncedCount || 0);
-      }
+      const isBillCat = /bill|slip|receipt|invoice/i.test(tabMediaCategory);
+      const uploaded = await uploadMediaFilesWithAutoDrive(tabMediaFiles, {
+        eventName: bundle.event.name,
+        eventCode: bundle.event.eventCode || '',
+        eventCategory: bundle.event.category,
+        venueName: bundle.event.venueName || bundle.event.location,
+        category: tabMediaCategory,
+        mediaSubfolder: isBillCat ? 'bills' : 'photos',
+        runAiAnalysis: !isBillCat,
+        syncToDrive: true,
+      });
 
       const savedItems = await saveUploadedMediaFs(
         currentUser,
         bundle.event,
-        allUploaded.map((f: any) => ({ ...f, eventDay: tabMediaDay || null }))
+        uploaded.files.map((f) => ({ ...f, eventDay: tabMediaDay || null }))
       );
 
-      const pendingImages = savedItems.filter((item) => item.mediaType === 'image' && !item.aiAnalysis?.summary);
+      const pendingImages = isBillCat
+        ? []
+        : savedItems.filter((item) => item.mediaType === 'image' && !item.aiAnalysis?.summary);
       let retryErrors: string[] = [];
       if (pendingImages.length > 0) {
         const retryRes = await analyzePendingMediaBatchFs(pendingImages);
         retryErrors = retryRes.errors;
       }
 
+      if (uploaded.driveEventFolderLink) {
+        setEventDriveLinks((prev) => ({ ...prev, folderUrl: uploaded.driveEventFolderLink }));
+      }
       setTabMediaFiles([]);
       setShowMediaForm(false);
       await loadDetails();
-      const driveNote = driveSyncedTotal > 0 ? ` (${driveSyncedTotal} backed up to Google Drive)` : '';
+      const driveNote =
+        uploaded.driveSyncedCount > 0
+          ? ` (${uploaded.driveSyncedCount} saved straight to Google Drive folder "${bundle.event.name}")`
+          : uploaded.driveWarnings[0]
+          ? ` (Drive note: ${uploaded.driveWarnings[0]})`
+          : '';
       if (retryErrors.length > 0) {
         setError(`Uploaded ${savedItems.length} file(s)${driveNote}, but ${retryErrors.length} photo(s) failed AI analysis: ${retryErrors[0]}`);
       } else {
-        setStatusMsg(`${savedItems.length} media file(s) uploaded and analyzed by AI${driveNote}.`);
+        setStatusMsg(`${savedItems.length} media file(s) uploaded${isBillCat ? '' : ' and analyzed by AI'}${driveNote}.`);
       }
     } catch (err: any) {
       setError(err.message || 'Media upload failed.');
@@ -1985,8 +2272,32 @@ export const EventDetailsView: React.FC<{
   } = bundle;
 
   const canManageEvents = isUserFullTimerOrLeader(currentUser);
+  const canEditSettlement = canManageEvents && (event.status !== 'COMPLETED' || currentUser.roleName === 'Leadership Team');
   const latestReport = reports[0];
-  const totalRevenue = sales.reduce((s: number, r: any) => s + Number(r.totalRevenue || 0), 0);
+  const totalSalesRevenue = sales.reduce((s: number, r: any) => s + Number(r.totalRevenue || 0), 0);
+  const totalRechargeRevenue = recharges.reduce((s: number, r: any) => s + Number(r.rechargeAmount || 0), 0);
+  const totalRevenue = totalSalesRevenue + totalRechargeRevenue;
+  const totalTravelAllowanceInr = travelTrips.reduce((s: number, t: any) => s + Number(t.allowanceAmountInr || 0), 0);
+  const totalUnitsSold = sales
+    .filter((s: any) => s.recordType !== 'sampling')
+    .reduce((sum: number, s: any) => sum + Number(s.unitsSold || 0), 0);
+  const directExpenseDraftTotal =
+    Math.max(0, Number(expenseForm.communityFeeInr || 0)) +
+    Math.max(0, Number(expenseForm.porterCostInr || 0)) +
+    Math.max(0, Number(expenseForm.miscExpenseInr || 0));
+  const settledDirectExpenseTotal = Math.max(
+    Number(event.eventExpenses || 0),
+    Number(event.communityFeeInr || 0) + Number(event.porterCostInr || 0) + Number(event.miscExpenseInr || 0)
+  );
+  const grandTotalSpendInr = (canEditSettlement ? directExpenseDraftTotal : settledDirectExpenseTotal) + totalTravelAllowanceInr;
+  const activeBudgetInr = canEditSettlement ? Number(expenseForm.eventBudget || 0) : Number(event.eventBudget || 0);
+  const budgetVarianceInr = activeBudgetInr > 0 ? activeBudgetInr - (canEditSettlement ? directExpenseDraftTotal : settledDirectExpenseTotal) : 0;
+  const settlementRoiPct =
+    grandTotalSpendInr > 0
+      ? Math.round(((totalRevenue - grandTotalSpendInr) / grandTotalSpendInr) * 100)
+      : totalRevenue > 0
+      ? 100
+      : 0;
   const dayDates = getWeekendDatesMap(event.eventDate);
   const configuredDays: WeekendDay[] =
     Array.isArray(event.weekendDays) && event.weekendDays.length > 0
@@ -2124,7 +2435,9 @@ export const EventDetailsView: React.FC<{
     const samplingUnits = memberSales
       .filter((s: any) => s.recordType === 'sampling')
       .reduce((sum: number, s: any) => sum + Number(s.unitsSold || 0), 0);
-    const purchasersCount = memberSales.reduce((sum: number, s: any) => sum + Number(s.purchasersCount || 0), 0);
+    const purchasersCount = memberSales
+      .filter((s: any) => s.recordType !== 'sampling')
+      .reduce((sum: number, s: any) => sum + Number(s.purchasersCount || 0), 0);
     const retailerOrders = memberSales.reduce((sum: number, s: any) => sum + Number(s.retailerOrders || 0), 0);
     const totalCouponsGiven = memberCoupons.reduce((sum: number, c: any) => sum + Number(c.couponsCount || 0), 0);
     const appInstallsCount = memberRecharges.filter((r: any) => r.appInstalled).length;
@@ -2217,14 +2530,22 @@ export const EventDetailsView: React.FC<{
 
           {canManageEvents && (
             <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setTab('settlement')}
+                className="flex items-center justify-center gap-1.5 min-h-[40px] px-4 py-2 border border-[#D7E2D8] dark:border-[#223A2C] text-[#0C1C12] dark:text-[#ECFDF4] rounded-xl text-xs font-semibold hover:bg-[#FAFDFB] dark:hover:bg-[#15261D] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Receipt className="w-4 h-4 text-[#0D6E47] dark:text-[#34D399]" />
+                {event.status === 'COMPLETED' ? 'View Expense Settlement' : 'Log Event Expenses'}
+              </button>
               {event.status !== 'COMPLETED' && (
                 <button
-                  onClick={handleMarkCompletedAndReport}
+                  onClick={() => setShowClosingModal(true)}
                   disabled={runningReport}
                   className="flex items-center justify-center gap-1.5 min-h-[40px] px-4 py-2 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
                 >
                   <CheckCircle2 className="w-4 h-4" />
-                  {runningReport ? 'Processing...' : 'Complete & Run AI Report'}
+                  {runningReport ? 'Closing...' : 'Close Event & Settle'}
                 </button>
               )}
               <button
@@ -2235,13 +2556,55 @@ export const EventDetailsView: React.FC<{
                 <Sparkles className="w-4 h-4" />
                 {runningReport ? 'Analyzing...' : 'Generate AI Report'}
               </button>
+              <button
+                type="button"
+                onClick={handleSyncEventToDrive}
+                disabled={syncingEventDrive}
+                className="flex items-center justify-center gap-1.5 min-h-[40px] px-4 py-2 border border-[#D7E2D8] dark:border-[#223A2C] text-[#0C1C12] dark:text-[#ECFDF4] rounded-xl text-xs font-semibold hover:bg-[#FAFDFB] dark:hover:bg-[#15261D] transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
+              >
+                <Cloud className="w-4 h-4 text-[#0D6E47] dark:text-[#34D399]" />
+                {syncingEventDrive ? 'Syncing Drive...' : 'Sync Event to Drive'}
+              </button>
             </div>
           )}
         </div>
 
-        {statusMsg && (
-          <div className="p-3 rounded-xl bg-[#F0F7F2] dark:bg-[#13291E] border border-[#BBF7D0] dark:border-[#1F3D2C] text-xs text-[#0D6E47] dark:text-[#34D399]">
-            {statusMsg}
+        {(statusMsg || eventDriveLinks || mailFallbackInfo) && (
+          <div className="p-3 rounded-xl bg-[#F0F7F2] dark:bg-[#13291E] border border-[#BBF7D0] dark:border-[#1F3D2C] text-xs text-[#0D6E47] dark:text-[#34D399] flex flex-wrap items-center justify-between gap-2">
+            <span>{statusMsg || mailFallbackInfo?.message || 'Google Drive folder updated.'}</span>
+            <div className="flex flex-wrap items-center gap-2">
+              {eventDriveLinks?.folderUrl && (
+                <a
+                  href={eventDriveLinks.folderUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 bg-[#0D6E47] text-white rounded-lg font-semibold"
+                >
+                  <ExternalLink className="w-3 h-3" />
+                  Open Event Drive Folder
+                </a>
+              )}
+              {eventDriveLinks?.sheetUrl && (
+                <a
+                  href={eventDriveLinks.sheetUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#0D6E47] text-[#0D6E47] dark:text-[#34D399] rounded-lg font-semibold"
+                >
+                  <FileSpreadsheet className="w-3 h-3" />
+                  Event Data Sheet
+                </a>
+              )}
+              {mailFallbackInfo?.mailtoHref && (
+                <a
+                  href={mailFallbackInfo.mailtoHref}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 bg-[#0D6E47] text-white rounded-lg font-semibold"
+                >
+                  <Mail className="w-3 h-3" />
+                  Open in Mail App
+                </a>
+              )}
+            </div>
           </div>
         )}
         {error && (
@@ -2251,7 +2614,7 @@ export const EventDetailsView: React.FC<{
         )}
 
         {/* Clean 5-metric summary row */}
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-4 pt-4 border-t border-[#D7E2D8] dark:border-[#1F3528] text-xs">
+        <div className={`grid grid-cols-2 ${canManageEvents ? 'sm:grid-cols-6' : 'sm:grid-cols-5'} gap-4 pt-4 border-t border-[#D7E2D8] dark:border-[#1F3528] text-xs`}>
           <div>
             <div className="text-[#425B4B] dark:text-[#A6C0B0]">Team Allotted</div>
             <div className="text-lg font-bold font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">{memberRoster.length}</div>
@@ -2267,7 +2630,7 @@ export const EventDetailsView: React.FC<{
             </div>
           </div>
           <div>
-            <div className="text-[#425B4B] dark:text-[#A6C0B0]">Revenue</div>
+            <div className="text-[#425B4B] dark:text-[#A6C0B0]">Total Revenue</div>
             <div className="text-lg font-bold font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">
               INR {totalRevenue.toLocaleString('en-IN')}
             </div>
@@ -2278,6 +2641,19 @@ export const EventDetailsView: React.FC<{
               {feedback.length} / {media.length}
             </div>
           </div>
+          {canManageEvents && (
+            <div>
+              <div className="text-[#425B4B] dark:text-[#A6C0B0]">Spend / Budget</div>
+              <div className="text-lg font-bold font-mono tabular-nums text-[#0D6E47] dark:text-[#34D399]">
+                INR {settledDirectExpenseTotal.toLocaleString('en-IN')}
+                {Number(event.eventBudget || 0) > 0 && (
+                  <span className="text-[11px] font-normal text-[#617869] dark:text-[#7C9887]">
+                    {' '}/ {Number(event.eventBudget).toLocaleString('en-IN')}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -2288,9 +2664,15 @@ export const EventDetailsView: React.FC<{
             { id: 'overview', label: '1. Attendance & Photos' },
             { id: 'feedback', label: `2. Feedback (${feedback.length})` },
             { id: 'sales', label: `3. Sales, Coupons & App (${sales.length + coupons.length + recharges.length})` },
-            { id: 'media', label: `4. Media (${media.length})` },
-            { id: 'competitors', label: `5. Competitors (${competitors.length})` },
-            ...(canManageEvents ? [{ id: 'report', label: `6. AI Report (${reports.length})` }] : []),
+            { id: 'leads', label: `4. Collecting Lead (${leads.length})` },
+            { id: 'media', label: `5. Media (${media.length})` },
+            { id: 'competitors', label: `6. Competitors (${competitors.length})` },
+            ...(canManageEvents
+              ? [
+                  { id: 'settlement', label: '7. Budget & Closing Settlement' },
+                  { id: 'report', label: `8. AI Report (${reports.length})` },
+                ]
+              : []),
           ].map((t) => (
             <button
               key={t.id}
@@ -3025,14 +3407,14 @@ export const EventDetailsView: React.FC<{
 
                   <div className="p-3 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219]">
                     <div className="flex items-center gap-1.5 text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">
-                      <FileText className="w-3.5 h-3.5 text-[#0D6E47] dark:text-[#34D399]" />
-                      Leads &amp; Comp
+                      <UserPlus className="w-3.5 h-3.5 text-[#0D6E47] dark:text-[#34D399]" />
+                      Leads Taken
                     </div>
                     <div className="mt-1 text-base font-bold font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">
-                      {selectedMemberProfile.memberLeads.length} / {selectedMemberProfile.memberCompetitors.length}
+                      {selectedMemberProfile.memberLeads.length}
                     </div>
                     <div className="text-[10px] text-[#617869] dark:text-[#7C9887] font-mono tabular-nums">
-                      {selectedMemberProfile.samplingUnits} sampling units
+                      {selectedMemberProfile.memberCompetitors.length} comp · {selectedMemberProfile.samplingUnits} sampling
                     </div>
                   </div>
                 </div>
@@ -3961,7 +4343,146 @@ export const EventDetailsView: React.FC<{
         </div>
       )}
 
-      {/* Tab 4: Media */}
+      {/* Tab 4: Collecting Lead */}
+      {tab === 'leads' && (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className="font-display text-sm font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
+                Collecting Lead — Stall Walk-Ins ({leads.length})
+              </h3>
+              <p className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">
+                Capture contact details when a stall visitor shares their number without purchasing or submitting formal feedback.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowLeadForm((s) => !s)}
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              {showLeadForm ? 'Close Form' : 'Collect Lead'}
+            </button>
+          </div>
+
+          {(showLeadForm || leads.length === 0) && (
+            <form
+              onSubmit={handleSaveInlineLead}
+              className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-5 space-y-4 text-xs"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div>
+                  <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Customer Name *</label>
+                  <input
+                    required
+                    value={leadForm.leadName}
+                    onChange={(e) => setLeadForm({ ...leadForm, leadName: e.target.value })}
+                    placeholder="e.g., Ramesh Kumar"
+                    className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Phone Number *</label>
+                  <input
+                    required
+                    type="tel"
+                    value={leadForm.mobileNumber}
+                    onChange={(e) => setLeadForm({ ...leadForm, mobileNumber: e.target.value })}
+                    placeholder="10-digit mobile number"
+                    className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] font-mono focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Lead Type</label>
+                  <select
+                    value={leadForm.leadType}
+                    onChange={(e) => setLeadForm({ ...leadForm, leadType: e.target.value })}
+                    className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
+                  >
+                    <option value="Stall Walk-In Lead">Stall Walk-In Lead</option>
+                    <option value="Consumer Subscription">Consumer Subscription</option>
+                    <option value="Home Trial Request">Home Trial Request</option>
+                    <option value="Society Bulk">Society Bulk</option>
+                    <option value="Retailer Inquiry">Retailer Inquiry</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Interested Product</label>
+                  <select
+                    value={leadForm.interestedProducts}
+                    onChange={(e) => setLeadForm({ ...leadForm, interestedProducts: e.target.value })}
+                    className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
+                  >
+                    {SIDS_PRODUCTS.map((p) => (
+                      <option key={p.name} value={p.name}>{p.name}</option>
+                    ))}
+                    <option value="Multiple / General Inquiry">Multiple / General Inquiry</option>
+                  </select>
+                </div>
+              </div>
+              <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                <input
+                  value={leadForm.notes}
+                  onChange={(e) => setLeadForm({ ...leadForm, notes: e.target.value })}
+                  placeholder="Optional conversation notes (e.g., flat number, prefers morning callback)..."
+                  className="flex-1 px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
+                />
+                <button
+                  type="submit"
+                  disabled={savingLead || !leadForm.leadName.trim() || !leadForm.mobileNumber.trim()}
+                  className="px-4 py-2 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl font-semibold disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                >
+                  {savingLead ? 'Saving...' : 'Save Collected Lead'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {leads.length > 0 && (
+            <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl overflow-hidden text-xs">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left">
+                  <thead className="bg-[#FAFDFB] dark:bg-[#122219] border-b border-[#D7E2D8] dark:border-[#1F3528] text-[#425B4B] dark:text-[#A6C0B0]">
+                    <tr>
+                      <th className="py-2.5 px-4 font-medium">Customer</th>
+                      <th className="py-2.5 px-3 font-medium">Phone</th>
+                      <th className="py-2.5 px-3 font-medium">Type &amp; Product</th>
+                      <th className="py-2.5 px-3 font-medium">Notes</th>
+                      <th className="py-2.5 px-3 font-medium">Collected By</th>
+                      <th className="py-2.5 px-4 font-medium text-right">Date</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#D7E2D8] dark:divide-[#1F3528]">
+                    {leads.map((l: any) => (
+                      <tr key={l.id} className="hover:bg-[#FAFDFB] dark:hover:bg-[#15261D]">
+                        <td className="py-2.5 px-4 font-medium text-[#0C1C12] dark:text-[#ECFDF4]">{l.leadName}</td>
+                        <td className="py-2.5 px-3 font-mono font-semibold text-[#0D6E47] dark:text-[#34D399]">
+                          {l.fullMobile || l.mobileMasked || '—'}
+                        </td>
+                        <td className="py-2.5 px-3 text-[#425B4B] dark:text-[#A6C0B0]">
+                          <div>{l.leadType}</div>
+                          {l.interestedProducts && (
+                            <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">{l.interestedProducts}</div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-[#425B4B] dark:text-[#A6C0B0] max-w-[220px] truncate">
+                          {l.notes || '—'}
+                        </td>
+                        <td className="py-2.5 px-3 text-[#0C1C12] dark:text-[#ECFDF4]">{l.actorName || 'Field Team'}</td>
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#425B4B] dark:text-[#A6C0B0]">
+                          {l.leadDate || (l.createdAt ? String(l.createdAt).slice(0, 10) : '—')}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Tab 5: Media */}
       {tab === 'media' && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -4252,8 +4773,437 @@ export const EventDetailsView: React.FC<{
         </div>
       )}
 
-      {/* Tab 6: AI Reports & Leadership Email */}
-      {tab === 'report' && (
+      {/* Tab 6: Budget, Itemized Expenses & Event Closing Settlement (Executives / Leadership only) */}
+      {canManageEvents && tab === 'settlement' && (
+        <div className="space-y-6 text-xs">
+          {/* Executive Financial Outcome Summary */}
+          <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#D7E2D8] dark:border-[#1F3528] pb-3.5">
+              <div>
+                <h3 className="font-display text-sm sm:text-base font-bold text-[#0C1C12] dark:text-[#ECFDF4]">
+                  Event Budget, Itemized Expenses &amp; Outcome Summary
+                </h3>
+                <p className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">
+                  Track community payment, Porter transport from marketing room to event venue, miscellaneous spend, and final net ROI.
+                </p>
+              </div>
+              {event.status === 'COMPLETED' && (
+                <span className="px-3 py-1 rounded-xl bg-[#ECFDF5] dark:bg-[#0D2A1D] border border-[#BBF7D0] dark:border-[#1F3D2C] text-[#0D6E47] dark:text-[#34D399] font-semibold">
+                  Settled &amp; Closed {event.closedByName ? `by ${event.closedByName}` : ''}
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 font-mono tabular-nums">
+              <div className="p-3 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219]">
+                <div className="font-sans text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">Allocated Budget</div>
+                <div className="mt-1 text-base font-bold text-[#0C1C12] dark:text-[#ECFDF4]">
+                  INR {activeBudgetInr.toLocaleString('en-IN')}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219]">
+                <div className="font-sans text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">Direct Event Spend</div>
+                <div className="mt-1 text-base font-bold text-[#0C1C12] dark:text-[#ECFDF4]">
+                  INR {(canEditSettlement ? directExpenseDraftTotal : settledDirectExpenseTotal).toLocaleString('en-IN')}
+                </div>
+                <div className="font-sans text-[10px] text-[#617869] dark:text-[#7C9887]">
+                  Comm + Porter + Misc
+                </div>
+              </div>
+              <div className="p-3 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219]">
+                <div className="font-sans text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">Team Travel Allowance</div>
+                <div className="mt-1 text-base font-bold text-[#B45309] dark:text-[#FBBF24]">
+                  INR {Math.round(totalTravelAllowanceInr).toLocaleString('en-IN')}
+                </div>
+                <div className="font-sans text-[10px] text-[#617869] dark:text-[#7C9887]">
+                  {travelTrips.length} GPS trip(s)
+                </div>
+              </div>
+              <div className="p-3 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219]">
+                <div className="font-sans text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">Budget Variance</div>
+                <div
+                  className={`mt-1 text-base font-bold ${
+                    activeBudgetInr === 0
+                      ? 'text-[#425B4B] dark:text-[#A6C0B0]'
+                      : budgetVarianceInr >= 0
+                      ? 'text-[#0D6E47] dark:text-[#34D399]'
+                      : 'text-[#DC2626] dark:text-[#FCA5A5]'
+                  }`}
+                >
+                  {activeBudgetInr === 0
+                    ? '—'
+                    : budgetVarianceInr >= 0
+                    ? `+INR ${budgetVarianceInr.toLocaleString('en-IN')}`
+                    : `-INR ${Math.abs(budgetVarianceInr).toLocaleString('en-IN')}`}
+                </div>
+                <div className="font-sans text-[10px] text-[#617869] dark:text-[#7C9887]">
+                  {activeBudgetInr === 0 ? 'No ceiling set' : budgetVarianceInr >= 0 ? 'Under budget' : 'Over budget'}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl border border-[#BBF7D0] dark:border-[#1F3D2C] bg-[#F0F7F2] dark:bg-[#13291E]">
+                <div className="font-sans text-[11px] text-[#0D6E47] dark:text-[#34D399]">Total Event Revenue</div>
+                <div className="mt-1 text-base font-bold text-[#0D6E47] dark:text-[#34D399]">
+                  INR {totalRevenue.toLocaleString('en-IN')}
+                </div>
+                <div className="font-sans text-[10px] text-[#425B4B] dark:text-[#A6C0B0]">
+                  {totalUnitsSold} units + {recharges.length} recharges
+                </div>
+              </div>
+              <div className="p-3 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219]">
+                <div className="font-sans text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">Net Event ROI</div>
+                <div
+                  className={`mt-1 text-base font-bold ${
+                    settlementRoiPct >= 0
+                      ? 'text-[#0D6E47] dark:text-[#34D399]'
+                      : 'text-[#DC2626] dark:text-[#FCA5A5]'
+                  }`}
+                >
+                  {settlementRoiPct >= 0 ? `+${settlementRoiPct}%` : `${settlementRoiPct}%`}
+                </div>
+                <div className="font-sans text-[10px] text-[#617869] dark:text-[#7C9887]">
+                  All-in spend INR {Math.round(grandTotalSpendInr).toLocaleString('en-IN')}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Itemized Expense Entry / Review Form */}
+          <form
+            onSubmit={handleSaveExpenseDraft}
+            className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-5 space-y-5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="font-display text-sm font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
+                Itemized Expenses &amp; Payment Receipts
+              </h4>
+              {!canEditSettlement && (
+                <span className="text-[11px] font-medium text-[#425B4B] dark:text-[#A6C0B0]">
+                  Read-only post-closure settlement (Leadership override enabled)
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div>
+                <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1.5">
+                  Allocated Budget (INR)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  disabled={!canEditSettlement}
+                  value={expenseForm.eventBudget}
+                  onChange={(e) =>
+                    setExpenseForm((p) => ({ ...p, eventBudget: Math.max(0, Number(e.target.value || 0)) }))
+                  }
+                  className="w-full min-h-[40px] px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] font-mono tabular-nums disabled:opacity-65"
+                />
+              </div>
+
+              <div>
+                <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1.5">
+                  Community / Venue Fee Paid (INR)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  disabled={!canEditSettlement}
+                  value={expenseForm.communityFeeInr}
+                  onChange={(e) =>
+                    setExpenseForm((p) => ({ ...p, communityFeeInr: Math.max(0, Number(e.target.value || 0)) }))
+                  }
+                  className="w-full min-h-[40px] px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] font-mono tabular-nums disabled:opacity-65"
+                />
+              </div>
+
+              <div>
+                <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1.5">
+                  Porter Cost (Marketing Room → Venue) (INR)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  disabled={!canEditSettlement}
+                  value={expenseForm.porterCostInr}
+                  onChange={(e) =>
+                    setExpenseForm((p) => ({ ...p, porterCostInr: Math.max(0, Number(e.target.value || 0)) }))
+                  }
+                  className="w-full min-h-[40px] px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] font-mono tabular-nums disabled:opacity-65"
+                />
+              </div>
+
+              <div>
+                <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1.5">
+                  Miscellaneous Expenses (INR)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  disabled={!canEditSettlement}
+                  value={expenseForm.miscExpenseInr}
+                  onChange={(e) =>
+                    setExpenseForm((p) => ({ ...p, miscExpenseInr: Math.max(0, Number(e.target.value || 0)) }))
+                  }
+                  className="w-full min-h-[40px] px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] font-mono tabular-nums disabled:opacity-65"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div>
+                <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1.5">
+                  Verified Event Footfall
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  disabled={!canEditSettlement}
+                  value={expenseForm.actualFootfall}
+                  onChange={(e) =>
+                    setExpenseForm((p) => ({ ...p, actualFootfall: Math.max(0, Number(e.target.value || 0)) }))
+                  }
+                  className="w-full min-h-[40px] px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] font-mono tabular-nums disabled:opacity-65"
+                />
+              </div>
+
+              <div>
+                <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1.5">
+                  Final Samples Distributed
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  disabled={!canEditSettlement}
+                  value={expenseForm.samplesDistributed}
+                  onChange={(e) =>
+                    setExpenseForm((p) => ({ ...p, samplesDistributed: Math.max(0, Number(e.target.value || 0)) }))
+                  }
+                  className="w-full min-h-[40px] px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] font-mono tabular-nums disabled:opacity-65"
+                />
+              </div>
+
+              <div className="md:col-span-2">
+                <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1.5">
+                  Expense Notes (Porter trips, ice, consumables, society receipt IDs)
+                </label>
+                <input
+                  disabled={!canEditSettlement}
+                  value={expenseForm.expenseNotes}
+                  onChange={(e) => setExpenseForm((p) => ({ ...p, expenseNotes: e.target.value }))}
+                  placeholder="e.g., Porter pickup + drop, society stall rent, ice cubes & cups..."
+                  className="w-full min-h-[40px] px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] disabled:opacity-65"
+                />
+              </div>
+            </div>
+
+            {/* Slips & Closing Receipts Row */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 border-t border-[#E2EAE3] dark:border-[#1B3124]">
+              <div className="space-y-2">
+                <div className="font-medium text-[#0C1C12] dark:text-[#ECFDF4]">Community Booking Payment Slip</div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {expenseForm.communitySlipUrl ? (
+                    <a
+                      href={expenseForm.communitySlipUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#BBF7D0] dark:border-[#1F3D2C] bg-[#F0F7F2] dark:bg-[#13291E] text-[#0D6E47] dark:text-[#34D399] font-semibold"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      {expenseForm.communitySlipName || 'View Community Slip'}
+                    </a>
+                  ) : (
+                    <span className="text-[#617869] dark:text-[#7C9887]">No community payment slip uploaded yet.</span>
+                  )}
+                  {canEditSettlement && (
+                    <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-dashed border-[#0D6E47] dark:border-[#34D399] text-[#0D6E47] dark:text-[#34D399] font-medium cursor-pointer hover:bg-[#F0F7F2] dark:hover:bg-[#15261D]">
+                      <Upload className="w-3.5 h-3.5" />
+                      {uploadingCommunitySlip ? 'Uploading...' : expenseForm.communitySlipUrl ? 'Replace Slip' : 'Upload Slip'}
+                      <input
+                        type="file"
+                        accept="image/*,application/pdf"
+                        disabled={uploadingCommunitySlip}
+                        onChange={(e) => {
+                          handleUploadEventCommunitySlip(e.target.files?.[0]);
+                          e.target.value = '';
+                        }}
+                        className="sr-only"
+                      />
+                    </label>
+                  )}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="font-medium text-[#0C1C12] dark:text-[#ECFDF4]">
+                  Closing Expense Receipts / Porter Slips ({expenseForm.closingSlipUrls.length}/10)
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {expenseForm.closingSlipUrls.map((url, idx) => (
+                    <span
+                      key={`${url}-${idx}`}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D7E2D8] dark:border-[#223A2C] bg-[#FAFDFB] dark:bg-[#122219]"
+                    >
+                      <a
+                        href={url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[#0D6E47] dark:text-[#34D399] font-semibold inline-flex items-center gap-1"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        Slip #{idx + 1}
+                      </a>
+                      {canEditSettlement && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpenseForm((p) => ({
+                              ...p,
+                              closingSlipUrls: p.closingSlipUrls.filter((_, i) => i !== idx),
+                            }))
+                          }
+                          aria-label={`Remove closing slip ${idx + 1}`}
+                          className="text-[#991B1B] dark:text-[#FCA5A5] cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </span>
+                  ))}
+                  {canEditSettlement && expenseForm.closingSlipUrls.length < 10 && (
+                    <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-dashed border-[#0D6E47] dark:border-[#34D399] text-[#0D6E47] dark:text-[#34D399] font-medium cursor-pointer hover:bg-[#F0F7F2] dark:hover:bg-[#15261D]">
+                      <Upload className="w-3.5 h-3.5" />
+                      {uploadingClosingSlips ? 'Uploading...' : 'Add Porter / Expense Slips'}
+                      <input
+                        type="file"
+                        multiple
+                        accept="image/*,application/pdf"
+                        disabled={uploadingClosingSlips}
+                        onChange={(e) => {
+                          handleUploadClosingSlips(e.target.files);
+                          e.target.value = '';
+                        }}
+                        className="sr-only"
+                      />
+                    </label>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {canEditSettlement && (
+              <div className="flex flex-wrap justify-end gap-2.5 pt-3 border-t border-[#D7E2D8] dark:border-[#1F3528]">
+                <button
+                  type="submit"
+                  disabled={savingExpense || runningReport}
+                  className="px-4 py-2 border border-[#0D6E47] dark:border-[#34D399] text-[#0D6E47] dark:text-[#34D399] rounded-xl font-semibold hover:bg-[#F0F7F2] dark:hover:bg-[#15261D] cursor-pointer disabled:opacity-50"
+                >
+                  {savingExpense ? 'Saving Draft...' : 'Save Expense Draft'}
+                </button>
+                {event.status !== 'COMPLETED' && (
+                  <button
+                    type="button"
+                    disabled={savingExpense || runningReport}
+                    onClick={() => setShowClosingModal(true)}
+                    className="inline-flex items-center gap-1.5 px-5 py-2 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    Close Event &amp; Finalize Settlement
+                  </button>
+                )}
+              </div>
+            )}
+          </form>
+
+          {/* Products Sold & Field Execution Results Tagged to This Event */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl overflow-hidden">
+              <div className="px-4 py-3 border-b border-[#D7E2D8] dark:border-[#1F3528] flex items-center justify-between">
+                <h4 className="font-display text-sm font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
+                  Products Sold &amp; App Recharges ({sales.length + recharges.length})
+                </h4>
+                <span className="font-mono font-bold text-[#0D6E47] dark:text-[#34D399]">
+                  INR {totalRevenue.toLocaleString('en-IN')}
+                </span>
+              </div>
+              {sales.length === 0 && recharges.length === 0 ? (
+                <div className="p-6 text-center text-[#617869] dark:text-[#7C9887]">
+                  No sales or app recharge entries logged yet for this event.
+                </div>
+              ) : (
+                <div className="divide-y divide-[#D7E2D8] dark:divide-[#1F3528] max-h-64 overflow-y-auto">
+                  {sales.map((s: any) => (
+                    <div key={s.id} className="px-4 py-2.5 flex items-center justify-between gap-2">
+                      <div>
+                        <div className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">{s.productName}</div>
+                        <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">
+                          {s.unitsSold} units · {s.purchasersCount} buyers
+                        </div>
+                      </div>
+                      <span className="font-mono font-bold text-[#0D6E47] dark:text-[#34D399]">
+                        INR {Number(s.totalRevenue || 0).toLocaleString('en-IN')}
+                      </span>
+                    </div>
+                  ))}
+                  {recharges.map((r: any) => (
+                    <div key={r.id} className="px-4 py-2.5 flex items-center justify-between gap-2">
+                      <div>
+                        <div className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
+                          App Wallet Recharge ({r.customerName || 'Customer'})
+                        </div>
+                        <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">{r.planType || 'Subscription'}</div>
+                      </div>
+                      <span className="font-mono font-bold text-[#0D6E47] dark:text-[#34D399]">
+                        INR {Number(r.rechargeAmount || 0).toLocaleString('en-IN')}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-4 space-y-3">
+              <h4 className="font-display text-sm font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
+                Customer Feedback, Team &amp; Coupons Tagged
+              </h4>
+              <div className="grid grid-cols-3 gap-3 font-mono tabular-nums">
+                <div className="p-2.5 rounded-xl bg-[#F0F7F2] dark:bg-[#13291E]">
+                  <div className="font-sans text-[10px] text-[#0D6E47] dark:text-[#34D399]">Positive Feedback</div>
+                  <div className="text-base font-bold text-[#0D6E47] dark:text-[#34D399]">
+                    {feedback.filter((f: any) => f.sentiment === 'Positive').length}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-xl bg-[#FEF2F2] dark:bg-[#2A1215]">
+                  <div className="font-sans text-[10px] text-[#991B1B] dark:text-[#FCA5A5]">Negative / Issues</div>
+                  <div className="text-base font-bold text-[#DC2626] dark:text-[#FCA5A5]">
+                    {feedback.filter((f: any) => f.sentiment === 'Negative').length}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-xl bg-[#FAFDFB] dark:bg-[#122219] border border-[#D7E2D8] dark:border-[#1F3528]">
+                  <div className="font-sans text-[10px] text-[#425B4B] dark:text-[#A6C0B0]">Coupons / Team</div>
+                  <div className="text-base font-bold text-[#0C1C12] dark:text-[#ECFDF4]">
+                    {coupons.reduce((s: number, c: any) => s + Number(c.couponsCount || 0), 0)} / {memberRoster.length}
+                  </div>
+                </div>
+              </div>
+              <div className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0] space-y-1">
+                <div>
+                  Team Present Logs: <strong className="text-[#0C1C12] dark:text-[#ECFDF4]">{attendance.filter((a: any) => a.status === 'Present' || a.status === 'Late').length}</strong> · Media Uploaded:{' '}
+                  <strong className="text-[#0C1C12] dark:text-[#ECFDF4]">{media.length}</strong> · Competitor Notes:{' '}
+                  <strong className="text-[#0C1C12] dark:text-[#ECFDF4]">{competitors.length}</strong>
+                </div>
+                {expenseForm.expenseNotes && (
+                  <div className="p-2.5 rounded-xl bg-[#FAFDFB] dark:bg-[#122219] border border-[#D7E2D8] dark:border-[#1F3528] text-[#0C1C12] dark:text-[#ECFDF4]">
+                    <strong>Expense Notes:</strong> {expenseForm.expenseNotes}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Tab 7: AI Reports & Leadership Email */}
+      {canManageEvents && tab === 'report' && (
         <div className="space-y-4">
           {!latestReport ? (
             <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-8 text-center space-y-3">
@@ -4275,7 +5225,85 @@ export const EventDetailsView: React.FC<{
                   </div>
                   <h3 className="font-display text-base font-semibold text-[#0C1C12] dark:text-[#ECFDF4] mt-1">{latestReport.title}</h3>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setExportingEventSheet(true);
+                      setError(null);
+                      setEventSheetResult(null);
+                      try {
+                        const salesRows = (sales || []).map((s: any) => ({
+                          Product: s.productName,
+                          UnitsSold: Number(s.unitsSold || 0),
+                          UnitPriceINR: Number(s.unitPrice || 0),
+                          TotalRevenueINR: Number(s.totalRevenue || 0),
+                          Category: s.productCategory || 'Dairy',
+                        }));
+                        const feedbackRows = (feedback || []).map((f: any) => ({
+                          CustomerName: f.customerName || 'Anonymous',
+                          Sentiment: f.sentiment,
+                          Severity: f.severity,
+                          Product: f.product,
+                          Feedback: f.feedbackText,
+                        }));
+                        const trialRows = (trials || []).map((t: any) => ({
+                          Product: t.productName,
+                          TrialsConducted: Number(t.trialsCount || 0),
+                          PurchasesConverted: Number(t.convertedCount || 0),
+                        }));
+                        const leadRows = (leads || []).map((l: any) => ({
+                          Name: l.leadName,
+                          Type: l.leadType,
+                          Location: l.location,
+                          InterestedIn: l.interestedProducts,
+                          Status: l.status,
+                        }));
+                        const competitorRows = (competitors || []).map((c: any) => ({
+                          Brand: c.competitorBrand,
+                          Product: c.competitorProduct,
+                          PriceINR: Number(c.competitorPrice || 0),
+                          Offers: c.promotionalOffers || '',
+                        }));
+                        const baseRows = salesRows.length > 0 ? salesRows : feedbackRows;
+                        const res = await exportReportToGoogleSheetsWithCharts(
+                          `${event.name || event.eventCode} v${latestReport.reportVersion}`,
+                          baseRows,
+                          {
+                            'Sales & Sampling': salesRows,
+                            'Customer Feedback': feedbackRows,
+                            'Product Trials': trialRows,
+                            'Leads & Enquiries': leadRows,
+                            Competitors: competitorRows,
+                          },
+                          {
+                            filters: {
+                              EventCode: event.eventCode,
+                              Date: event.eventDate || '',
+                              Location: event.venueName || event.location || '',
+                            },
+                            eventFolder: {
+                              eventName: event.name || event.eventCode,
+                              eventCode: event.eventCode || '',
+                            },
+                          }
+                        );
+                        setEventSheetResult(res);
+                        if (res.eventFolderLink) {
+                          setEventDriveLinks((prev) => ({ ...prev, folderUrl: res.eventFolderLink }));
+                        }
+                      } catch (err: any) {
+                        setError(err?.message || 'Failed exporting event to Google Sheets.');
+                      } finally {
+                        setExportingEventSheet(false);
+                      }
+                    }}
+                    disabled={exportingEventSheet}
+                    className="flex items-center gap-1.5 px-3 py-2 bg-[#16A34A] hover:bg-[#15803D] text-white rounded-xl font-medium cursor-pointer disabled:opacity-50"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    {exportingEventSheet ? 'Creating Sheet...' : 'Google Sheets (Charts)'}
+                  </button>
                   <button
                     onClick={() =>
                       downloadReportPdf(
@@ -4295,7 +5323,69 @@ export const EventDetailsView: React.FC<{
                     className="flex items-center gap-1.5 px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] text-[#0C1C12] dark:text-[#ECFDF4] rounded-xl font-medium hover:bg-[#FAFDFB] dark:hover:bg-[#15261D] cursor-pointer"
                   >
                     <FileText className="w-3.5 h-3.5" />
-                    Download PDF
+                    Download PDF (Charts)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const salesRows = (sales || []).map((s: any) => ({
+                        Product: s.productName,
+                        UnitsSold: Number(s.unitsSold || 0),
+                        UnitPriceINR: Number(s.unitPrice || 0),
+                        TotalRevenueINR: Number(s.totalRevenue || 0),
+                        Category: s.productCategory || 'Dairy',
+                      }));
+                      const feedbackRows = (feedback || []).map((f: any) => ({
+                        CustomerName: f.customerName || 'Anonymous',
+                        Sentiment: f.sentiment,
+                        Severity: f.severity,
+                        Product: f.product,
+                        Feedback: f.feedbackText,
+                      }));
+                      const competitorRows = (competitors || []).map((c: any) => ({
+                        Brand: c.competitorBrand,
+                        Product: c.competitorProduct,
+                        PriceINR: Number(c.competitorPrice || 0),
+                        Observations: c.consumerOpinion || c.promotionalOffers || '',
+                      }));
+                      const trialRows = (trials || []).map((t: any) => ({
+                        Product: t.productName,
+                        TrialsConducted: Number(t.trialsCount || 0),
+                        PurchasesConverted: Number(t.convertedCount || 0),
+                      }));
+                      const leadRows = (leads || []).map((l: any) => ({
+                        Name: l.leadName,
+                        Type: l.leadType,
+                        Location: l.location,
+                        InterestedIn: l.interestedProducts,
+                        Status: l.status,
+                      }));
+                      const multiSheets: Record<string, Record<string, any>[]> = {
+                        'Sales & Sampling': salesRows.length > 0 ? salesRows : [{ Note: 'No sales logged' }],
+                        'Customer Feedback': feedbackRows.length > 0 ? feedbackRows : [{ Note: 'No feedback logged' }],
+                        'Product Trials': trialRows.length > 0 ? trialRows : [{ Note: 'No trials logged' }],
+                        'Leads & Enquiries': leadRows.length > 0 ? leadRows : [{ Note: 'No leads logged' }],
+                        'Competitor Intel': competitorRows.length > 0 ? competitorRows : [{ Note: 'No competitor intel logged' }],
+                      };
+                      exportRowsToExcel(
+                        `${event.eventCode}_Visual_Intelligence_v${latestReport.reportVersion}`,
+                        'Visual Dashboard',
+                        salesRows.length > 0 ? salesRows : feedbackRows,
+                        multiSheets,
+                        {
+                          title: `${event.name || event.eventCode} BTL Intelligence Report`,
+                          filters: {
+                            EventCode: event.eventCode,
+                            Date: event.eventDate || '',
+                            Location: event.venueName || event.location || '',
+                          },
+                        }
+                      );
+                    }}
+                    className="flex items-center gap-1.5 px-3 py-2 border border-[#0D6E47] text-[#0D6E47] dark:text-[#34D399] rounded-xl font-medium hover:bg-[#F0F7F2] dark:hover:bg-[#15261D] cursor-pointer"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    Excel (.xlsx + Charts)
                   </button>
                   <button
                     onClick={() => setConfirmSendReportId(latestReport.id)}
@@ -4306,6 +5396,36 @@ export const EventDetailsView: React.FC<{
                   </button>
                 </div>
               </div>
+
+              {eventSheetResult && (
+                <div className="p-3 bg-[#F0F7F2] dark:bg-[#13291E] border border-[#86EFAC] dark:border-[#1F3D2C] rounded-xl flex flex-wrap items-center justify-between gap-3">
+                  <span className="font-medium text-[#0D6E47] dark:text-[#34D399]">
+                    Google Sheet created with {eventSheetResult.chartsCreated} native interactive charts!
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {eventSheetResult.eventFolderLink && (
+                      <a
+                        href={eventSheetResult.eventFolderLink}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-3 py-1.5 border border-[#0D6E47] text-[#0D6E47] dark:text-[#34D399] rounded-lg font-semibold"
+                      >
+                        <Cloud className="w-3 h-3" />
+                        Event Drive Folder
+                      </a>
+                    )}
+                    <a
+                      href={eventSheetResult.spreadsheetUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-3 py-1.5 bg-[#0D6E47] text-white rounded-lg font-semibold"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      Open Google Sheet
+                    </a>
+                  </div>
+                </div>
+              )}
 
               <div>
                 <h4 className="font-display font-semibold text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Executive Summary</h4>
@@ -4359,6 +5479,235 @@ export const EventDetailsView: React.FC<{
               )}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Event Closing & Expense Settlement Modal (Executives / Leadership only) */}
+      {showClosingModal && canManageEvents && (
+        <div
+          className="fixed inset-0 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4 z-50"
+          onClick={() => !runningReport && setShowClosingModal(false)}
+        >
+          <div
+            className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-5 text-xs shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-[#D7E2D8] dark:border-[#1F3528] pb-3.5">
+              <div>
+                <div className="text-[11px] font-semibold text-[#0D6E47] dark:text-[#34D399]">
+                  Final Event Closing &amp; Financial Settlement
+                </div>
+                <h3 className="font-display text-base sm:text-lg font-bold text-[#0C1C12] dark:text-[#ECFDF4]">
+                  {event.name} ({event.eventCode})
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={runningReport}
+                onClick={() => setShowClosingModal(false)}
+                className="p-1.5 rounded-lg border border-[#D7E2D8] dark:border-[#1F3528] text-[#425B4B] dark:text-[#A6C0B0] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">
+                  Allocated Budget (INR)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={expenseForm.eventBudget}
+                  onChange={(e) =>
+                    setExpenseForm((p) => ({ ...p, eventBudget: Math.max(0, Number(e.target.value || 0)) }))
+                  }
+                  className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">
+                  Community / Venue Fee Paid (INR)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={expenseForm.communityFeeInr}
+                  onChange={(e) =>
+                    setExpenseForm((p) => ({ ...p, communityFeeInr: Math.max(0, Number(e.target.value || 0)) }))
+                  }
+                  className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">
+                  Porter Cost (Marketing Room → Venue) (INR)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={expenseForm.porterCostInr}
+                  onChange={(e) =>
+                    setExpenseForm((p) => ({ ...p, porterCostInr: Math.max(0, Number(e.target.value || 0)) }))
+                  }
+                  className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">
+                  Miscellaneous Expenses (INR)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={expenseForm.miscExpenseInr}
+                  onChange={(e) =>
+                    setExpenseForm((p) => ({ ...p, miscExpenseInr: Math.max(0, Number(e.target.value || 0)) }))
+                  }
+                  className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">
+                  Final Verified Footfall
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={expenseForm.actualFootfall}
+                  onChange={(e) =>
+                    setExpenseForm((p) => ({ ...p, actualFootfall: Math.max(0, Number(e.target.value || 0)) }))
+                  }
+                  className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">
+                  Final Samples Distributed
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={expenseForm.samplesDistributed}
+                  onChange={(e) =>
+                    setExpenseForm((p) => ({ ...p, samplesDistributed: Math.max(0, Number(e.target.value || 0)) }))
+                  }
+                  className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">
+                Expense Notes &amp; Closing Receipts ({expenseForm.closingSlipUrls.length} attached)
+              </label>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  value={expenseForm.expenseNotes}
+                  onChange={(e) => setExpenseForm((p) => ({ ...p, expenseNotes: e.target.value }))}
+                  placeholder="Optional Porter / misc expense notes..."
+                  className="flex-1 px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4]"
+                />
+                <label className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-dashed border-[#0D6E47] dark:border-[#34D399] text-[#0D6E47] dark:text-[#34D399] font-medium cursor-pointer whitespace-nowrap">
+                  <Upload className="w-3.5 h-3.5" />
+                  {uploadingClosingSlips ? 'Uploading...' : 'Attach Closing Slips'}
+                  <input
+                    type="file"
+                    multiple
+                    accept="image/*,application/pdf"
+                    disabled={uploadingClosingSlips}
+                    onChange={(e) => {
+                      handleUploadClosingSlips(e.target.files);
+                      e.target.value = '';
+                    }}
+                    className="sr-only"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {/* Live Budget vs Spend & Result Calculation Card */}
+            <div className="p-4 rounded-xl bg-[#FAFDFB] dark:bg-[#122219] border border-[#D7E2D8] dark:border-[#1F3528] space-y-2.5">
+              <div className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
+                Calculated Budget vs. Spend &amp; Event Result
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 font-mono tabular-nums text-[11px]">
+                <div>
+                  <span className="font-sans text-[#617869] block">Community + Porter + Misc</span>
+                  <strong className="text-[#0C1C12] dark:text-[#ECFDF4]">
+                    INR {directExpenseDraftTotal.toLocaleString('en-IN')}
+                  </strong>
+                </div>
+                <div>
+                  <span className="font-sans text-[#617869] block">Team Travel Allowances</span>
+                  <strong className="text-[#B45309] dark:text-[#FBBF24]">
+                    INR {Math.round(totalTravelAllowanceInr).toLocaleString('en-IN')}
+                  </strong>
+                </div>
+                <div>
+                  <span className="font-sans text-[#617869] block">All-In Event Spend</span>
+                  <strong className="text-[#0C1C12] dark:text-[#ECFDF4]">
+                    INR {Math.round(grandTotalSpendInr).toLocaleString('en-IN')}
+                  </strong>
+                </div>
+                <div>
+                  <span className="font-sans text-[#617869] block">Products Sold / Sales + App</span>
+                  <strong className="text-[#0D6E47] dark:text-[#34D399]">
+                    {totalUnitsSold} u · INR {totalRevenue.toLocaleString('en-IN')}
+                  </strong>
+                </div>
+                <div>
+                  <span className="font-sans text-[#617869] block">Feedback Logged</span>
+                  <strong className="text-[#0C1C12] dark:text-[#ECFDF4]">
+                    +{feedback.filter((f: any) => f.sentiment === 'Positive').length} / -{feedback.filter((f: any) => f.sentiment === 'Negative').length}
+                  </strong>
+                </div>
+                <div>
+                  <span className="font-sans text-[#617869] block">Net Event ROI</span>
+                  <strong
+                    className={
+                      settlementRoiPct >= 0
+                        ? 'text-[#0D6E47] dark:text-[#34D399]'
+                        : 'text-[#DC2626] dark:text-[#FCA5A5]'
+                    }
+                  >
+                    {settlementRoiPct >= 0 ? `+${settlementRoiPct}%` : `${settlementRoiPct}%`}
+                  </strong>
+                </div>
+              </div>
+            </div>
+
+            <label className="flex items-center gap-2 text-[#0C1C12] dark:text-[#ECFDF4] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={closeAutoReport}
+                onChange={(e) => setCloseAutoReport(e.target.checked)}
+                className="accent-[#0D6E47] dark:accent-[#10B981]"
+              />
+              <span>Automatically generate AI Intelligence Report &amp; notify Leadership Team on close</span>
+            </label>
+
+            <div className="flex justify-end gap-2.5 pt-2 border-t border-[#D7E2D8] dark:border-[#1F3528]">
+              <button
+                type="button"
+                disabled={runningReport}
+                onClick={() => setShowClosingModal(false)}
+                className="px-4 py-2 border border-[#D7E2D8] dark:border-[#223A2C] text-[#0C1C12] dark:text-[#ECFDF4] rounded-xl font-medium cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={runningReport || uploadingClosingSlips}
+                onClick={handleFinalizeClosing}
+                className="inline-flex items-center gap-1.5 px-5 py-2 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl font-semibold cursor-pointer disabled:opacity-60"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                {runningReport ? 'Finalizing & Closing...' : 'Confirm Close & Finalize Settlement'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

@@ -1,10 +1,14 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, Users } from 'lucide-react';
+import { ChevronRight, Users } from 'lucide-react';
 import { BtlEvent, EventAttendanceItem, NavPage } from '../types';
+import {
+  MemberActivityInspectorModal,
+  MemberActivityRecord,
+} from './MemberActivityInspectorModal';
 
 export type LeaderboardScope = 'week' | 'all';
 export type LeaderboardTierFilter = 'all' | 'Full-Timer' | 'Intern';
-export type LeaderboardSortKey = 'overall' | 'sales' | 'feedback' | 'participation';
+export type LeaderboardSortKey = 'overall' | 'sales' | 'feedback' | 'leads' | 'recharges' | 'participation';
 
 interface LeaderboardMemberProfile {
   uid: string | null;
@@ -21,6 +25,7 @@ interface LeaderboardSourcePayload {
   weekEvents?: BtlEvent[];
   sales?: any[];
   feedback?: any[];
+  leads?: any[];
   coupons?: any[];
   recharges?: any[];
   media?: any[];
@@ -34,26 +39,13 @@ interface EventPerformanceLeaderboardProps {
   };
   activeWeekLabel?: string;
   onNavigate: (page: NavPage, eventId?: string) => void;
+  hideOperationalLinks?: boolean;
 }
 
-interface RankedMemberRow {
-  name: string;
+interface RankedMemberRow extends MemberActivityRecord {
   uid: string | null;
   memberTier: 'Full-Timer' | 'Intern';
-  region: string;
-  salesRevenue: number;
-  unitsSold: number;
   purchasersCount: number;
-  feedbackCount: number;
-  positiveFeedback: number;
-  negativeFeedback: number;
-  eventsParticipated: number;
-  attendanceDaysPresent: number;
-  attendanceDaysLate: number;
-  couponsCount: number;
-  rechargeAmount: number;
-  mediaCount: number;
-  participatedEvents: { id: string; eventCode: string; name: string; eventDate: string; status: string }[];
   compositeScore: number;
 }
 
@@ -62,11 +54,12 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
   participationSnapshot,
   activeWeekLabel,
   onNavigate,
+  hideOperationalLinks = false,
 }) => {
   const [scope, setScope] = useState<LeaderboardScope>('week');
   const [tierFilter, setTierFilter] = useState<LeaderboardTierFilter>('all');
   const [sortBy, setSortBy] = useState<LeaderboardSortKey>('overall');
-  const [expandedMember, setExpandedMember] = useState<string | null>(null);
+  const [inspectedMemberName, setInspectedMemberName] = useState<string | null>(null);
 
   const rankedMembers = useMemo<RankedMemberRow[]>(() => {
     if (!source) return [];
@@ -82,6 +75,9 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
     );
     const scopedFeedback = (source.feedback || []).filter((f) =>
       scope === 'week' ? f.inActiveWeek || scopedEventIds.has(f.eventId) : true
+    );
+    const scopedLeads = (source.leads || []).filter((l) =>
+      scope === 'week' ? l.inActiveWeek || scopedEventIds.has(l.eventId) : true
     );
     const scopedCoupons = (source.coupons || []).filter((c) =>
       scope === 'week' ? c.inActiveWeek || scopedEventIds.has(c.eventId) : true
@@ -163,6 +159,9 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
     for (const f of scopedFeedback) {
       if (f.hasExplicitActorName && f.actorName) registerMember(f.actorName);
     }
+    for (const l of scopedLeads) {
+      if (l.hasExplicitActorName && l.actorName) registerMember(l.actorName);
+    }
     for (const c of scopedCoupons) {
       if (c.hasExplicitActorName && c.actorName) registerMember(c.actorName);
     }
@@ -231,6 +230,7 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
 
       const memberSales = scopedSales.filter((s) => belongsToMember(s, true));
       const memberFeedback = scopedFeedback.filter((f) => belongsToMember(f, true));
+      const memberLeads = scopedLeads.filter((l) => belongsToMember(l, false));
       const memberCoupons = scopedCoupons.filter((c) => belongsToMember(c, false));
       const memberRecharges = scopedRecharges.filter((r) => belongsToMember(r, false));
       const memberMedia = scopedMedia.filter((m) => belongsToMember(m, false));
@@ -238,6 +238,7 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
       for (const rec of [
         ...memberSales,
         ...memberFeedback,
+        ...memberLeads,
         ...memberCoupons,
         ...memberRecharges,
         ...memberMedia,
@@ -253,7 +254,13 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
       const feedbackCount = memberFeedback.length;
       const positiveFeedback = memberFeedback.filter((f) => f.sentiment === 'Positive').length;
       const negativeFeedback = memberFeedback.filter((f) => f.sentiment === 'Negative').length;
+      const neutralFeedback = Math.max(0, feedbackCount - positiveFeedback - negativeFeedback);
+      const leadsCount = memberLeads.length;
       const couponsCount = memberCoupons.reduce((sum, c) => sum + Number(c.couponsCount || 0), 0);
+      const rechargesCount = memberRecharges.filter(
+        (r) => Boolean(r.recharged) || Number(r.rechargeAmount || 0) > 0
+      ).length;
+      const appInstallsCount = memberRecharges.filter((r) => Boolean(r.appInstalled)).length;
       const rechargeAmount = memberRecharges.reduce((sum, r) => sum + Number(r.rechargeAmount || 0), 0);
       const mediaCount = memberMedia.length;
 
@@ -267,6 +274,7 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
           name: ev.name,
           eventDate: ev.eventDate,
           status: ev.status,
+          location: ev.location,
         }));
 
       const eventsParticipated = participatedEvents.length;
@@ -276,19 +284,66 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
         uid: profile.uid,
         memberTier: profile.memberTier,
         region: profile.region,
+        scopeLabel: scope === 'week' ? activeWeekLabel || 'Current Week' : 'All Time',
         salesRevenue,
         unitsSold,
         purchasersCount,
         feedbackCount,
         positiveFeedback,
         negativeFeedback,
+        neutralFeedback,
+        leadsCount,
         eventsParticipated,
         attendanceDaysPresent,
         attendanceDaysLate,
         couponsCount,
+        rechargesCount,
+        appInstallsCount,
         rechargeAmount,
         mediaCount,
         participatedEvents,
+        recentRecharges: memberRecharges.map((r: any) => {
+          const ev = eventById.get(r.eventId);
+          return {
+            id: r.id,
+            eventCode: ev?.eventCode,
+            eventName: ev?.name,
+            customerName: r.customerName || 'App Subscriber',
+            mobileMasked: r.mobileMasked || '',
+            rechargeAmount: Number(r.rechargeAmount || 0),
+            appInstalled: Boolean(r.appInstalled),
+            recharged: Boolean(r.recharged),
+            date: String(r.date || '').slice(0, 10),
+          };
+        }),
+        recentLeads: memberLeads.map((l: any) => {
+          const ev = eventById.get(l.eventId);
+          return {
+            id: l.id,
+            eventCode: ev?.eventCode,
+            eventName: ev?.name,
+            leadName: l.leadName || 'Walk-in Visitor',
+            leadType: l.leadType || 'Consumer Subscription',
+            mobileMasked: l.mobileMasked || '',
+            interestedProducts: l.interestedProducts || '',
+            status: l.status || 'New',
+            date: String(l.date || '').slice(0, 10),
+          };
+        }),
+        recentFeedbacks: memberFeedback.map((f: any) => {
+          const ev = eventById.get(f.eventId);
+          return {
+            id: f.id,
+            eventCode: ev?.eventCode,
+            eventName: ev?.name,
+            feedbackCode: f.feedbackCode,
+            customerName: f.customerName || 'Walk-in Customer',
+            sentiment: f.sentiment || 'Positive',
+            product: f.product || '',
+            feedbackText: f.feedbackText || '',
+            date: String(f.feedbackDate || '').slice(0, 10),
+          };
+        }),
         compositeScore: 0,
       });
     }
@@ -296,17 +351,16 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
     const filteredByTier =
       tierFilter === 'all' ? rows : rows.filter((r) => r.memberTier === tierFilter);
 
-    // Normalize relative ranks (0..1) across the 3 requested pillars so Overall ranking is transparent & balanced
     const maxSales = Math.max(1, ...filteredByTier.map((r) => r.salesRevenue));
-    const maxFeedback = Math.max(1, ...filteredByTier.map((r) => r.feedbackCount));
+    const maxFeedback = Math.max(1, ...filteredByTier.map((r) => r.feedbackCount + r.leadsCount));
     const maxParticipation = Math.max(
       1,
       ...filteredByTier.map((r) => r.eventsParticipated * 2 + r.attendanceDaysPresent)
     );
 
     const scored = filteredByTier.map((r) => {
-      const salesNorm = r.salesRevenue / maxSales;
-      const fbNorm = r.feedbackCount / maxFeedback;
+      const salesNorm = (r.salesRevenue + r.rechargeAmount * 0.5) / maxSales;
+      const fbNorm = (r.feedbackCount + r.leadsCount) / maxFeedback;
       const partNorm = (r.eventsParticipated * 2 + r.attendanceDaysPresent) / maxParticipation;
       return {
         ...r,
@@ -331,6 +385,22 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
           a.name.localeCompare(b.name)
         );
       }
+      if (sortBy === 'leads') {
+        return (
+          b.leadsCount - a.leadsCount ||
+          b.feedbackCount - a.feedbackCount ||
+          b.salesRevenue - a.salesRevenue ||
+          a.name.localeCompare(b.name)
+        );
+      }
+      if (sortBy === 'recharges') {
+        return (
+          b.rechargesCount - a.rechargesCount ||
+          b.rechargeAmount - a.rechargeAmount ||
+          b.salesRevenue - a.salesRevenue ||
+          a.name.localeCompare(b.name)
+        );
+      }
       if (sortBy === 'participation') {
         return (
           b.eventsParticipated - a.eventsParticipated ||
@@ -347,12 +417,14 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
         a.name.localeCompare(b.name)
       );
     });
-  }, [source, participationSnapshot, scope, tierFilter, sortBy]);
+  }, [source, participationSnapshot, scope, tierFilter, sortBy, activeWeekLabel]);
 
   const maxBarValue = useMemo(() => {
     if (rankedMembers.length === 0) return 1;
     if (sortBy === 'sales') return Math.max(1, ...rankedMembers.map((r) => r.salesRevenue));
     if (sortBy === 'feedback') return Math.max(1, ...rankedMembers.map((r) => r.feedbackCount));
+    if (sortBy === 'leads') return Math.max(1, ...rankedMembers.map((r) => r.leadsCount));
+    if (sortBy === 'recharges') return Math.max(1, ...rankedMembers.map((r) => r.rechargesCount));
     if (sortBy === 'participation') {
       return Math.max(1, ...rankedMembers.map((r) => r.eventsParticipated));
     }
@@ -365,12 +437,24 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
         ? row.salesRevenue
         : sortBy === 'feedback'
         ? row.feedbackCount
+        : sortBy === 'leads'
+        ? row.leadsCount
+        : sortBy === 'recharges'
+        ? row.rechargesCount
         : sortBy === 'participation'
         ? row.eventsParticipated
         : row.compositeScore;
     if (val <= 0) return 0;
     return Math.max(6, Math.round((val / maxBarValue) * 100));
   };
+
+  const inspectedMember = useMemo(
+    () =>
+      inspectedMemberName
+        ? rankedMembers.find((r) => r.name.toLowerCase() === inspectedMemberName.toLowerCase()) || null
+        : null,
+    [rankedMembers, inspectedMemberName]
+  );
 
   const topThree = rankedMembers.slice(0, 3);
 
@@ -443,6 +527,8 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
               [
                 { id: 'overall', label: 'Overall' },
                 { id: 'sales', label: 'Total Sales' },
+                { id: 'recharges', label: 'Recharges' },
+                { id: 'leads', label: 'Leads' },
                 { id: 'feedback', label: 'Feedback' },
                 { id: 'participation', label: 'Events' },
               ] as const
@@ -490,9 +576,7 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
                 <button
                   key={member.name}
                   type="button"
-                  onClick={() =>
-                    setExpandedMember((prev) => (prev === member.name ? null : member.name))
-                  }
+                  onClick={() => setInspectedMemberName(member.name)}
                   className="text-left p-3.5 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] bg-white dark:bg-[#0F1C15] hover:border-[#0D6E47] dark:hover:border-[#34D399] active:bg-[#F8FAF8] dark:active:bg-[#15261D] transition-colors cursor-pointer space-y-2"
                 >
                   <div className="flex items-start justify-between gap-2">
@@ -516,24 +600,29 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
                     </span>
                   </div>
 
-                  <div className="pt-2 border-t border-[#E8EFE8] dark:border-[#1F3528] grid grid-cols-3 gap-2 text-[11px]">
-                    <div>
-                      <div className="text-[#617869] dark:text-[#7C9887]">Units Sold</div>
-                      <div className="font-mono font-semibold text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums">
-                        {member.unitsSold}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[#617869] dark:text-[#7C9887]">Feedbacks</div>
-                      <div className="font-mono font-semibold text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums">
-                        {member.feedbackCount}
-                      </div>
-                    </div>
+                  <div className="pt-2 border-t border-[#E8EFE8] dark:border-[#1F3528] grid grid-cols-4 gap-2 text-[11px]">
                     <div>
                       <div className="text-[#617869] dark:text-[#7C9887]">Events</div>
                       <div className="font-mono font-semibold text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums">
                         {member.eventsParticipated}
-                        {member.attendanceDaysPresent > 0 ? ` (${member.attendanceDaysPresent}d)` : ''}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[#617869] dark:text-[#7C9887]">Recharges</div>
+                      <div className="font-mono font-semibold text-[#0D6E47] dark:text-[#34D399] tabular-nums">
+                        {member.rechargesCount}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[#617869] dark:text-[#7C9887]">Leads</div>
+                      <div className="font-mono font-semibold text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums">
+                        {member.leadsCount}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[#617869] dark:text-[#7C9887]">Feedback</div>
+                      <div className="font-mono font-semibold text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums">
+                        {member.feedbackCount}
                       </div>
                     </div>
                   </div>
@@ -545,16 +634,15 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
           {/* Mobile Ranked Cards */}
           <div className="md:hidden divide-y divide-[#D7E2D8] dark:divide-[#1F3528]">
             {rankedMembers.map((row, idx) => {
-              const isExpanded = expandedMember === row.name;
               const pct = getRowProgressPct(row);
               return (
                 <div
                   key={row.name}
-                  className={isExpanded ? 'bg-[#F0F7F2]/60 dark:bg-[#13291E]/80' : 'bg-white dark:bg-[#0F1C15]'}
+                  className="bg-white dark:bg-[#0F1C15]"
                 >
                   <button
                     type="button"
-                    onClick={() => setExpandedMember(isExpanded ? null : row.name)}
+                    onClick={() => setInspectedMemberName(row.name)}
                     className="w-full text-left p-4 space-y-2.5 active:bg-[#F8FAF8] dark:active:bg-[#15261D] cursor-pointer"
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -566,11 +654,7 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
                           <span className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4] truncate">
                             {row.name}
                           </span>
-                          {isExpanded ? (
-                            <ChevronDown className="w-3.5 h-3.5 text-[#0D6E47] dark:text-[#34D399] shrink-0" />
-                          ) : (
-                            <ChevronRight className="w-3.5 h-3.5 text-[#617869] dark:text-[#7C9887] shrink-0" />
-                          )}
+                          <ChevronRight className="w-3.5 h-3.5 text-[#0D6E47] dark:text-[#34D399] shrink-0" />
                         </div>
                         <div className="text-[11px] text-[#617869] dark:text-[#7C9887] mt-0.5">
                           {row.memberTier === 'Full-Timer' ? 'Marketing Executive' : 'Intern'}
@@ -588,18 +672,29 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2 text-[11px]">
-                      <div className="bg-[#FAFDFB] dark:bg-[#122219] border border-[#D7E2D8] dark:border-[#1F3528] rounded-lg px-2.5 py-1.5">
-                        <div className="text-[#617869] dark:text-[#7C9887]">Events &amp; Attendance</div>
+                    <div className="grid grid-cols-4 gap-1.5 text-[11px]">
+                      <div className="bg-[#FAFDFB] dark:bg-[#122219] border border-[#D7E2D8] dark:border-[#1F3528] rounded-lg px-2 py-1.5">
+                        <div className="text-[10px] text-[#617869] dark:text-[#7C9887]">Events</div>
                         <div className="font-mono font-semibold text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums">
-                          {row.eventsParticipated} event{row.eventsParticipated === 1 ? '' : 's'} ·{' '}
-                          {row.attendanceDaysPresent} check-in{row.attendanceDaysPresent === 1 ? '' : 's'}
+                          {row.eventsParticipated}
                         </div>
                       </div>
-                      <div className="bg-[#FAFDFB] dark:bg-[#122219] border border-[#D7E2D8] dark:border-[#1F3528] rounded-lg px-2.5 py-1.5">
-                        <div className="text-[#617869] dark:text-[#7C9887]">Feedback Collected</div>
+                      <div className="bg-[#FAFDFB] dark:bg-[#122219] border border-[#D7E2D8] dark:border-[#1F3528] rounded-lg px-2 py-1.5">
+                        <div className="text-[10px] text-[#617869] dark:text-[#7C9887]">Recharges</div>
+                        <div className="font-mono font-semibold text-[#0D6E47] dark:text-[#34D399] tabular-nums">
+                          {row.rechargesCount}
+                        </div>
+                      </div>
+                      <div className="bg-[#FAFDFB] dark:bg-[#122219] border border-[#D7E2D8] dark:border-[#1F3528] rounded-lg px-2 py-1.5">
+                        <div className="text-[10px] text-[#617869] dark:text-[#7C9887]">Leads</div>
                         <div className="font-mono font-semibold text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums">
-                          {row.feedbackCount} ({row.positiveFeedback} pos · {row.negativeFeedback} neg)
+                          {row.leadsCount}
+                        </div>
+                      </div>
+                      <div className="bg-[#FAFDFB] dark:bg-[#122219] border border-[#D7E2D8] dark:border-[#1F3528] rounded-lg px-2 py-1.5">
+                        <div className="text-[10px] text-[#617869] dark:text-[#7C9887]">Feedback</div>
+                        <div className="font-mono font-semibold text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums">
+                          {row.feedbackCount}
                         </div>
                       </div>
                     </div>
@@ -615,65 +710,6 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
                       />
                     </div>
                   </button>
-
-                  {isExpanded && (
-                    <div className="px-4 pb-4 space-y-3">
-                      <div className="space-y-1.5">
-                        <div className="text-[11px] font-semibold text-[#425B4B] dark:text-[#A6C0B0]">
-                          Events Participated ({row.participatedEvents.length})
-                        </div>
-                        {row.participatedEvents.length === 0 ? (
-                          <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">
-                            No event participations recorded in this scope.
-                          </div>
-                        ) : (
-                          <div className="divide-y divide-[#D7E2D8] dark:divide-[#1F3528] border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl bg-white dark:bg-[#0F1C15]">
-                            {row.participatedEvents.map((ev) => (
-                              <button
-                                key={ev.id}
-                                type="button"
-                                onClick={() => onNavigate('event-details', ev.id)}
-                                className="w-full text-left px-3 py-2.5 min-h-[40px] flex items-center justify-between gap-2 active:bg-[#F8FAF8] dark:active:bg-[#15261D] cursor-pointer"
-                              >
-                                <div className="min-w-0 truncate">
-                                  <span className="font-mono text-[#0D6E47] dark:text-[#34D399] mr-2">
-                                    {ev.eventCode}
-                                  </span>
-                                  <span className="font-medium text-[#0C1C12] dark:text-[#ECFDF4]">
-                                    {ev.name}
-                                  </span>
-                                </div>
-                                <span className="font-mono text-[11px] text-[#617869] dark:text-[#7C9887] shrink-0">
-                                  {ev.eventDate}
-                                </span>
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl bg-white dark:bg-[#0F1C15] p-3 space-y-1.5 text-[11px]">
-                        <div className="flex justify-between">
-                          <span className="text-[#425B4B] dark:text-[#A6C0B0]">Farm Visit Coupons</span>
-                          <span className="font-mono font-semibold text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums">
-                            {row.couponsCount}
-                          </span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-[#425B4B] dark:text-[#A6C0B0]">App Wallet Recharges</span>
-                          <span className="font-mono font-semibold text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums">
-                            INR {row.rechargeAmount.toLocaleString('en-IN')}
-                          </span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-[#425B4B] dark:text-[#A6C0B0]">Photos &amp; Videos Uploaded</span>
-                          <span className="font-mono font-semibold text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums">
-                            {row.mediaCount}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                  )}
                 </div>
               );
             })}
@@ -685,7 +721,7 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
               <thead className="bg-[#F8FAF8] dark:bg-[#122219] text-[#425B4B] dark:text-[#A6C0B0] border-b border-[#D7E2D8] dark:border-[#1F3528]">
                 <tr>
                   <th className="py-2.5 px-4 font-medium w-14">Rank</th>
-                  <th className="py-2.5 px-4 font-medium">Team Member</th>
+                  <th className="py-2.5 px-4 font-medium">Team Member (Click to Inspect)</th>
                   <th className="py-2.5 px-3 font-medium text-right">
                     <button
                       type="button"
@@ -694,7 +730,29 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
                         sortBy === 'participation' ? 'text-[#0D6E47] dark:text-[#34D399] font-semibold' : ''
                       }`}
                     >
-                      Events &amp; Attendance
+                      Events
+                    </button>
+                  </th>
+                  <th className="py-2.5 px-3 font-medium text-right">
+                    <button
+                      type="button"
+                      onClick={() => setSortBy('recharges')}
+                      className={`font-medium hover:text-[#0D6E47] dark:hover:text-[#34D399] cursor-pointer ${
+                        sortBy === 'recharges' ? 'text-[#0D6E47] dark:text-[#34D399] font-semibold' : ''
+                      }`}
+                    >
+                      Recharges
+                    </button>
+                  </th>
+                  <th className="py-2.5 px-3 font-medium text-right">
+                    <button
+                      type="button"
+                      onClick={() => setSortBy('leads')}
+                      className={`font-medium hover:text-[#0D6E47] dark:hover:text-[#34D399] cursor-pointer ${
+                        sortBy === 'leads' ? 'text-[#0D6E47] dark:text-[#34D399] font-semibold' : ''
+                      }`}
+                    >
+                      Leads
                     </button>
                   </th>
                   <th className="py-2.5 px-3 font-medium text-right">
@@ -705,7 +763,7 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
                         sortBy === 'feedback' ? 'text-[#0D6E47] dark:text-[#34D399] font-semibold' : ''
                       }`}
                     >
-                      Feedback Collected
+                      Feedbacks
                     </button>
                   </th>
                   <th className="py-2.5 px-3 font-medium text-right">
@@ -719,147 +777,81 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
                       Total Sales
                     </button>
                   </th>
-                  <th className="py-2.5 px-4 font-medium w-36">Relative Pace</th>
+                  <th className="py-2.5 px-4 font-medium w-32">Pace</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#D7E2D8] dark:divide-[#1F3528]">
                 {rankedMembers.map((row, idx) => {
-                  const isExpanded = expandedMember === row.name;
                   const pct = getRowProgressPct(row);
                   return (
-                    <React.Fragment key={row.name}>
-                      <tr
-                        onClick={() => setExpandedMember(isExpanded ? null : row.name)}
-                        className={`cursor-pointer transition-colors ${
-                          isExpanded
-                            ? 'bg-[#F0F7F2] dark:bg-[#13291E]'
-                            : 'hover:bg-[#FAFDFB] dark:hover:bg-[#15261D]'
-                        }`}
-                      >
-                        <td className="py-3 px-4 font-mono font-bold tabular-nums text-[#0D6E47] dark:text-[#34D399]">
-                          #{idx + 1}
-                        </td>
-                        <td className="py-3 px-4">
-                          <div className="flex items-center gap-1.5 font-medium text-[#0C1C12] dark:text-[#ECFDF4]">
-                            <span>{row.name}</span>
-                            {isExpanded ? (
-                              <ChevronDown className="w-3.5 h-3.5 text-[#0D6E47] dark:text-[#34D399]" />
-                            ) : (
-                              <ChevronRight className="w-3.5 h-3.5 text-[#617869] dark:text-[#7C9887]" />
-                            )}
-                          </div>
-                          <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">
-                            {row.memberTier === 'Full-Timer' ? 'Marketing Executive' : 'Intern'}
-                            {' · '}
-                            {row.region}
-                          </div>
-                        </td>
-                        <td className="py-3 px-3 text-right font-mono tabular-nums">
-                          <div className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
-                            {row.eventsParticipated} event{row.eventsParticipated === 1 ? '' : 's'}
-                          </div>
-                          <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">
-                            {row.attendanceDaysPresent} check-in{row.attendanceDaysPresent === 1 ? '' : 's'}
-                          </div>
-                        </td>
-                        <td className="py-3 px-3 text-right font-mono tabular-nums">
-                          <div className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">{row.feedbackCount}</div>
-                          <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">
-                            {row.positiveFeedback} pos · {row.negativeFeedback} neg
-                          </div>
-                        </td>
-                        <td className="py-3 px-3 text-right font-mono tabular-nums">
-                          <div className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
-                            INR {row.salesRevenue.toLocaleString('en-IN')}
-                          </div>
-                          <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">
-                            {row.unitsSold} units · {row.purchasersCount} buyers
-                          </div>
-                        </td>
-                        <td className="py-3 px-4">
-                          <div className="h-2 rounded-full bg-[#E8EFE8] dark:bg-[#1A2E22] overflow-hidden">
-                            <div
-                              className={`h-full rounded-full ${
-                                idx === 0
-                                  ? 'bg-[#0D6E47] dark:bg-[#10B981]'
-                                  : 'bg-[#22C55E] dark:bg-[#34D399]'
-                              }`}
-                              style={{ width: `${pct}%` }}
-                            />
-                          </div>
-                        </td>
-                      </tr>
-
-                      {isExpanded && (
-                        <tr className="bg-[#FAFDFB] dark:bg-[#122219]">
-                          <td colSpan={6} className="px-5 py-4 border-t border-[#D7E2D8] dark:border-[#1F3528]">
-                            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-                              <div className="lg:col-span-7 space-y-2">
-                                <div className="text-[11px] font-semibold text-[#425B4B] dark:text-[#A6C0B0]">
-                                  Events Participated ({row.participatedEvents.length})
-                                </div>
-                                {row.participatedEvents.length === 0 ? (
-                                  <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">
-                                    No event participations recorded in this scope.
-                                  </div>
-                                ) : (
-                                  <div className="divide-y divide-[#D7E2D8] dark:divide-[#1F3528] border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl bg-white dark:bg-[#0F1C15]">
-                                    {row.participatedEvents.map((ev) => (
-                                      <div
-                                        key={ev.id}
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          onNavigate('event-details', ev.id);
-                                        }}
-                                        className="px-3 py-2 flex items-center justify-between gap-2 hover:bg-[#F8FAF8] dark:hover:bg-[#15261D] cursor-pointer transition-colors"
-                                      >
-                                        <div className="min-w-0 truncate">
-                                          <span className="font-mono text-[#0D6E47] dark:text-[#34D399] mr-2">
-                                            {ev.eventCode}
-                                          </span>
-                                          <span className="font-medium text-[#0C1C12] dark:text-[#ECFDF4]">
-                                            {ev.name}
-                                          </span>
-                                        </div>
-                                        <span className="font-mono text-[11px] text-[#617869] dark:text-[#7C9887] shrink-0">
-                                          {ev.eventDate} · {ev.status}
-                                        </span>
-                                      </div>
-                                    ))}
-                                  </div>
-                                )}
-                              </div>
-
-                              <div className="lg:col-span-5 space-y-2">
-                                <div className="text-[11px] font-semibold text-[#425B4B] dark:text-[#A6C0B0]">
-                                  Additional Field Outputs
-                                </div>
-                                <div className="border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl bg-white dark:bg-[#0F1C15] p-3 space-y-1.5 text-[11px]">
-                                  <div className="flex justify-between">
-                                    <span className="text-[#425B4B] dark:text-[#A6C0B0]">Farm Visit Coupons</span>
-                                    <span className="font-mono font-semibold text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums">
-                                      {row.couponsCount}
-                                    </span>
-                                  </div>
-                                  <div className="flex justify-between">
-                                    <span className="text-[#425B4B] dark:text-[#A6C0B0]">App Wallet Recharges</span>
-                                    <span className="font-mono font-semibold text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums">
-                                      INR {row.rechargeAmount.toLocaleString('en-IN')}
-                                    </span>
-                                  </div>
-                                  <div className="flex justify-between">
-                                    <span className="text-[#425B4B] dark:text-[#A6C0B0]">Photos &amp; Videos Uploaded</span>
-                                    <span className="font-mono font-semibold text-[#0C1C12] dark:text-[#ECFDF4] tabular-nums">
-                                      {row.mediaCount}
-                                    </span>
-                                  </div>
-                                </div>
-                              </div>
-                            </div>
-                          </td>
-                        </tr>
-                      )}
-                    </React.Fragment>
+                    <tr
+                      key={row.name}
+                      onClick={() => setInspectedMemberName(row.name)}
+                      className="cursor-pointer transition-colors hover:bg-[#FAFDFB] dark:hover:bg-[#15261D]"
+                    >
+                      <td className="py-3 px-4 font-mono font-bold tabular-nums text-[#0D6E47] dark:text-[#34D399]">
+                        #{idx + 1}
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="flex items-center gap-1.5 font-medium text-[#0C1C12] dark:text-[#ECFDF4]">
+                          <span>{row.name}</span>
+                          <ChevronRight className="w-3.5 h-3.5 text-[#0D6E47] dark:text-[#34D399]" />
+                        </div>
+                        <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">
+                          {row.memberTier === 'Full-Timer' ? 'Marketing Executive' : 'Intern'}
+                          {' · '}
+                          {row.region}
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono tabular-nums">
+                        <div className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
+                          {row.eventsParticipated}
+                        </div>
+                        <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">
+                          {row.attendanceDaysPresent} chk
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono tabular-nums">
+                        <div className="font-semibold text-[#0D6E47] dark:text-[#34D399]">
+                          {row.rechargesCount}
+                        </div>
+                        <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">
+                          {row.rechargeAmount > 0 ? `₹${row.rechargeAmount.toLocaleString('en-IN')}` : `${row.appInstallsCount} app`}
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono tabular-nums">
+                        <div className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
+                          {row.leadsCount}
+                        </div>
+                        <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">taken</div>
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono tabular-nums">
+                        <div className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">{row.feedbackCount}</div>
+                        <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">
+                          {row.positiveFeedback} pos · {row.negativeFeedback} neg
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono tabular-nums">
+                        <div className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
+                          INR {row.salesRevenue.toLocaleString('en-IN')}
+                        </div>
+                        <div className="text-[11px] text-[#617869] dark:text-[#7C9887]">
+                          {row.unitsSold} units
+                        </div>
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="h-2 rounded-full bg-[#E8EFE8] dark:bg-[#1A2E22] overflow-hidden">
+                          <div
+                            className={`h-full rounded-full ${
+                              idx === 0
+                                ? 'bg-[#0D6E47] dark:bg-[#10B981]'
+                                : 'bg-[#22C55E] dark:bg-[#34D399]'
+                            }`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </td>
+                    </tr>
                   );
                 })}
               </tbody>
@@ -867,6 +859,13 @@ export const EventPerformanceLeaderboard: React.FC<EventPerformanceLeaderboardPr
           </div>
         </div>
       )}
+
+      <MemberActivityInspectorModal
+        member={inspectedMember}
+        onClose={() => setInspectedMemberName(null)}
+        onNavigate={onNavigate}
+        hideOperationalLinks={hideOperationalLinks}
+      />
     </div>
   );
 };

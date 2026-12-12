@@ -12,7 +12,11 @@ import {
   ToggleLeft,
   ToggleRight,
 } from 'lucide-react';
-import { getGoogleWorkspaceAccessToken, reconnectGoogleWorkspace } from '../lib/firebase';
+import {
+  getGoogleWorkspaceAccessToken,
+  reconnectGoogleWorkspace,
+  subscribeGoogleWorkspaceToken,
+} from '../lib/firebase';
 import {
   backupAllBtlDataToGoogleDriveFs,
   fetchLocalUploadFilesFs,
@@ -103,6 +107,12 @@ export const GoogleDriveSyncPanel: React.FC<{
   useEffect(() => {
     refreshInventory();
   }, [externalMedia]);
+
+  useEffect(() => {
+    return subscribeGoogleWorkspaceToken(() => {
+      setHasToken(Boolean(getGoogleWorkspaceAccessToken()));
+    });
+  }, []);
 
   const toggleCategoryAutoSync = (categoryName: string) => {
     setAutoSyncCategories((prev) => {
@@ -209,7 +219,7 @@ export const GoogleDriveSyncPanel: React.FC<{
         );
       } else {
         setStatusMsg(
-          `All ${res.syncedCount} photo(s) securely synchronized to ${res.ownerEmail}'s Google Drive ("Sids Farm BTL Intelligence / Event Photos").`
+          `All ${res.syncedCount} file(s) securely organized by event inside ${res.ownerEmail}'s Google Drive ("Sids Farm BTL Intelligence / Events").`
         );
       }
     } catch (err: any) {
@@ -470,7 +480,7 @@ export const GoogleDriveSyncPanel: React.FC<{
             </div>
 
             <p className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0] leading-relaxed">
-              Safeguard all event photos in your Google Drive under <strong>Sids Farm BTL Intelligence / Event Photos</strong>.
+              Automatically organizes each event&apos;s photos and bills inside <strong>Sids Farm BTL Intelligence / Events / &lt;Event Name&gt;</strong>.
             </p>
           </div>
 
@@ -580,7 +590,7 @@ export const GoogleDriveSyncPanel: React.FC<{
 
             {confirmAction.type === 'sync_photos' && (
               <p className="text-[#425B4B] dark:text-[#A6C0B0] leading-relaxed">
-                Sync <strong>{confirmAction.totalPhotos}</strong> photo(s) into <strong>{currentUser.email}</strong>&apos;s Google Drive under <strong>Sids Farm BTL Intelligence / Event Photos</strong>?
+                Sync <strong>{confirmAction.totalPhotos}</strong> pending file(s) into <strong>{currentUser.email}</strong>&apos;s Google Drive organized by event name under <strong>Sids Farm BTL Intelligence / Events</strong>?
               </p>
             )}
 

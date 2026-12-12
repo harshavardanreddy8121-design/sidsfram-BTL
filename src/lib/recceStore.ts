@@ -29,8 +29,8 @@ import {
 } from '../types';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import {
-  BOOTSTRAP_ADMIN_EMAIL,
   createEventFs,
+  isBootstrapEmail,
   isUserFullTimerOrLeader,
   logAuditFs,
   withExponentialBackoff,
@@ -99,7 +99,7 @@ async function getTeamUidsForRecce(currentUid: string): Promise<string[]> {
 export function isUserLeadershipOrAdmin(user: DbUser | null | undefined): boolean {
   if (!user) return false;
   return (
-    user.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase() ||
+    isBootstrapEmail(user.email) ||
     user.roleName === 'Leadership Team'
   );
 }
@@ -220,9 +220,7 @@ function mapRecceDoc(id: string, d: any): BtlRecceItem {
 
 function buildRecceScopeQuery(currentUser?: DbUser | null) {
   const uid = requireAuthUid();
-  const isBootstrap =
-    (auth.currentUser?.email || currentUser?.email || '').toLowerCase() ===
-    BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+  const isBootstrap = isBootstrapEmail(auth.currentUser?.email || currentUser?.email);
   const canReadAll = isBootstrap || (currentUser ? isUserFullTimerOrLeader(currentUser) : false);
   return canReadAll
     ? collection(db, 'btl_recces')
@@ -1000,7 +998,10 @@ export async function setFinanceAccessGrantFs(
 
 // ---------------- RECCE-ONLY SAMPLE / MOCK DATA ----------------
 
-export async function seedDemoRecceDataFs(currentUser: DbUser): Promise<number> {
+export async function seedDemoRecceDataFs(
+  currentUser: DbUser,
+  options?: { forceReplace?: boolean }
+): Promise<number> {
   const uid = requireAuthUid();
   const fullTimer = isUserFullTimerOrLeader(currentUser);
   if (!fullTimer) {
@@ -1010,6 +1011,16 @@ export async function seedDemoRecceDataFs(currentUser: DbUser): Promise<number> 
   const conductedByName = trunc(currentUser.name || auth.currentUser?.displayName || 'Field Executive', 120);
   const authorizedUids = await getTeamUidsForRecce(uid);
   const today = new Date().toISOString().slice(0, 10);
+  const shiftDate = (days: number) => {
+    const dt = new Date();
+    dt.setUTCDate(dt.getUTCDate() + days);
+    return dt.toISOString().slice(0, 10);
+  };
+  const d6 = shiftDate(-6);
+  const d12 = shiftDate(-12);
+  const d18 = shiftDate(-18);
+  const d23 = shiftDate(-23);
+  const d27 = shiftDate(-27);
   const nowIso = new Date().toISOString();
 
   const samples: {
@@ -1129,7 +1140,7 @@ export async function seedDemoRecceDataFs(currentUser: DbUser): Promise<number> 
         gpsAccuracyMeters: 18,
         locationCapturedAt: nowIso,
         locationSource: 'PLACE_SEARCH',
-        recceDate: today,
+        recceDate: d27,
         conductedByUid: uid,
         conductedByName,
         conductedByTier,
@@ -1219,7 +1230,7 @@ export async function seedDemoRecceDataFs(currentUser: DbUser): Promise<number> 
         gpsAccuracyMeters: 10,
         locationCapturedAt: nowIso,
         locationSource: 'GPS',
-        recceDate: today,
+        recceDate: d23,
         conductedByUid: uid,
         conductedByName,
         conductedByTier,
@@ -1299,7 +1310,7 @@ export async function seedDemoRecceDataFs(currentUser: DbUser): Promise<number> 
         gpsAccuracyMeters: 25,
         locationCapturedAt: nowIso,
         locationSource: 'MANUAL_PIN',
-        recceDate: today,
+        recceDate: d18,
         conductedByUid: uid,
         conductedByName,
         conductedByTier,
@@ -1379,7 +1390,7 @@ export async function seedDemoRecceDataFs(currentUser: DbUser): Promise<number> 
         gpsAccuracyMeters: 14,
         locationCapturedAt: nowIso,
         locationSource: 'GPS',
-        recceDate: today,
+        recceDate: d12,
         conductedByUid: uid,
         conductedByName,
         conductedByTier,
@@ -1469,7 +1480,7 @@ export async function seedDemoRecceDataFs(currentUser: DbUser): Promise<number> 
         gpsAccuracyMeters: 16,
         locationCapturedAt: nowIso,
         locationSource: 'PLACE_SEARCH',
-        recceDate: today,
+        recceDate: d6,
         conductedByUid: uid,
         conductedByName,
         conductedByTier,
@@ -1534,7 +1545,11 @@ export async function seedDemoRecceDataFs(currentUser: DbUser): Promise<number> 
   for (const s of samples) {
     const ref = doc(db, 'btl_recces', s.id);
     const existing = await getDoc(ref).catch(() => null);
-    if (existing && existing.exists()) continue;
+    if (existing && existing.exists()) {
+      if (!options?.forceReplace) continue;
+      await deleteDoc(doc(db, 'btl_recces', s.id, 'restricted_payment', 'bank_details')).catch(() => {});
+      await deleteDoc(ref).catch(() => {});
+    }
 
     try {
       await withExponentialBackoff(

@@ -9,13 +9,17 @@ import {
   PauseCircle,
   PlayCircle,
   Plus,
+  RefreshCw,
+  ShieldCheck,
   Trash2,
   UserPlus,
 } from 'lucide-react';
 import {
   clearDemoDatasetFs,
   deleteAccessPolicyFs,
+  getTeamTargetsConfigFs,
   isUserFullTimerOrLeader,
+  isUserLeadership,
   listAccessPoliciesFs,
   listAuditLogsFs,
   listEventsFs,
@@ -29,38 +33,71 @@ import {
   updateMemberRole,
   upsertAccessPolicyFs,
 } from '../lib/firestoreStore';
+import { seedDemoRecceDataFs } from '../lib/recceStore';
 import { ToastAlertItem } from './MilestoneToastContainer';
+import {
+  MemberActivityInspectorModal,
+  MemberActivityRecord,
+} from './MemberActivityInspectorModal';
 import { TeamProductivityHeatmap } from './TeamProductivityHeatmap';
 import { GoogleDriveSyncPanel } from './GoogleDriveSyncPanel';
-import { AccessPolicyItem, BtlEvent, DbUser, MemberTier, NotificationItem, UserRole } from '../types';
+import {
+  AccessPolicyItem,
+  BtlEvent,
+  DbUser,
+  MemberTier,
+  NotificationItem,
+  TeamTargetsConfig,
+  UserRole,
+} from '../types';
 
 const REGIONS = ['Hyderabad', 'Bengaluru', 'Pune', 'Vijayawada', 'Other'];
+
+export type AccountOnboardingType = 'Leadership' | 'Full-Timer' | 'Intern';
 
 export const TeamManagementView: React.FC<{
   currentUser: DbUser;
   initialOnboardingTier?: MemberTier;
-}> = ({ currentUser, initialOnboardingTier }) => {
+  initialAccountType?: AccountOnboardingType;
+  allowLeadershipManagement?: boolean;
+}> = ({ currentUser, initialOnboardingTier, initialAccountType, allowLeadershipManagement = false }) => {
   const [users, setUsers] = useState<DbUser[]>([]);
   const [policies, setPolicies] = useState<AccessPolicyItem[]>([]);
   const [events, setEvents] = useState<BtlEvent[]>([]);
 
-  // Marketing Executive / Intern Onboarding Form
+  const isAdmin = Boolean(allowLeadershipManagement && isUserLeadership(currentUser));
+  const resolvedInitialType: AccountOnboardingType = !isAdmin
+    ? 'Intern'
+    : initialAccountType === 'Leadership'
+    ? 'Leadership'
+    : initialAccountType === 'Intern' || initialOnboardingTier === 'Intern'
+    ? 'Intern'
+    : 'Full-Timer';
+
+  // Leadership / Marketing Executive / Intern Onboarding Form
   const [newName, setNewName] = useState('');
   const [newEmail, setNewEmail] = useState('');
   const [newPhone, setNewPhone] = useState('');
   const [newRegion, setNewRegion] = useState('Hyderabad');
   const [newAssignedEvent, setNewAssignedEvent] = useState('');
   const [newNotes, setNewNotes] = useState('');
-  const [newTier, setNewTier] = useState<MemberTier>(initialOnboardingTier || 'Full-Timer');
+  const [accountType, setAccountType] = useState<AccountOnboardingType>(resolvedInitialType);
+  const [newTier, setNewTier] = useState<MemberTier>(resolvedInitialType === 'Intern' ? 'Intern' : 'Full-Timer');
   const [newRole, setNewRole] = useState<UserRole>(
-    (initialOnboardingTier || 'Full-Timer') === 'Full-Timer' ? 'Team Leader' : 'Team Member'
+    resolvedInitialType === 'Leadership'
+      ? 'Leadership Team'
+      : resolvedInitialType === 'Full-Timer'
+      ? 'Team Leader'
+      : 'Team Member'
   );
-  const [policyFilter, setPolicyFilter] = useState<'ALL' | 'Full-Timer' | 'Intern'>('ALL');
+  const [policyFilter, setPolicyFilter] = useState<'ALL' | 'Leadership' | 'Full-Timer' | 'Intern'>('ALL');
 
   const [loading, setLoading] = useState(true);
   const [heatmapLoading, setHeatmapLoading] = useState(true);
   const [productivityData, setProductivityData] = useState<TeamProductivityDataset | null>(null);
+  const [teamTargets, setTeamTargets] = useState<TeamTargetsConfig | null>(null);
   const [selectedHeatmapMember, setSelectedHeatmapMember] = useState<string>(currentUser.name);
+  const [inspectedMember, setInspectedMember] = useState<MemberActivityRecord | null>(null);
   const heatmapSectionRef = useRef<HTMLDivElement | null>(null);
   const onboardingCardRef = useRef<HTMLDivElement | null>(null);
   const [savingPolicy, setSavingPolicy] = useState(false);
@@ -68,17 +105,33 @@ export const TeamManagementView: React.FC<{
   const [msg, setMsg] = useState<string | null>(null);
 
   const canManageAccess = isUserFullTimerOrLeader(currentUser);
-  const isAdmin = currentUser.roleName === 'Leadership Team';
 
   useEffect(() => {
+    if (!isAdmin) {
+      selectAccountType('Intern');
+      return;
+    }
+    if (initialAccountType) {
+      selectAccountType(initialAccountType);
+      return;
+    }
     if (!initialOnboardingTier) return;
-    setNewTier(initialOnboardingTier);
-    setNewRole(initialOnboardingTier === 'Full-Timer' ? 'Team Leader' : 'Team Member');
-  }, [initialOnboardingTier]);
+    selectAccountType(initialOnboardingTier === 'Intern' ? 'Intern' : 'Full-Timer');
+  }, [initialOnboardingTier, initialAccountType, isAdmin]);
 
-  const selectAccountType = (tier: MemberTier) => {
-    setNewTier(tier);
-    setNewRole(tier === 'Full-Timer' ? 'Team Leader' : 'Team Member');
+  const selectAccountType = (type: AccountOnboardingType) => {
+    const safeType: AccountOnboardingType = !isAdmin ? 'Intern' : type;
+    setAccountType(safeType);
+    if (safeType === 'Leadership') {
+      setNewTier('Full-Timer');
+      setNewRole('Leadership Team');
+    } else if (safeType === 'Full-Timer') {
+      setNewTier('Full-Timer');
+      setNewRole('Team Leader');
+    } else {
+      setNewTier('Intern');
+      setNewRole('Team Member');
+    }
     setError(null);
   };
 
@@ -106,14 +159,16 @@ export const TeamManagementView: React.FC<{
   const loadTeam = async () => {
     setLoading(true);
     try {
-      const [res, pols, evs] = await Promise.all([
+      const [res, pols, evs, tgtCfg] = await Promise.all([
         listTeamMembers(),
         canManageAccess ? listAccessPoliciesFs().catch(() => []) : Promise.resolve([]),
         listEventsFs({ scope: 'all', userRole: currentUser.roleName }).catch(() => []),
+        getTeamTargetsConfigFs().catch(() => null),
       ]);
       setUsers(res.users || []);
       setPolicies(pols);
       setEvents(evs);
+      if (tgtCfg) setTeamTargets(tgtCfg);
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -135,6 +190,179 @@ export const TeamManagementView: React.FC<{
       }, 40);
     }
   };
+
+  const buildMemberActivityRecord = useMemo(() => {
+    return (profile: {
+      name: string;
+      uid?: string | null;
+      email?: string | null;
+      memberTier: 'Full-Timer' | 'Intern' | 'Leadership';
+      roleLabel?: string;
+      region?: string;
+    }): MemberActivityRecord => {
+      const cleanName = String(profile.name || '').trim();
+      const key = cleanName.toLowerCase();
+      const emailPrefix = profile.email ? String(profile.email).split('@')[0].trim().toLowerCase() : '';
+      const ds = productivityData;
+      const evMap = new Map<string, BtlEvent>((ds?.events || events).map((e) => [e.id, e]));
+
+      const matchesName = (raw: string | undefined | null): boolean => {
+        const clean = String(raw || '').trim().toLowerCase();
+        if (!clean) return false;
+        return clean === key || (Boolean(emailPrefix) && clean === emailPrefix);
+      };
+
+      const belongs = (item: any, allowDemoFallbackToPoc: boolean): boolean => {
+        const actor = String(item.actorName || '').trim().toLowerCase();
+        if (item.hasExplicitActorName && actor) return matchesName(actor);
+        if (item.isDemo) {
+          if (actor && matchesName(actor)) return true;
+          if (allowDemoFallbackToPoc) {
+            const ev = evMap.get(item.eventId);
+            const owner = String(ev?.pocName || ev?.teamLeaderName || '').trim();
+            return Boolean(owner && matchesName(owner));
+          }
+          return false;
+        }
+        if (profile.uid && item.actorUid === profile.uid) return true;
+        return Boolean(actor && matchesName(actor));
+      };
+
+      const evIdSet = new Set<string>();
+      for (const ev of ds?.events || events) {
+        const isLead = matchesName(ev.teamLeaderName) || matchesName(ev.pocName);
+        const isAssigned =
+          (Array.isArray(ev.assignedMemberNames) && ev.assignedMemberNames.some((n) => matchesName(n))) ||
+          (Boolean(profile.email) &&
+            Array.isArray(ev.assignedEmails) &&
+            ev.assignedEmails.some((em) => String(em || '').trim().toLowerCase() === String(profile.email).trim().toLowerCase()));
+        if (isLead || isAssigned) evIdSet.add(ev.id);
+      }
+
+      for (const tm of ds?.eventTeamMembers || []) {
+        if (matchesName(tm.memberName)) evIdSet.add(tm.eventId);
+      }
+
+      let attendanceDaysPresent = 0;
+      let attendanceDaysLate = 0;
+      for (const att of ds?.attendance || []) {
+        if (!matchesName(att.memberName)) continue;
+        evIdSet.add(att.eventId);
+        if (att.status === 'Present') attendanceDaysPresent += 1;
+        if (att.status === 'Late') {
+          attendanceDaysPresent += 1;
+          attendanceDaysLate += 1;
+        }
+      }
+
+      const mSales = (ds?.sales || []).filter((s) => belongs(s, true));
+      const mFeedback = (ds?.feedback || []).filter((f) => belongs(f, true));
+      const mLeads = (ds?.leads || []).filter((l) => belongs(l, false));
+      const mCoupons = (ds?.coupons || []).filter((c) => belongs(c, false));
+      const mRecharges = (ds?.recharges || []).filter((r) => belongs(r, false));
+      const mMedia = (ds?.media || []).filter((m) => belongs(m, false));
+
+      for (const rec of [...mSales, ...mFeedback, ...mLeads, ...mCoupons, ...mRecharges, ...mMedia]) {
+        if (rec.eventId) evIdSet.add(rec.eventId);
+      }
+
+      const participatedEvents = Array.from(evIdSet)
+        .map((id) => evMap.get(id))
+        .filter((ev): ev is BtlEvent => Boolean(ev))
+        .sort((a, b) => String(b.eventDate || '').localeCompare(String(a.eventDate || '')))
+        .map((ev) => ({
+          id: ev.id,
+          eventCode: ev.eventCode,
+          name: ev.name,
+          eventDate: ev.eventDate,
+          status: ev.status,
+          location: ev.location,
+        }));
+
+      const salesRevenue = mSales.reduce((s: number, x: any) => s + Number(x.totalRevenue || 0), 0);
+      const unitsSold = mSales
+        .filter((x: any) => x.recordType !== 'sampling')
+        .reduce((s: number, x: any) => s + Number(x.unitsSold || 0), 0);
+      const feedbackCount = mFeedback.length;
+      const positiveFeedback = mFeedback.filter((f: any) => f.sentiment === 'Positive').length;
+      const negativeFeedback = mFeedback.filter((f: any) => f.sentiment === 'Negative').length;
+      const neutralFeedback = Math.max(0, feedbackCount - positiveFeedback - negativeFeedback);
+      const rechargesCount = mRecharges.filter(
+        (r: any) => Boolean(r.recharged) || Number(r.rechargeAmount || 0) > 0
+      ).length;
+      const appInstallsCount = mRecharges.filter((r: any) => Boolean(r.appInstalled)).length;
+      const rechargeAmount = mRecharges.reduce((s: number, r: any) => s + Number(r.rechargeAmount || 0), 0);
+      const couponsCount = mCoupons.reduce((s: number, c: any) => s + Number(c.couponsCount || 0), 0);
+
+      return {
+        name: cleanName,
+        uid: profile.uid || null,
+        email: profile.email || undefined,
+        memberTier: profile.memberTier,
+        roleLabel: profile.roleLabel,
+        region: profile.region || 'Hyderabad',
+        scopeLabel: 'All Recorded Activity',
+        eventsParticipated: participatedEvents.length,
+        attendanceDaysPresent,
+        attendanceDaysLate,
+        rechargesCount,
+        appInstallsCount,
+        rechargeAmount,
+        leadsCount: mLeads.length,
+        feedbackCount,
+        positiveFeedback,
+        negativeFeedback,
+        neutralFeedback,
+        salesRevenue,
+        unitsSold,
+        couponsCount,
+        mediaCount: mMedia.length,
+        participatedEvents,
+        recentRecharges: mRecharges.map((r: any) => {
+          const ev = evMap.get(r.eventId);
+          return {
+            id: r.id,
+            eventCode: ev?.eventCode,
+            eventName: r.eventName || ev?.name,
+            customerName: r.customerName || 'App Subscriber',
+            mobileMasked: r.mobileMasked || '',
+            rechargeAmount: Number(r.rechargeAmount || 0),
+            appInstalled: Boolean(r.appInstalled),
+            recharged: Boolean(r.recharged),
+            date: String(r.activityDate || r.rechargeDate || '').slice(0, 10),
+          };
+        }),
+        recentLeads: mLeads.map((l: any) => {
+          const ev = evMap.get(l.eventId);
+          return {
+            id: l.id,
+            eventCode: ev?.eventCode,
+            eventName: l.eventName || ev?.name,
+            leadName: l.leadName || 'Walk-in Visitor',
+            leadType: l.leadType || 'Consumer Subscription',
+            mobileMasked: l.mobileMasked || '',
+            interestedProducts: l.interestedProducts || '',
+            status: l.status || 'New',
+            date: String(l.activityDate || l.leadDate || '').slice(0, 10),
+          };
+        }),
+        recentFeedbacks: mFeedback.map((f: any) => {
+          const ev = evMap.get(f.eventId);
+          return {
+            id: f.id,
+            eventCode: ev?.eventCode,
+            eventName: f.eventName || ev?.name,
+            feedbackCode: f.feedbackCode,
+            customerName: f.customerName || 'Walk-in Customer',
+            sentiment: f.sentiment || 'Positive',
+            product: f.product || '',
+            feedbackText: f.feedbackText || '',
+            date: String(f.activityDate || f.feedbackDate || '').slice(0, 10),
+          };
+        }),
+      };
+    };
+  }, [productivityData, events]);
 
   const handleRoleChange = async (user: DbUser, nextRole: UserRole, nextTier?: MemberTier) => {
     setError(null);
@@ -158,13 +386,18 @@ export const TeamManagementView: React.FC<{
     setError(null);
     setMsg(null);
     try {
-      const effectiveTier: MemberTier = newTier;
-      const effectiveRole: UserRole =
-        effectiveTier === 'Full-Timer'
-          ? newRole === 'Leadership Team' && !isAdmin
-            ? 'Team Leader'
-            : newRole
-          : 'Team Member';
+      const effectiveTier: MemberTier = !isAdmin
+        ? 'Intern'
+        : accountType === 'Intern'
+        ? 'Intern'
+        : 'Full-Timer';
+      const effectiveRole: UserRole = !isAdmin
+        ? 'Team Member'
+        : accountType === 'Leadership'
+        ? 'Leadership Team'
+        : accountType === 'Full-Timer'
+        ? newRole
+        : 'Team Member';
 
       await upsertAccessPolicyFs(currentUser, newEmail, effectiveTier, effectiveRole, {
         name: newName,
@@ -175,10 +408,14 @@ export const TeamManagementView: React.FC<{
         isActive: true,
       });
 
+      const cleanEmail = newEmail.trim().toLowerCase();
+      const label = newName.trim() || cleanEmail;
       setMsg(
-        effectiveTier === 'Full-Timer'
-          ? `${newName.trim() || newEmail.trim().toLowerCase()} added as Marketing Executive with full dashboard access (${newEmail.trim().toLowerCase()}). They can now sign in via Marketing Executives Login.`
-          : `${newName.trim() || newEmail.trim().toLowerCase()} added as Intern (${newEmail.trim().toLowerCase()}). They can now sign in via Interns Login.`
+        effectiveRole === 'Leadership Team'
+          ? `${label} added to Leadership Team (${cleanEmail}). They can now sign in via Leadership Login.`
+          : effectiveTier === 'Full-Timer'
+          ? `${label} added as Marketing Executive with full dashboard access (${cleanEmail}). They can now sign in via Executives Login.`
+          : `${label} added as Intern (${cleanEmail}). They can now sign in via Interns Login.`
       );
       setNewName('');
       setNewEmail('');
@@ -217,13 +454,19 @@ export const TeamManagementView: React.FC<{
   };
 
   const joinedEmails = new Set(users.map((u) => (u.email || '').toLowerCase()));
-  const execPoliciesCount = policies.filter((p) => p.memberTier === 'Full-Timer').length;
+  const leadershipPoliciesCount = policies.filter((p) => p.roleName === 'Leadership Team').length;
+  const execPoliciesCount = policies.filter((p) => p.memberTier === 'Full-Timer' && p.roleName !== 'Leadership Team').length;
   const internPoliciesCount = policies.filter((p) => p.memberTier === 'Intern').length;
 
   const filteredPolicies = useMemo(() => {
-    if (policyFilter === 'ALL') return policies;
-    return policies.filter((p) => p.memberTier === policyFilter);
-  }, [policies, policyFilter]);
+    const visiblePolicies = isAdmin
+      ? policies
+      : policies.filter((p) => p.memberTier === 'Intern' && p.roleName === 'Team Member');
+    if (policyFilter === 'ALL') return visiblePolicies;
+    if (policyFilter === 'Leadership') return visiblePolicies.filter((p) => p.roleName === 'Leadership Team');
+    if (policyFilter === 'Full-Timer') return visiblePolicies.filter((p) => p.memberTier === 'Full-Timer' && p.roleName !== 'Leadership Team');
+    return visiblePolicies.filter((p) => p.memberTier === 'Intern');
+  }, [policies, policyFilter, isAdmin]);
 
   const inputCls =
     'w-full px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-[#111C14] placeholder:text-[#6B7F71] focus:outline-none focus:border-[#166534] disabled:opacity-60';
@@ -235,16 +478,25 @@ export const TeamManagementView: React.FC<{
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-[#111C14]">
-              Team &amp; Marketing Executive Access
+              {isAdmin ? 'Team, Leadership & Executive Access' : 'Intern Access Management'}
             </h2>
             <p className="text-xs text-[#526658] mt-0.5">
-              Authorize Marketing Executives (full dashboard access) and Interns (field data entry) via their Google email.
+              {isAdmin
+                ? 'Authorize Leadership Team (office analytics & KPR targets), Marketing Executives (field ops), and Interns (data entry) via their Google email.'
+                : 'Add and manage field Interns via Google email. Adding Marketing Executives and Leadership Team members is restricted to Leadership.'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs font-mono tabular-nums">
-            <span className="px-2.5 py-1 rounded-lg border border-[#E2EAE3] bg-[#FAFDFB] text-[#166534] font-semibold">
-              {execPoliciesCount} Executive{execPoliciesCount === 1 ? '' : 's'}
-            </span>
+            {isAdmin && (
+              <>
+                <span className="px-2.5 py-1 rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] text-[#14532D] font-semibold">
+                  {leadershipPoliciesCount} Leadership
+                </span>
+                <span className="px-2.5 py-1 rounded-lg border border-[#E2EAE3] bg-[#FAFDFB] text-[#166534] font-semibold">
+                  {execPoliciesCount} Executive{execPoliciesCount === 1 ? '' : 's'}
+                </span>
+              </>
+            )}
             <span className="px-2.5 py-1 rounded-lg border border-[#E2EAE3] bg-[#FAFDFB] text-[#111C14]">
               {internPoliciesCount} Intern{internPoliciesCount === 1 ? '' : 's'}
             </span>
@@ -263,7 +515,7 @@ export const TeamManagementView: React.FC<{
         )}
       </div>
 
-      {/* Add Marketing Executive or Intern Account */}
+      {/* Add Leadership / Marketing Executive (Leadership Only) or Intern Account */}
       {canManageAccess && (
         <div
           ref={onboardingCardRef}
@@ -273,49 +525,75 @@ export const TeamManagementView: React.FC<{
             <div className="flex items-center gap-2">
               <UserPlus className="w-4 h-4 text-[#166534]" />
               <h3 className="text-sm font-semibold text-[#111C14]">
-                Grant Dashboard Access
+                {isAdmin ? 'Grant Dashboard Access' : 'Add Field Intern Access'}
               </h3>
             </div>
 
-            {/* Account Type Selector */}
-            <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#F3F7F4] border border-[#E2EAE3] rounded-lg w-full md:w-auto">
-              <button
-                type="button"
-                onClick={() => selectAccountType('Full-Timer')}
-                className={`flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[38px] sm:min-h-0 rounded-md text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
-                  newTier === 'Full-Timer'
-                    ? 'bg-[#166534] text-white'
-                    : 'text-[#526658] hover:text-[#111C14]'
-                }`}
-              >
-                <Briefcase className="w-3.5 h-3.5 shrink-0" />
-                <span>Add Marketing Executive</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => selectAccountType('Intern')}
-                className={`flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[38px] sm:min-h-0 rounded-md text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
-                  newTier === 'Intern'
-                    ? 'bg-[#166534] text-white'
-                    : 'text-[#526658] hover:text-[#111C14]'
-                }`}
-              >
+            {isAdmin ? (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 p-1 bg-[#F3F7F4] border border-[#E2EAE3] rounded-lg w-full md:w-auto">
+                <button
+                  type="button"
+                  onClick={() => selectAccountType('Leadership')}
+                  className={`flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[38px] sm:min-h-0 rounded-md text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                    accountType === 'Leadership'
+                      ? 'bg-[#0F3D22] text-[#FDE047]'
+                      : 'text-[#526658] hover:text-[#111C14]'
+                  }`}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                  <span>Add Leadership</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => selectAccountType('Full-Timer')}
+                  className={`flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[38px] sm:min-h-0 rounded-md text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                    accountType === 'Full-Timer'
+                      ? 'bg-[#166534] text-white'
+                      : 'text-[#526658] hover:text-[#111C14]'
+                  }`}
+                >
+                  <Briefcase className="w-3.5 h-3.5 shrink-0" />
+                  <span>Add Marketing Executive</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => selectAccountType('Intern')}
+                  className={`flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[38px] sm:min-h-0 rounded-md text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                    accountType === 'Intern'
+                      ? 'bg-[#166534] text-white'
+                      : 'text-[#526658] hover:text-[#111C14]'
+                  }`}
+                >
+                  <ClipboardList className="w-3.5 h-3.5 shrink-0" />
+                  <span>Add Intern</span>
+                </button>
+              </div>
+            ) : (
+              <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F0F7F2] border border-[#BBF7D0] text-[#166534] text-xs font-semibold whitespace-nowrap">
                 <ClipboardList className="w-3.5 h-3.5 shrink-0" />
-                <span>Add Intern</span>
-              </button>
-            </div>
+                <span>Intern Provisioning Only</span>
+              </div>
+            )}
           </div>
 
           <div
             className={`p-3 rounded-lg border text-[11px] ${
-              newTier === 'Full-Timer'
+              accountType === 'Leadership'
+                ? 'bg-[#ECFDF5] border-[#86EFAC] text-[#0F3D22]'
+                : accountType === 'Full-Timer'
                 ? 'bg-[#F0F7F2] border-[#BBF7D0] text-[#14532D]'
                 : 'bg-[#FAFDFB] border-[#E2EAE3] text-[#526658]'
             }`}
           >
-            {newTier === 'Full-Timer' ? (
+            {accountType === 'Leadership' ? (
               <>
-                <strong className="font-semibold">Marketing Executive (Full Dashboard Access):</strong>{' '}
+                <strong className="font-semibold">Leadership Team (Executive &amp; Strategy Command Access):</strong>{' '}
+                Grants dedicated access to the Leadership Command Dashboard (True BTL CAC, editable KPR targets, Channel ROI, Territory efficiency, Founder Brief, and Finance/RBAC) via the{' '}
+                <strong>Leadership</strong> login portal.
+              </>
+            ) : accountType === 'Full-Timer' ? (
+              <>
+                <strong className="font-semibold">Marketing Executive (Full Operations Access):</strong>{' '}
                 Grants complete access to Marketing Executives Dashboard, Leader Board, Travel Allowance, Event Scheduling, AI Insights, Reports, Email Automation, and Team Access via the{' '}
                 <strong>Executives</strong> login portal.
               </>
@@ -336,7 +614,13 @@ export const TeamManagementView: React.FC<{
                   required
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
-                  placeholder={newTier === 'Full-Timer' ? 'e.g., Karthik Reddy' : 'e.g., Ananya Verma'}
+                  placeholder={
+                    accountType === 'Leadership'
+                      ? 'e.g., Harsha Reddy'
+                      : accountType === 'Full-Timer'
+                      ? 'e.g., Karthik Reddy'
+                      : 'e.g., Ananya Verma'
+                  }
                   className={inputCls}
                 />
               </div>
@@ -347,7 +631,13 @@ export const TeamManagementView: React.FC<{
                   required
                   value={newEmail}
                   onChange={(e) => setNewEmail(e.target.value)}
-                  placeholder={newTier === 'Full-Timer' ? 'executive.name@gmail.com' : 'intern.name@gmail.com'}
+                  placeholder={
+                    accountType === 'Leadership'
+                      ? 'leader.name@gmail.com'
+                      : accountType === 'Full-Timer'
+                      ? 'executive.name@gmail.com'
+                      : 'intern.name@gmail.com'
+                  }
                   className={inputCls}
                 />
               </div>
@@ -384,7 +674,14 @@ export const TeamManagementView: React.FC<{
                 </select>
               </div>
 
-              {newTier === 'Full-Timer' ? (
+              {accountType === 'Leadership' ? (
+                <div className="md:col-span-4">
+                  <label className="block font-medium text-[#111C14] mb-1">Leadership Role &amp; Portal</label>
+                  <div className="px-3 py-2 border border-[#BBF7D0] bg-[#F0FDF4] rounded-lg text-[#14532D] font-semibold">
+                    Leadership Team — Command Portal &amp; Admin
+                  </div>
+                </div>
+              ) : accountType === 'Full-Timer' ? (
                 <div className="md:col-span-4">
                   <label className="block font-medium text-[#111C14] mb-1">Executive Permission Level</label>
                   <select
@@ -418,7 +715,9 @@ export const TeamManagementView: React.FC<{
                   <Plus className="w-3.5 h-3.5 shrink-0" />
                   {savingPolicy
                     ? 'Saving...'
-                    : newTier === 'Full-Timer'
+                    : accountType === 'Leadership'
+                    ? 'Add Leadership Access'
+                    : accountType === 'Full-Timer'
                     ? 'Add Marketing Executive'
                     : 'Add Intern'}
                 </button>
@@ -430,30 +729,33 @@ export const TeamManagementView: React.FC<{
             <div className="space-y-3 pt-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-semibold text-[#111C14]">
-                  Authorized Accounts ({filteredPolicies.length})
+                  {isAdmin ? `Authorized Accounts (${filteredPolicies.length})` : `Authorized Interns (${filteredPolicies.length})`}
                 </span>
-                <div className="flex items-center gap-1 p-1 bg-[#F3F7F4] border border-[#E2EAE3] rounded-lg">
-                  {(
-                    [
-                      { id: 'ALL', label: `All (${policies.length})` },
-                      { id: 'Full-Timer', label: `Executives (${execPoliciesCount})` },
-                      { id: 'Intern', label: `Interns (${internPoliciesCount})` },
-                    ] as const
-                  ).map((tab) => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => setPolicyFilter(tab.id)}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer whitespace-nowrap ${
-                        policyFilter === tab.id
-                          ? 'bg-white text-[#166534] shadow-xs font-semibold'
-                          : 'text-[#526658] hover:text-[#111C14]'
-                      }`}
-                    >
-                      {tab.label}
-                    </button>
-                  ))}
-                </div>
+                {isAdmin && (
+                  <div className="flex flex-wrap items-center gap-1 p-1 bg-[#F3F7F4] border border-[#E2EAE3] rounded-lg">
+                    {(
+                      [
+                        { id: 'ALL', label: `All (${policies.length})` },
+                        { id: 'Leadership', label: `Leadership (${leadershipPoliciesCount})` },
+                        { id: 'Full-Timer', label: `Executives (${execPoliciesCount})` },
+                        { id: 'Intern', label: `Interns (${internPoliciesCount})` },
+                      ] as const
+                    ).map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setPolicyFilter(tab.id as any)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer whitespace-nowrap ${
+                          policyFilter === tab.id
+                            ? 'bg-white text-[#166534] shadow-xs font-semibold'
+                            : 'text-[#526658] hover:text-[#111C14]'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div className="border border-[#E2EAE3] rounded-lg overflow-x-auto">
@@ -471,16 +773,35 @@ export const TeamManagementView: React.FC<{
                   <tbody className="divide-y divide-[#E2EAE3]">
                     {filteredPolicies.map((p) => {
                       const active = p.isActive !== false;
-                      const hasJoined = joinedEmails.has(p.email.toLowerCase());
-                      const canEditThis =
-                        isAdmin || (canManageAccess && p.roleName !== 'Leadership Team');
+                      const matchedUser = users.find(
+                        (u) => (u.email || '').toLowerCase() === p.email.toLowerCase()
+                      );
+                      const hasJoined = Boolean(matchedUser);
+                      const isInternPolicy = p.memberTier === 'Intern' && p.roleName === 'Team Member';
+                      const canEditThis = isAdmin || (canManageAccess && isInternPolicy);
                       const policyLabel = p.name || p.email.split('@')[0] || 'Authorized Account';
                       const isHeatmapSelected =
                         policyLabel.toLowerCase() === selectedHeatmapMember.trim().toLowerCase();
+                      const activityRec = buildMemberActivityRecord({
+                        name: matchedUser?.name || policyLabel,
+                        uid: matchedUser?.id || null,
+                        email: p.email,
+                        memberTier:
+                          p.roleName === 'Leadership Team'
+                            ? 'Leadership'
+                            : p.memberTier === 'Full-Timer'
+                            ? 'Full-Timer'
+                            : 'Intern',
+                        roleLabel: p.roleName,
+                        region: p.region || 'Hyderabad',
+                      });
                       return (
                         <tr
                           key={p.id}
-                          onClick={() => selectMemberForHeatmap(policyLabel, true)}
+                          onClick={() => {
+                            selectMemberForHeatmap(activityRec.name, false);
+                            setInspectedMember(activityRec);
+                          }}
                           className={`cursor-pointer transition-colors ${
                             isHeatmapSelected ? 'bg-[#F0F7F2]' : 'hover:bg-[#FAFDFB]'
                           }`}
@@ -496,6 +817,9 @@ export const TeamManagementView: React.FC<{
                                 }`}
                               />
                             </div>
+                            <div className="text-[11px] font-mono text-[#166534] tabular-nums mt-0.5">
+                              {activityRec.eventsParticipated} evt · {activityRec.rechargesCount} rch · {activityRec.leadsCount} lead · {activityRec.feedbackCount} fb
+                            </div>
                             {(p.assignedEventName || p.notes) && (
                               <div className="text-[11px] text-[#6B7F71]">
                                 {[p.assignedEventName, p.notes].filter(Boolean).join(' · ')}
@@ -510,10 +834,16 @@ export const TeamManagementView: React.FC<{
                           <td className="py-2.5 px-3">
                             <span
                               className={`font-semibold ${
-                                p.memberTier === 'Full-Timer' ? 'text-[#166534]' : 'text-[#111C14]'
+                                p.roleName === 'Leadership Team'
+                                  ? 'text-[#0F3D22]'
+                                  : p.memberTier === 'Full-Timer'
+                                  ? 'text-[#166534]'
+                                  : 'text-[#111C14]'
                               }`}
                             >
-                              {p.memberTier === 'Full-Timer'
+                              {p.roleName === 'Leadership Team'
+                                ? 'Leadership Team (Command Portal)'
+                                : p.memberTier === 'Full-Timer'
                                 ? 'Marketing Executive (Full Access)'
                                 : 'Intern (Data Entry)'}
                             </span>
@@ -579,7 +909,9 @@ export const TeamManagementView: React.FC<{
             Active Signed-In Team Directory ({users.length})
           </h3>
           <span className="text-[11px] text-[#6B7F71]">
-            Switch any member between Marketing Executive and Intern
+            {isAdmin
+              ? 'Leadership can promote or switch members across Leadership, Marketing Executive, and Intern'
+              : 'Read-only for Executives & Leadership · Only Leadership can change Executive/Leadership roles'}
           </span>
         </div>
         {loading ? (
@@ -589,10 +921,10 @@ export const TeamManagementView: React.FC<{
             <table className="w-full text-left text-xs">
               <thead className="bg-[#F8FAF8] border-b border-[#E2EAE3] text-[#526658]">
                 <tr>
-                  <th className="py-3 px-4 font-medium">Member</th>
+                  <th className="py-3 px-4 font-medium">Member (Click to Inspect)</th>
                   <th className="py-3 px-4 font-medium">Email</th>
                   <th className="py-3 px-4 font-medium">Region</th>
-                  <th className="py-3 px-4 font-medium text-right">Events Led</th>
+                  <th className="py-3 px-4 font-medium text-right">Events · Rch · Leads · Fb</th>
                   <th className="py-3 px-4 font-medium">Access Tier</th>
                   <th className="py-3 px-4 font-medium">Assigned Role</th>
                 </tr>
@@ -601,11 +933,27 @@ export const TeamManagementView: React.FC<{
                 {users.map((u) => {
                   const isHeatmapSelected =
                     u.name.trim().toLowerCase() === selectedHeatmapMember.trim().toLowerCase();
-                  const canEditRow = isAdmin || (canManageAccess && u.roleName !== 'Leadership Team');
+                  const canEditRow = isAdmin;
+                  const activityRec = buildMemberActivityRecord({
+                    name: u.name,
+                    uid: u.id,
+                    email: u.email,
+                    memberTier:
+                      u.roleName === 'Leadership Team'
+                        ? 'Leadership'
+                        : u.memberTier === 'Full-Timer'
+                        ? 'Full-Timer'
+                        : 'Intern',
+                    roleLabel: u.roleName,
+                    region: u.region || 'Hyderabad',
+                  });
                   return (
                     <tr
                       key={u.id}
-                      onClick={() => selectMemberForHeatmap(u.name, true)}
+                      onClick={() => {
+                        selectMemberForHeatmap(u.name, false);
+                        setInspectedMember(activityRec);
+                      }}
                       className={`cursor-pointer transition-colors ${
                         isHeatmapSelected ? 'bg-[#F0F7F2]' : 'hover:bg-[#FAFDFB]'
                       }`}
@@ -622,7 +970,12 @@ export const TeamManagementView: React.FC<{
                       </td>
                       <td className="py-3 px-4 text-[#526658]">{u.email}</td>
                       <td className="py-3 px-4 text-[#526658]">{u.region || 'Hyderabad'}</td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums">{u.eventsLed ?? 0}</td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
+                        <span className="font-semibold text-[#111C14]">{activityRec.eventsParticipated}</span> evt ·{' '}
+                        <span className="font-semibold text-[#166534]">{activityRec.rechargesCount}</span> rch ·{' '}
+                        <span className="font-semibold text-[#111C14]">{activityRec.leadsCount}</span> lead ·{' '}
+                        <span className="font-semibold text-[#111C14]">{activityRec.feedbackCount}</span> fb
+                      </td>
                       <td className="py-3 px-4" onClick={(e) => e.stopPropagation()}>
                         {canEditRow ? (
                           <select
@@ -682,6 +1035,13 @@ export const TeamManagementView: React.FC<{
           onRefresh={loadProductivity}
         />
       </div>
+
+      <MemberActivityInspectorModal
+        member={inspectedMember}
+        onClose={() => setInspectedMember(null)}
+        hideOperationalLinks={true}
+        teamTargets={teamTargets}
+      />
     </div>
   );
 };
@@ -722,12 +1082,16 @@ export const SettingsView: React.FC<{
     onDemoChanged();
   };
 
-  const handleSeedDemo = async () => {
+  const handleSeedDemo = async (forceReplace = false) => {
     setBusy(true);
     setError(null);
+    setMsg(null);
     try {
-      await seedDemoDatasetFs(currentUser);
-      setMsg('Demo dataset loaded into cloud database.');
+      const stats = await seedDemoDatasetFs(currentUser, { forceReplace });
+      const recceCount = await seedDemoRecceDataFs(currentUser, { forceReplace }).catch(() => 0);
+      setMsg(
+        `1-Month Mock Dataset loaded (${stats?.eventsCount ?? 11} Events across 5 weeks, ${stats?.salesCount ?? 30} Sales, ${stats?.feedbackCount ?? 22} Feedback, ${stats?.couponsCount ?? 14} Coupons, ${stats?.rechargesCount ?? 16} App Recharges, ${stats?.attendanceCount ?? 25} Attendance, ${stats?.travelTripsCount ?? 12} Travel Trips, ${stats?.reportsCount ?? 6} Reports${recceCount ? `, ${recceCount} Recces` : ''}).`
+      );
       await loadData();
       onDemoChanged();
     } catch (err: any) {
@@ -740,9 +1104,10 @@ export const SettingsView: React.FC<{
   const handleClearDemo = async () => {
     setBusy(true);
     setError(null);
+    setMsg(null);
     try {
       await clearDemoDatasetFs();
-      setMsg('Demo records cleared. Only your live field records remain.');
+      setMsg('All mock records cleared (Events, Sales, Feedback, Attendance, Travel, AI Reports & BTL Recces).');
       await loadData();
       onDemoChanged();
     } catch (err: any) {
@@ -751,6 +1116,11 @@ export const SettingsView: React.FC<{
       setBusy(false);
     }
   };
+
+  const isLeaderOrExec =
+    currentUser.roleName === 'Leadership Team' ||
+    currentUser.roleName === 'Team Leader' ||
+    currentUser.memberTier === 'Full-Timer';
 
   return (
     <div className="space-y-6 text-xs">
@@ -790,28 +1160,34 @@ export const SettingsView: React.FC<{
         </div>
 
         <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-5 space-y-3">
-          <h3 className="text-sm font-display font-bold text-[#0C1C12] dark:text-[#ECFDF4]">Demo Dataset Controls</h3>
+          <h3 className="text-sm font-display font-bold text-[#0C1C12] dark:text-[#ECFDF4]">1-Month Mock Dataset Controls</h3>
+          <p className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0] leading-relaxed">
+            Populate 30 days (5 weeks) of realistic Sid&apos;s Farm events (This Week &amp; Past Weeks), footfall, sales, farm visit coupons, app recharges, feedback, attendance, travel allowance trips, competitors, AI reports, and BTL recces. Tagged safely as demo data for 1-click cleanup.
+          </p>
           <div className="flex flex-wrap gap-3">
-            {!hasDemoData ? (
+            {isLeaderOrExec && (
               <button
-                onClick={handleSeedDemo}
+                onClick={() => handleSeedDemo(hasDemoData)}
                 disabled={busy}
-                className="flex items-center gap-1.5 px-4 py-2.5 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl font-semibold cursor-pointer transition-colors"
+                className="flex items-center gap-1.5 px-4 py-2.5 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl font-semibold cursor-pointer transition-colors disabled:opacity-60"
               >
-                <Database className="w-3.5 h-3.5" />
-                {busy ? 'Loading...' : 'Load Demo Dataset'}
+                {hasDemoData ? <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} /> : <Database className="w-3.5 h-3.5" />}
+                {busy
+                  ? 'Seeding 1-Month Data...'
+                  : hasDemoData
+                  ? 'Load / Refresh 1-Month Mock Data'
+                  : 'Load 1-Month Mock Dataset'}
               </button>
-            ) : (
-              (currentUser.roleName === 'Leadership Team' || currentUser.roleName === 'Team Leader') && (
-                <button
-                  onClick={handleClearDemo}
-                  disabled={busy}
-                  className="flex items-center gap-1.5 px-4 py-2.5 border border-[#FECACA] dark:border-[#7F1D1D] text-[#991B1B] dark:text-[#FCA5A5] rounded-xl font-medium cursor-pointer hover:bg-[#FEF2F2] dark:hover:bg-[#2A1215] transition-colors"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  {busy ? 'Clearing...' : 'Clear Demo Dataset'}
-                </button>
-              )
+            )}
+            {hasDemoData && isLeaderOrExec && (
+              <button
+                onClick={handleClearDemo}
+                disabled={busy}
+                className="flex items-center gap-1.5 px-4 py-2.5 border border-[#FECACA] dark:border-[#7F1D1D] text-[#991B1B] dark:text-[#FCA5A5] rounded-xl font-medium cursor-pointer hover:bg-[#FEF2F2] dark:hover:bg-[#2A1215] transition-colors disabled:opacity-60"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {busy ? 'Clearing...' : 'Clear Mock Dataset'}
+              </button>
             )}
           </div>
         </div>

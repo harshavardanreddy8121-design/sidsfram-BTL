@@ -29,6 +29,10 @@ import {
 } from '../lib/performanceCoach';
 import { BtlEvent, DbUser, EventAttendanceItem, NavPage } from '../types';
 import { EventPerformanceLeaderboard } from './EventPerformanceLeaderboard';
+import {
+  MemberActivityInspectorModal,
+  MemberActivityRecord,
+} from './MemberActivityInspectorModal';
 import { TeamProductivityHeatmap } from './TeamProductivityHeatmap';
 
 export type BoardTab = 'rankings' | 'heatmap' | 'scorecards' | 'instructions';
@@ -37,21 +41,12 @@ interface LeadershipBoardViewProps {
   currentUser: DbUser;
   onNavigate: (page: NavPage, eventId?: string) => void;
   initialTab?: BoardTab;
+  hideOperationalLinks?: boolean;
 }
 
 type PodiumScope = 'week' | 'all';
 
-interface PodiumEntry {
-  name: string;
-  memberTier: 'Full-Timer' | 'Intern';
-  region: string;
-  salesRevenue: number;
-  unitsSold: number;
-  feedbackCount: number;
-  positiveFeedback: number;
-  couponsCount: number;
-  rechargeAmount: number;
-  eventsParticipated: number;
+interface PodiumEntry extends MemberActivityRecord {
   compositeScore: number;
 }
 
@@ -59,6 +54,7 @@ export const LeadershipBoardView: React.FC<LeadershipBoardViewProps> = ({
   currentUser,
   onNavigate,
   initialTab = 'rankings',
+  hideOperationalLinks = false,
 }) => {
   const isFullTimer = isUserFullTimerOrLeader(currentUser);
   const [data, setData] = useState<any>(null);
@@ -68,6 +64,7 @@ export const LeadershipBoardView: React.FC<LeadershipBoardViewProps> = ({
   const [podiumScope, setPodiumScope] = useState<PodiumScope>('week');
   const [coachingScope, setCoachingScope] = useState<CoachingScope>('week');
   const [coachTargetKey, setCoachTargetKey] = useState<string>('');
+  const [inspectedPodiumMember, setInspectedPodiumMember] = useState<MemberActivityRecord | null>(null);
 
   const [participationSnapshot, setParticipationSnapshot] = useState<{
     attendance: EventAttendanceItem[];
@@ -227,11 +224,17 @@ export const LeadershipBoardView: React.FC<LeadershipBoardViewProps> = ({
     const scopedFeedback = (src.feedback || []).filter((f: any) =>
       podiumScope === 'week' ? f.inActiveWeek || scopedIds.has(f.eventId) : true
     );
+    const scopedLeads = (src.leads || []).filter((l: any) =>
+      podiumScope === 'week' ? l.inActiveWeek || scopedIds.has(l.eventId) : true
+    );
     const scopedCoupons = (src.coupons || []).filter((c: any) =>
       podiumScope === 'week' ? c.inActiveWeek || scopedIds.has(c.eventId) : true
     );
     const scopedRecharges = (src.recharges || []).filter((r: any) =>
       podiumScope === 'week' ? r.inActiveWeek || scopedIds.has(r.eventId) : true
+    );
+    const scopedMedia = (src.media || []).filter((m: any) =>
+      podiumScope === 'week' ? m.inActiveWeek || scopedIds.has(m.eventId) : true
     );
 
     const rows: PodiumEntry[] = [];
@@ -247,11 +250,16 @@ export const LeadershipBoardView: React.FC<LeadershipBoardViewProps> = ({
         if (isLead || isAssigned) evIds.add(ev.id);
       }
       let checkIns = 0;
+      let lateIns = 0;
       for (const att of participationSnapshot.attendance || []) {
         if (podiumScope === 'week' && !scopedIds.has(att.eventId)) continue;
         if (att.memberName.trim().toLowerCase() === key) {
           evIds.add(att.eventId);
-          if (att.status === 'Present' || att.status === 'Late') checkIns += 1;
+          if (att.status === 'Present') checkIns += 1;
+          if (att.status === 'Late') {
+            checkIns += 1;
+            lateIns += 1;
+          }
         }
       }
 
@@ -273,10 +281,12 @@ export const LeadershipBoardView: React.FC<LeadershipBoardViewProps> = ({
 
       const mSales = scopedSales.filter((s: any) => belongs(s, true));
       const mFeedback = scopedFeedback.filter((f: any) => belongs(f, true));
+      const mLeads = scopedLeads.filter((l: any) => belongs(l, false));
       const mCoupons = scopedCoupons.filter((c: any) => belongs(c, false));
       const mRecharges = scopedRecharges.filter((r: any) => belongs(r, false));
+      const mMedia = scopedMedia.filter((m: any) => belongs(m, false));
 
-      for (const r of [...mSales, ...mFeedback, ...mCoupons, ...mRecharges]) {
+      for (const r of [...mSales, ...mFeedback, ...mLeads, ...mCoupons, ...mRecharges, ...mMedia]) {
         if (r.eventId) evIds.add(r.eventId);
       }
 
@@ -286,21 +296,97 @@ export const LeadershipBoardView: React.FC<LeadershipBoardViewProps> = ({
         .reduce((s: number, x: any) => s + Number(x.unitsSold || 0), 0);
       const feedbackCount = mFeedback.length;
       const positiveFeedback = mFeedback.filter((f: any) => f.sentiment === 'Positive').length;
+      const negativeFeedback = mFeedback.filter((f: any) => f.sentiment === 'Negative').length;
+      const neutralFeedback = Math.max(0, feedbackCount - positiveFeedback - negativeFeedback);
+      const leadsCount = mLeads.length;
       const couponsCount = mCoupons.reduce((s: number, c: any) => s + Number(c.couponsCount || 0), 0);
+      const rechargesCount = mRecharges.filter(
+        (r: any) => Boolean(r.recharged) || Number(r.rechargeAmount || 0) > 0
+      ).length;
+      const appInstallsCount = mRecharges.filter((r: any) => Boolean(r.appInstalled)).length;
       const rechargeAmount = mRecharges.reduce((s: number, r: any) => s + Number(r.rechargeAmount || 0), 0);
+      const mediaCount = mMedia.length;
+      const participatedEvents = Array.from(evIds)
+        .map((id) => eventById.get(id))
+        .filter((ev): ev is BtlEvent => Boolean(ev))
+        .sort((a, b) => String(b.eventDate || '').localeCompare(String(a.eventDate || '')))
+        .map((ev) => ({
+          id: ev.id,
+          eventCode: ev.eventCode,
+          name: ev.name,
+          eventDate: ev.eventDate,
+          status: ev.status,
+          location: ev.location,
+        }));
 
       rows.push({
         name: prof.name,
+        uid: prof.uid,
         memberTier: prof.memberTier,
         region: prof.region,
+        scopeLabel: podiumScope === 'week' ? 'Current Week' : 'All Time',
         salesRevenue,
         unitsSold,
         feedbackCount,
         positiveFeedback,
+        negativeFeedback,
+        neutralFeedback,
+        leadsCount,
         couponsCount,
+        rechargesCount,
+        appInstallsCount,
         rechargeAmount,
-        eventsParticipated: evIds.size,
-        compositeScore: salesRevenue * 0.45 + feedbackCount * 350 + (evIds.size * 2 + checkIns) * 250,
+        mediaCount,
+        eventsParticipated: participatedEvents.length,
+        attendanceDaysPresent: checkIns,
+        attendanceDaysLate: lateIns,
+        participatedEvents,
+        recentRecharges: mRecharges.map((r: any) => {
+          const ev = eventById.get(r.eventId);
+          return {
+            id: r.id,
+            eventCode: ev?.eventCode,
+            eventName: ev?.name,
+            customerName: r.customerName || 'App Subscriber',
+            mobileMasked: r.mobileMasked || '',
+            rechargeAmount: Number(r.rechargeAmount || 0),
+            appInstalled: Boolean(r.appInstalled),
+            recharged: Boolean(r.recharged),
+            date: String(r.date || '').slice(0, 10),
+          };
+        }),
+        recentLeads: mLeads.map((l: any) => {
+          const ev = eventById.get(l.eventId);
+          return {
+            id: l.id,
+            eventCode: ev?.eventCode,
+            eventName: ev?.name,
+            leadName: l.leadName || 'Walk-in Visitor',
+            leadType: l.leadType || 'Consumer Subscription',
+            mobileMasked: l.mobileMasked || '',
+            interestedProducts: l.interestedProducts || '',
+            status: l.status || 'New',
+            date: String(l.date || '').slice(0, 10),
+          };
+        }),
+        recentFeedbacks: mFeedback.map((f: any) => {
+          const ev = eventById.get(f.eventId);
+          return {
+            id: f.id,
+            eventCode: ev?.eventCode,
+            eventName: ev?.name,
+            feedbackCode: f.feedbackCode,
+            customerName: f.customerName || 'Walk-in Customer',
+            sentiment: f.sentiment || 'Positive',
+            product: f.product || '',
+            feedbackText: f.feedbackText || '',
+            date: String(f.feedbackDate || '').slice(0, 10),
+          };
+        }),
+        compositeScore:
+          salesRevenue * 0.45 +
+          (feedbackCount + leadsCount) * 350 +
+          (participatedEvents.length * 2 + checkIns) * 250,
       });
     }
 
@@ -500,14 +586,16 @@ export const LeadershipBoardView: React.FC<LeadershipBoardViewProps> = ({
               ))}
             </div>
           )}
-          <button
-            type="button"
-            onClick={() => onNavigate('recce', isFullTimer ? 'approvals' : 'add')}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#166534] bg-[#F0F7F2] text-xs font-medium text-[#166534] hover:bg-[#DCFCE7] cursor-pointer whitespace-nowrap"
-          >
-            <Compass className="w-3.5 h-3.5 shrink-0" />
-            {isFullTimer ? 'BTL Recce Approvals & Map' : 'BTL Recce Data Collection'}
-          </button>
+          {!hideOperationalLinks && (
+            <button
+              type="button"
+              onClick={() => onNavigate('recce', isFullTimer ? 'approvals' : 'add')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#166534] bg-[#F0F7F2] text-xs font-medium text-[#166534] hover:bg-[#DCFCE7] cursor-pointer whitespace-nowrap"
+            >
+              <Compass className="w-3.5 h-3.5 shrink-0" />
+              {isFullTimer ? 'BTL Recce Approvals & Map' : 'BTL Recce Data Collection'}
+            </button>
+          )}
         </div>
       </div>
 
@@ -579,15 +667,17 @@ export const LeadershipBoardView: React.FC<LeadershipBoardViewProps> = ({
                 {topPodium.map((member, index) => {
                   const isFirst = index === 0;
                   return (
-                    <div
+                    <button
+                      type="button"
                       key={member.name}
-                      className={`rounded-xl p-4 border flex flex-col justify-between gap-3 ${
+                      onClick={() => setInspectedPodiumMember(member)}
+                      className={`text-left rounded-xl p-4 border flex flex-col justify-between gap-3 cursor-pointer transition-colors ${
                         isFirst
-                          ? 'border-[#EAB308] bg-[#FFFDF2]'
-                          : 'border-[#E2EAE3] bg-[#FAFDFB]'
+                          ? 'border-[#EAB308] bg-[#FFFDF2] hover:border-[#CA8A04]'
+                          : 'border-[#E2EAE3] bg-[#FAFDFB] hover:border-[#166534]'
                       }`}
                     >
-                      <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-start justify-between gap-2 w-full">
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
                             <span
@@ -620,11 +710,23 @@ export const LeadershipBoardView: React.FC<LeadershipBoardViewProps> = ({
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-4 gap-2 pt-3 border-t border-[#E2EAE3] text-[11px]">
+                      <div className="grid grid-cols-4 gap-2 pt-3 border-t border-[#E2EAE3] text-[11px] w-full">
                         <div>
-                          <div className="text-[#6B7F71]">Units</div>
+                          <div className="text-[#6B7F71]">Events</div>
                           <div className="font-mono font-semibold text-[#111C14] tabular-nums">
-                            {member.unitsSold}
+                            {member.eventsParticipated}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[#6B7F71]">Recharges</div>
+                          <div className="font-mono font-semibold text-[#166534] tabular-nums">
+                            {member.rechargesCount}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[#6B7F71]">Leads</div>
+                          <div className="font-mono font-semibold text-[#111C14] tabular-nums">
+                            {member.leadsCount}
                           </div>
                         </div>
                         <div>
@@ -633,20 +735,8 @@ export const LeadershipBoardView: React.FC<LeadershipBoardViewProps> = ({
                             {member.feedbackCount}
                           </div>
                         </div>
-                        <div>
-                          <div className="text-[#6B7F71]">Events</div>
-                          <div className="font-mono font-semibold text-[#111C14] tabular-nums">
-                            {member.eventsParticipated}
-                          </div>
-                        </div>
-                        <div>
-                          <div className="text-[#6B7F71]">Coupons</div>
-                          <div className="font-mono font-semibold text-[#111C14] tabular-nums">
-                            {member.couponsCount}
-                          </div>
-                        </div>
                       </div>
-                    </div>
+                    </button>
                   );
                 })}
               </div>
@@ -659,6 +749,7 @@ export const LeadershipBoardView: React.FC<LeadershipBoardViewProps> = ({
             participationSnapshot={participationSnapshot}
             activeWeekLabel={data?.activeWeek?.label}
             onNavigate={onNavigate}
+            hideOperationalLinks={hideOperationalLinks}
           />
         </div>
       )}
@@ -900,16 +991,18 @@ export const LeadershipBoardView: React.FC<LeadershipBoardViewProps> = ({
                     </p>
                   </div>
 
-                  <div className="pt-2 border-t border-black/5 flex items-center justify-end">
-                    <button
-                      type="button"
-                      onClick={() => onNavigate(item.targetPage, item.targetSection)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-[#D7E2D8] hover:border-[#166534] text-xs font-semibold text-[#166534] cursor-pointer transition-colors"
-                    >
-                      <span>{item.actionLabel}</span>
-                      <ArrowUpRight className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+                  {!hideOperationalLinks && (
+                    <div className="pt-2 border-t border-black/5 flex items-center justify-end">
+                      <button
+                        type="button"
+                        onClick={() => onNavigate(item.targetPage, item.targetSection)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-[#D7E2D8] hover:border-[#166534] text-xs font-semibold text-[#166534] cursor-pointer transition-colors"
+                      >
+                        <span>{item.actionLabel}</span>
+                        <ArrowUpRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -1026,6 +1119,12 @@ export const LeadershipBoardView: React.FC<LeadershipBoardViewProps> = ({
           </div>
         </div>
       )}
+      <MemberActivityInspectorModal
+        member={inspectedPodiumMember}
+        onClose={() => setInspectedPodiumMember(null)}
+        onNavigate={onNavigate}
+        hideOperationalLinks={hideOperationalLinks}
+      />
     </div>
   );
 };

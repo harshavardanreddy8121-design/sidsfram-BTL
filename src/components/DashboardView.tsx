@@ -23,23 +23,32 @@ import {
   ChevronRight,
   Compass,
   Copy,
+  Database,
   IndianRupee,
   MapPin,
   MessageSquare,
   Phone,
   ShieldAlert,
+  Target,
   Ticket,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
+import { SIDS_FARM_PRODUCTS } from '../data/sidsFarmCatalog';
 import {
+  createLeadFs,
   getDashboardData,
   getFeedbackContactFs,
   getFeedbackContactsMapFs,
+  getPrivateContactsMapFs,
   isUserFullTimerOrLeader,
+  seedDemoDatasetFs,
   subscribeDashboardData,
 } from '../lib/firestoreStore';
-import { BtlEvent, DbUser, MemberTier, NavPage } from '../types';
+import { seedDemoRecceDataFs } from '../lib/recceStore';
+import { computeMemberTargetProgress } from '../lib/targetUtils';
+import { BtlEvent, DbUser, MemberTier, NavPage, TargetCadence } from '../types';
 
 interface DashboardViewProps {
   currentUser: DbUser;
@@ -50,7 +59,7 @@ interface DashboardViewProps {
   onScopeChange?: (scope: { weekKey: string; label: string; pastWeeksCount: number }) => void;
 }
 
-type KpiDrilldownTab = 'events' | 'reach' | 'sales' | 'feedback' | 'coupons';
+type KpiDrilldownTab = 'events' | 'reach' | 'sales' | 'feedback' | 'leads' | 'coupons';
 
 const CHART_GREENS = ['#166534', '#EAB308', '#16A34A', '#0F766E', '#D97706', '#64748B'];
 const SENTIMENT_COLORS: Record<string, string> = {
@@ -62,20 +71,54 @@ const SENTIMENT_COLORS: Record<string, string> = {
 export const DashboardView: React.FC<DashboardViewProps> = ({
   currentUser,
   onNavigate,
+  hasDemoData = false,
+  onDemoChanged,
   refreshSignal = 0,
   onScopeChange,
 }) => {
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [demoBusy, setDemoBusy] = useState(false);
+  const [demoNotice, setDemoNotice] = useState<string | null>(null);
   const [activeKpiTab, setActiveKpiTab] = useState<KpiDrilldownTab | null>(null);
   const [analyticsTab, setAnalyticsTab] = useState<'daily' | 'products' | 'complaints' | 'locations'>('daily');
   const [feedbackFilter, setFeedbackFilter] = useState<'ALL' | 'Positive' | 'Neutral' | 'Negative'>('ALL');
   const [feedbackContacts, setFeedbackContacts] = useState<Record<string, string>>({});
+  const [leadContacts, setLeadContacts] = useState<Record<string, string>>({});
   const [selectedFeedback, setSelectedFeedback] = useState<any | null>(null);
   const [copiedPhone, setCopiedPhone] = useState(false);
+  const [leadForm, setLeadForm] = useState({
+    eventId: '',
+    leadName: '',
+    mobileNumber: '',
+    leadType: 'Stall Walk-In Lead',
+    interestedProducts: SIDS_FARM_PRODUCTS[0].name,
+    notes: '',
+  });
+  const [savingLead, setSavingLead] = useState(false);
+  const [leadSuccessMsg, setLeadSuccessMsg] = useState<string | null>(null);
 
   const isFullTimer = isUserFullTimerOrLeader(currentUser);
+
+  const handleLoadOneMonthMock = async () => {
+    setDemoBusy(true);
+    setError(null);
+    setDemoNotice(null);
+    try {
+      const stats = await seedDemoDatasetFs(currentUser, { forceReplace: Boolean(hasDemoData) });
+      const recceCount = await seedDemoRecceDataFs(currentUser, { forceReplace: Boolean(hasDemoData) }).catch(() => 0);
+      setDemoNotice(
+        `Loaded 1-month mock dataset (${stats?.eventsCount ?? 11} events across 5 weeks, ${stats?.salesCount ?? 30} sales, ${stats?.feedbackCount ?? 22} feedback, ${stats?.couponsCount ?? 14} coupons, ${stats?.rechargesCount ?? 16} app recharges, ${stats?.travelTripsCount ?? 12} travel legs${recceCount ? `, ${recceCount} recces` : ''}).`
+      );
+      await loadDashboard();
+      onDemoChanged?.();
+    } catch (err: any) {
+      setError(err?.message || 'Unable to load 1-month mock dataset.');
+    } finally {
+      setDemoBusy(false);
+    }
+  };
 
   const loadDashboard = async () => {
     setLoading(true);
@@ -126,6 +169,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const weekSalesList: any[] = data?.weekSalesList || [];
   const weekRechargesList: any[] = data?.weekRechargesList || [];
   const weekFeedbackList: any[] = data?.weekFeedbackList || [];
+  const weekLeadsList: any[] = data?.weekLeadsList || [];
   const weekCouponsList: any[] = data?.weekCouponsList || [];
   const weekTrialsList: any[] = data?.weekTrialsList || [];
   const productComplaints = data?.productComplaints || {
@@ -177,6 +221,59 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       cancelled = true;
     };
   }, [activeKpiTab, analyticsTab, weekFeedbackList, recentComplaintsList, currentUser]);
+
+  useEffect(() => {
+    if (activeKpiTab !== 'leads' || weekLeadsList.length === 0) return;
+    let cancelled = false;
+    getPrivateContactsMapFs('leads', weekLeadsList, currentUser)
+      .then((map) => {
+        if (!cancelled) {
+          setLeadContacts((prev) => ({
+            ...prev,
+            ...Object.fromEntries(map.entries()),
+          }));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeKpiTab, weekLeadsList, currentUser]);
+
+  useEffect(() => {
+    if (weekEvents.length > 0 && (!leadForm.eventId || !weekEvents.some((e) => e.id === leadForm.eventId))) {
+      setLeadForm((p) => ({ ...p, eventId: weekEvents[0].id }));
+    }
+  }, [weekEvents, leadForm.eventId]);
+
+  const handleQuickCreateLead = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!leadForm.eventId || !leadForm.leadName.trim() || !leadForm.mobileNumber.trim()) return;
+    setSavingLead(true);
+    setLeadSuccessMsg(null);
+    setError(null);
+    try {
+      const ev = weekEvents.find((x) => x.id === leadForm.eventId);
+      await createLeadFs(currentUser, {
+        eventId: leadForm.eventId,
+        leadName: leadForm.leadName.trim(),
+        mobileNumber: leadForm.mobileNumber.trim(),
+        contactInfo: leadForm.mobileNumber.trim(),
+        contactConsent: true,
+        leadType: leadForm.leadType,
+        interestedProducts: leadForm.interestedProducts,
+        notes: leadForm.notes.trim(),
+        location: ev?.location || 'Hyderabad',
+      });
+      setLeadForm((p) => ({ ...p, leadName: '', mobileNumber: '', notes: '' }));
+      setLeadSuccessMsg('Lead captured and added to this event.');
+      await loadDashboard();
+    } catch (err: any) {
+      setError(err?.message || 'Failed to save collected lead.');
+    } finally {
+      setSavingLead(false);
+    }
+  };
 
   const handleOpenFeedbackDetail = async (f: any) => {
     const existingPhone = feedbackContacts[f.id] || null;
@@ -266,6 +363,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       icon: MessageSquare,
     },
     {
+      id: 'leads',
+      label: 'Collecting Lead',
+      value: k.totalLeadsGenerated || 0,
+      sub: 'Stall walk-ins & contacts',
+      icon: UserPlus,
+    },
+    {
       id: 'coupons',
       label: 'Farm Visit Coupons',
       value: k.totalCouponsGiven || 0,
@@ -319,8 +423,162 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       </div>
 
-      {/* 5 Interactive Executive KPI Tabs */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
+      {/* 1-Month Mock Data Quick Loader (only when not yet loaded or legacy <3 past weeks) */}
+      {demoNotice && (
+        <div className="bg-[#F0F7F2] border border-[#BBF7D0] rounded-xl px-4 py-2.5 text-xs text-[#166534] flex items-center justify-between gap-2">
+          <span>{demoNotice}</span>
+          <button
+            type="button"
+            onClick={() => setDemoNotice(null)}
+            className="text-[#166534] hover:text-[#111C14] cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+      {isFullTimer && (!hasDemoData || Number(data?.pastWeeksCount || 0) < 4 || weekEvents.length < 3) && (
+        <div className="bg-[#FAFDFB] border border-[#D7E2D8] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-[#E8F5ED] border border-[#BBF7D0] flex items-center justify-center text-[#166534] shrink-0">
+              <Database className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-[#111C14]">
+                {hasDemoData ? 'Upgrade to Full 1-Month Mock Dataset' : 'Preview Full 1-Month App Intelligence'}
+              </div>
+              <div className="text-[11px] text-[#526658]">
+                Load 30 days (11 events across This Week &amp; 4 Past Weeks, footfall, sales, coupons, app recharges, feedback, attendance, travel, AI reports &amp; recces) — removable anytime in Settings.
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleLoadOneMonthMock}
+            disabled={demoBusy}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0D6E47] text-white text-xs font-semibold hover:bg-[#095436] cursor-pointer disabled:opacity-60 shrink-0"
+          >
+            <Database className="w-3.5 h-3.5" />
+            {demoBusy ? 'Loading 1-Month Data...' : hasDemoData ? 'Upgrade 1-Month Mock Data' : 'Load 1-Month Mock Data'}
+          </button>
+        </div>
+      )}
+
+      {/* Assigned Team Targets & Executive Attainment Card */}
+      {(() => {
+        const myNameLower = (currentUser.name || '').trim().toLowerCase();
+        const matchesMe = (actorUid?: string | null, actorName?: string | null) =>
+          (actorUid && actorUid === currentUser.uid) ||
+          (myNameLower && String(actorName || '').trim().toLowerCase() === myNameLower);
+
+        const myFeedbackCount = (weekFeedbackList || []).filter(
+          (f: any) => matchesMe(f.actorUid, f.actorName) || matchesMe(f.createdBy, f.createdByName)
+        ).length;
+        const mySalesInr = (weekSalesList || [])
+          .filter((s: any) => matchesMe(s.actorUid, s.actorName) || matchesMe(s.createdBy, s.createdByName))
+          .reduce((sum: number, s: any) => sum + Number(s.totalRevenue || 0), 0);
+        const myCouponsCount = (weekCouponsList || [])
+          .filter((c: any) => matchesMe(c.actorUid, c.actorName) || matchesMe(c.createdBy, c.createdByName))
+          .reduce((sum: number, c: any) => sum + Number(c.couponsCount || 0), 0);
+        const myLeadsCount = (weekLeadsList || []).filter(
+          (l: any) => matchesMe(l.actorUid, l.actorName) || matchesMe(l.createdBy, l.createdByName)
+        ).length;
+        const myRechargesCount = (weekRechargesList || []).filter(
+          (r: any) => matchesMe(r.actorUid, r.actorName) || matchesMe(r.createdBy, r.createdByName)
+        ).length;
+        const myAssignedEventsCount = weekEvents.filter((ev) => {
+          const email = (currentUser.email || '').trim().toLowerCase();
+          const name = (currentUser.name || '').trim().toLowerCase();
+          return (
+            (email && Array.isArray(ev.assignedEmails) && ev.assignedEmails.some((em) => String(em || '').trim().toLowerCase() === email)) ||
+            (name && Array.isArray(ev.assignedMemberNames) && ev.assignedMemberNames.some((nm) => String(nm || '').trim().toLowerCase() === name))
+          );
+        }).length;
+
+        const targetProgress = computeMemberTargetProgress(
+          {
+            eventsParticipated: myAssignedEventsCount || weekEvents.length || 1,
+            leadsCount: myLeadsCount,
+            rechargesCount: myRechargesCount,
+            couponsCount: myCouponsCount,
+            salesRevenueInr: mySalesInr,
+            feedbackCount: myFeedbackCount,
+          },
+          data.teamTargets,
+          undefined,
+          currentUser.memberTier || currentUser.roleName || 'Full-Timer'
+        );
+
+        return (
+          <div className="bg-white border border-[#E2EAE3] rounded-xl p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#E2EAE3]">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-lg bg-[#F0F7F2] border border-[#BBF7D0] flex items-center justify-center text-[#166534]">
+                  <Target className="w-4 h-4" />
+                </div>
+                <div>
+                  <div className="text-xs font-bold text-[#111C14]">
+                    Assigned Team Targets ({targetProgress.cadence})
+                  </div>
+                  <div className="text-[11px] text-[#526658]">
+                    {targetProgress.metCount} of {targetProgress.activeKpiCount} targets met · Overall Attainment: {targetProgress.overallPct}%
+                  </div>
+                </div>
+              </div>
+              <div className="w-full sm:w-48 bg-[#F3F7F4] rounded-full h-3.5 overflow-hidden p-0.5 border border-[#E2EAE3]">
+                <div
+                  className="bg-[#166534] h-full rounded-full transition-all duration-500"
+                  style={{ width: `${targetProgress.overallBarPct}%` }}
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+              {targetProgress.kpis.map((kpi) => (
+                <div
+                  key={kpi.key}
+                  className="p-3.5 rounded-lg bg-[#FAFDFB] border border-[#E2EAE3] space-y-2"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-medium text-[#526658]">
+                      {kpi.label}
+                    </span>
+                    <span
+                      className={`text-[10px] font-bold font-mono px-1.5 py-0.5 rounded ${
+                        kpi.pct >= 100
+                          ? 'bg-[#E6F4EA] text-[#166534]'
+                          : kpi.pct >= 60
+                          ? 'bg-[#FEF3C7] text-[#B45309]'
+                          : 'bg-[#FEF2F2] text-[#DC2626]'
+                      }`}
+                    >
+                      {kpi.pct}%
+                    </span>
+                  </div>
+                  <div className="flex items-baseline justify-between font-mono">
+                    <span className="text-base font-bold text-[#111C14] tabular-nums">
+                      {kpi.unit === 'inr' ? `₹${kpi.achieved.toLocaleString('en-IN')}` : kpi.achieved}
+                    </span>
+                    <span className="text-[11px] text-[#6B7F71] tabular-nums">
+                      / {kpi.unit === 'inr' ? `₹${kpi.target.toLocaleString('en-IN')}` : kpi.target}
+                    </span>
+                  </div>
+                  <div className="w-full bg-[#E2EAE3] rounded-full h-1.5 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full ${
+                        kpi.pct >= 100 ? 'bg-[#166534]' : 'bg-[#D97706]'
+                      }`}
+                      style={{ width: `${kpi.barPct}%` }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* 6 Interactive Executive KPI Tabs */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5">
         {kpiTabs.map((card) => {
           const Icon = card.icon;
           const isActive = activeKpiTab === card.id;
@@ -575,9 +833,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                               </span>
                             </div>
                             <div>
-                              <span className="text-[#6B7F71] block">Complaints / AI</span>
+                              <span className="text-[#6B7F71] block">Fb / Leads / AI</span>
                               <span className={ev.complaintsCount > 0 ? 'font-semibold text-[#DC2626]' : 'text-[#526658]'}>
-                                {ev.complaintsCount} comp · {ev.mistakesFlaggedCount} flags
+                                {ev.feedbackCount || 0} fb · {ev.leadsCount || 0} ld · {ev.mistakesFlaggedCount} flags
                               </span>
                             </div>
                           </div>
@@ -595,6 +853,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                             <th className="py-2.5 px-3 font-medium text-right">Sales + App Rev</th>
                             <th className="py-2.5 px-3 font-medium text-right">Conv %</th>
                             <th className="py-2.5 px-3 font-medium text-right">App / Coupons</th>
+                            <th className="py-2.5 px-3 font-medium text-right">Fb / Leads</th>
                             <th className="py-2.5 px-3 font-medium text-right">Complaints</th>
                             <th className="py-2.5 px-3 font-medium text-right">Photos / Flags</th>
                             <th className="py-2.5 px-3 font-medium text-right">Expense / ROI</th>
@@ -639,6 +898,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                                 <div>{ev.appInstalls} installs</div>
                                 <div className="text-[11px] text-[#6B7F71]">{ev.couponsCount} coupons</div>
                               </td>
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#111C14]">
+                                <div>{ev.feedbackCount || 0} fb</div>
+                                <div className="text-[11px] text-[#166534] font-semibold">
+                                  {ev.leadsCount || 0} leads
+                                </div>
+                              </td>
                               <td className="py-2.5 px-3 text-right font-mono tabular-nums">
                                 <span
                                   className={`inline-block px-2 py-0.5 rounded border text-[11px] font-semibold ${
@@ -661,9 +926,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                                 </div>
                               </td>
                               <td className="py-2.5 px-3 text-right font-mono tabular-nums">
-                                <div className="text-[#526658]">
+                                <div className="text-[#111C14] font-semibold">
                                   INR {Number(ev.expenses || 0).toLocaleString('en-IN')}
                                 </div>
+                                {Number(ev.budget || 0) > 0 && (
+                                  <div className="text-[10px] text-[#6B7F71]">
+                                    of INR {Number(ev.budget).toLocaleString('en-IN')} bgt
+                                  </div>
+                                )}
                                 <div
                                   className={`text-[11px] font-semibold ${
                                     ev.roiPct === null
@@ -1099,6 +1369,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 {activeKpiTab === 'reach' && 'Reach, Sampling & Product Trials This Week'}
                 {activeKpiTab === 'sales' && 'Sales & App Wallet Revenue This Week'}
                 {activeKpiTab === 'feedback' && `Customer Feedback This Week (${weekFeedbackList.length})`}
+                {activeKpiTab === 'leads' && `Collecting Lead — Stall Walk-Ins (${weekLeadsList.length})`}
                 {activeKpiTab === 'coupons' && `Farm Visit Coupons Issued This Week (${k.totalCouponsGiven || 0})`}
               </h3>
             </div>
@@ -1113,13 +1384,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   Open All Events <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               )}
-              {(activeKpiTab === 'sales' || activeKpiTab === 'coupons') && (
+              {(activeKpiTab === 'sales' || activeKpiTab === 'coupons' || activeKpiTab === 'leads') && (
                 <button
                   type="button"
                   onClick={() => onNavigate('sales')}
                   className="text-xs font-medium text-[#166534] hover:underline flex items-center gap-1 cursor-pointer whitespace-nowrap"
                 >
-                  Open Sales, Coupons &amp; App <ArrowRight className="w-3.5 h-3.5" />
+                  Open Sales, Leads &amp; App <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               )}
               {activeKpiTab === 'feedback' && (
@@ -1554,6 +1825,168 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       </div>
                     );
                   })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB: COLLECTING LEAD */}
+          {activeKpiTab === 'leads' && (
+            <div className="p-4 sm:p-5 space-y-5">
+              {leadSuccessMsg && (
+                <div className="p-3 rounded-lg border border-[#BBF7D0] bg-[#F0F7F2] text-xs text-[#166534]">
+                  {leadSuccessMsg}
+                </div>
+              )}
+
+              {/* Quick Collecting Lead Capture Form */}
+              <form
+                onSubmit={handleQuickCreateLead}
+                className="p-4 rounded-xl border border-[#E2EAE3] bg-[#FAFDFB] space-y-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold text-[#111C14]">
+                      Quick Lead Capture (Stall Walk-Ins Without Sale / Feedback)
+                    </div>
+                    <div className="text-[11px] text-[#6B7F71]">
+                      Capture customer name &amp; mobile number at the stall for follow-up.
+                    </div>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
+                  <select
+                    required
+                    value={leadForm.eventId}
+                    onChange={(e) => setLeadForm({ ...leadForm, eventId: e.target.value })}
+                    className="lg:col-span-2 px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
+                  >
+                    {weekEvents.length === 0 ? (
+                      <option value="">No active week event</option>
+                    ) : (
+                      weekEvents.map((ev) => (
+                        <option key={ev.id} value={ev.id}>
+                          {ev.eventCode} — {ev.name}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                  <input
+                    required
+                    value={leadForm.leadName}
+                    onChange={(e) => setLeadForm({ ...leadForm, leadName: e.target.value })}
+                    placeholder="Customer Name *"
+                    className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
+                  />
+                  <input
+                    required
+                    type="tel"
+                    value={leadForm.mobileNumber}
+                    onChange={(e) => setLeadForm({ ...leadForm, mobileNumber: e.target.value })}
+                    placeholder="Phone Number *"
+                    className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs font-mono text-[#111C14] focus:outline-none focus:border-[#166534]"
+                  />
+                  <select
+                    value={leadForm.leadType}
+                    onChange={(e) => setLeadForm({ ...leadForm, leadType: e.target.value })}
+                    className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
+                  >
+                    <option value="Stall Walk-In Lead">Stall Walk-In Lead</option>
+                    <option value="Consumer Subscription">Consumer Subscription</option>
+                    <option value="Home Trial Request">Home Trial Request</option>
+                    <option value="Society Bulk">Society Bulk</option>
+                    <option value="Retailer Inquiry">Retailer Inquiry</option>
+                  </select>
+                  <button
+                    type="submit"
+                    disabled={savingLead || weekEvents.length === 0 || !leadForm.leadName.trim() || !leadForm.mobileNumber.trim()}
+                    className="px-4 py-2 rounded-lg bg-[#166534] text-white text-xs font-semibold hover:bg-[#14532D] disabled:opacity-50 cursor-pointer"
+                  >
+                    {savingLead ? 'Saving...' : 'Save Lead'}
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <select
+                    value={leadForm.interestedProducts}
+                    onChange={(e) => setLeadForm({ ...leadForm, interestedProducts: e.target.value })}
+                    className="px-3 py-1.5 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
+                  >
+                    {SIDS_FARM_PRODUCTS.map((p) => (
+                      <option key={p.name} value={p.name}>Interested: {p.name}</option>
+                    ))}
+                    <option value="Multiple / General Inquiry">Interested: General Inquiry</option>
+                  </select>
+                  <input
+                    value={leadForm.notes}
+                    onChange={(e) => setLeadForm({ ...leadForm, notes: e.target.value })}
+                    placeholder="Notes (optional — callback time, apartment tower, trial preference)"
+                    className="px-3 py-1.5 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
+                  />
+                </div>
+              </form>
+
+              {weekLeadsList.length === 0 ? (
+                <div className="p-6 border border-[#E2EAE3] rounded-lg text-center text-[#6B7F71]">
+                  No stall leads captured in this week yet.
+                </div>
+              ) : (
+                <div className="overflow-x-auto border border-[#E2EAE3] rounded-lg">
+                  <table className="w-full text-left">
+                    <thead className="bg-[#F8FAF8] text-[#526658] border-b border-[#E2EAE3]">
+                      <tr>
+                        <th className="py-2.5 px-4 font-medium">Customer</th>
+                        <th className="py-2.5 px-3 font-medium">Phone</th>
+                        <th className="py-2.5 px-3 font-medium">Type &amp; Product</th>
+                        <th className="py-2.5 px-3 font-medium">Event</th>
+                        <th className="py-2.5 px-3 font-medium">Collected By</th>
+                        <th className="py-2.5 px-4 font-medium text-right">Date</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E2EAE3]">
+                      {weekLeadsList.map((l) => {
+                        const fullPhone = leadContacts[l.id];
+                        return (
+                          <tr
+                            key={l.id}
+                            onClick={() => l.eventId && onNavigate('event-details', l.eventId)}
+                            className="hover:bg-[#FAFDFB] cursor-pointer"
+                          >
+                            <td className="py-2.5 px-4">
+                              <div className="font-semibold text-[#111C14]">{l.leadName}</div>
+                              {l.notes && (
+                                <div className="text-[11px] text-[#6B7F71] truncate max-w-[220px]">{l.notes}</div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 font-mono text-[#166534] font-semibold">
+                              {fullPhone ? (
+                                <a
+                                  href={`tel:${fullPhone}`}
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="inline-flex items-center gap-1 hover:underline"
+                                >
+                                  <Phone className="w-3 h-3" />
+                                  {fullPhone}
+                                </a>
+                              ) : (
+                                l.mobileMasked || '—'
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 text-[#526658]">
+                              <div>{l.leadType}</div>
+                              {l.interestedProducts && (
+                                <div className="text-[11px] text-[#6B7F71]">{l.interestedProducts}</div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 text-[#526658]">{l.eventName || 'Event'}</td>
+                            <td className="py-2.5 px-3 text-[#111C14] font-medium">{l.actorName}</td>
+                            <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#6B7F71]">
+                              {l.leadDate}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
               )}
             </div>

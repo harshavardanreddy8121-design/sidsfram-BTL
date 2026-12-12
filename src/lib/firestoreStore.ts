@@ -15,9 +15,17 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
+import { writeOneMonthDemoDataset } from './demoDatasetSeeder';
 import { SIDS_FARM_PRODUCTS } from '../data/sidsFarmCatalog';
 import { apiFetch } from './api';
-import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import {
+  auth,
+  db,
+  ensureGoogleDriveAccessToken,
+  getGoogleWorkspaceAccessToken,
+  handleFirestoreError,
+  OperationType,
+} from './firebase';
 import {
   AccessPolicyItem,
   AppRechargeItem,
@@ -25,18 +33,35 @@ import {
   CompetitorItem,
   DbUser,
   EventAttendanceItem,
+  EventTargetConfig,
   FarmVisitCouponItem,
   FeedbackItem,
+  KprMetricKey,
+  LeadershipBudgetConfig,
+  LeadershipKprTarget,
+  MarketRadarBrandInsight,
+  MarketRadarFeedSnapshot,
+  MarketRadarTrend,
+  MarketRadarUpdateItem,
+  MarketRadarWebSource,
   MediaItem,
   MemberTier,
   NotificationItem,
   SalesRecord,
   TRAVEL_RATE_PER_KM,
+  TargetCadence,
+  TeamTargetsConfig,
   TravelTripDirection,
   TravelTripItem,
   TravelVerificationMethod,
   UserRole,
 } from '../types';
+import {
+  DEFAULT_TEAM_TARGETS,
+  normalizeTeamTargetsConfig,
+  sanitizeEventTargetConfig,
+  sanitizeTargetMetricSet,
+} from './targetUtils';
 import {
   collectPastWeeks,
   getTodayIsoLocal,
@@ -47,10 +72,15 @@ import {
   WeekBounds,
 } from './weekUtils';
 
-export const BOOTSTRAP_ADMIN_EMAIL = 'harshavardanreddy7730@gmail.com';
+export const BOOTSTRAP_ADMIN_EMAIL = '';
+export const BOOTSTRAP_ADMIN_EMAILS: string[] = [];
+
+export function isBootstrapEmail(email?: string | null): boolean {
+  return false;
+}
 
 const DEFAULT_EMAIL_SETTINGS = {
-  recipients: [BOOTSTRAP_ADMIN_EMAIL],
+  recipients: [] as string[],
   ccRecipients: [] as string[],
   autoSendOnComplete: true,
   senderDisplayName: 'Sids Farm BTL Marketing Team',
@@ -94,6 +124,17 @@ function trunc(val: unknown, maxLen: number): string {
   return String(val ?? '').trim().slice(0, maxLen);
 }
 
+function toPlainMap(val: unknown, fallback: Record<string, unknown> = {}): Record<string, unknown> {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return { ...fallback };
+  try {
+    const clean = JSON.parse(JSON.stringify(val));
+    if (clean && typeof clean === 'object' && !Array.isArray(clean)) return clean;
+  } catch {
+    // ignore non-serializable input
+  }
+  return { ...fallback };
+}
+
 function makeId(prefix = ''): string {
   const raw = doc(collection(db, 'events')).id;
   return prefix ? `${prefix}_${raw}` : raw;
@@ -101,7 +142,7 @@ function makeId(prefix = ''): string {
 
 function isBootstrapUser(user?: User | null): boolean {
   const u = user ?? auth.currentUser;
-  return Boolean(u && u.email === BOOTSTRAP_ADMIN_EMAIL && u.emailVerified);
+  return Boolean(u && isBootstrapEmail(u.email) && u.emailVerified);
 }
 
 export function emailToPolicyId(email: string): string {
@@ -117,6 +158,11 @@ export function maskMobileNumber(mobile: string): string {
   return trimmed.length > 2 ? `••••${trimmed.slice(-2)}` : '••••';
 }
 
+export function isUserLeadership(user: DbUser | null | undefined): boolean {
+  if (!user) return false;
+  return user.roleName === 'Leadership Team';
+}
+
 export function isUserFullTimerOrLeader(user: DbUser | null | undefined): boolean {
   if (!user) return false;
   if (user.roleName === 'Leadership Team' || user.roleName === 'Team Leader') return true;
@@ -126,7 +172,7 @@ export function isUserFullTimerOrLeader(user: DbUser | null | undefined): boolea
 let cachedUserIsFullTimer = false;
 let cachedUserIsActive = false;
 
-function requireCurrentUser(): User {
+export function requireCurrentUser(): User {
   const u = auth.currentUser;
   if (!u) {
     cachedUserIsFullTimer = false;
@@ -136,7 +182,7 @@ function requireCurrentUser(): User {
   return u;
 }
 
-async function queryScoped<T extends Record<string, any>>(colName: string): Promise<(T & { id: string })[]> {
+export async function queryScoped<T extends Record<string, any>>(colName: string): Promise<(T & { id: string })[]> {
   const u = requireCurrentUser();
   try {
     const canReadAllTeamDocs = isBootstrapUser(u) || cachedUserIsFullTimer;
@@ -145,6 +191,7 @@ async function queryScoped<T extends Record<string, any>>(colName: string): Prom
       const snap = await getDocs(collection(db, colName));
       return snap.docs.map((d) => ({ id: d.id, ...(d.data() as T) }));
     }
+
     const [ownSnap, demoSnap] = await Promise.all([
       getDocs(query(collection(db, colName), where('authorizedUids', 'array-contains', u.uid))),
       getDocs(query(collection(db, colName), where('isDemo', '==', true))),
@@ -159,19 +206,23 @@ async function queryScoped<T extends Record<string, any>>(colName: string): Prom
   }
 }
 
-async function getTeamAuthorizedUids(currentUid: string): Promise<string[]> {
+export async function getTeamAuthorizedUids(currentUid: string): Promise<string[]> {
+  const effectiveUid = auth.currentUser?.uid || currentUid;
+  const isValidDocId = (v: string) => v.length >= 1 && v.length <= 128 && /^[a-zA-Z0-9_\-]+$/.test(v);
   try {
     const snap = isBootstrapUser()
       ? await getDocs(collection(db, 'team_directory'))
       : await getDocs(query(collection(db, 'team_directory'), where('isActive', '==', true)));
-    const uids = new Set<string>([currentUid]);
+    const uids = new Set<string>(isValidDocId(effectiveUid) ? [effectiveUid] : []);
     for (const d of snap.docs) {
-      if (uids.size >= 24) break;
-      uids.add(d.id);
+      if (uids.size >= 25) break;
+      if (isValidDocId(d.id)) {
+        uids.add(d.id);
+      }
     }
-    return Array.from(uids);
+    return uids.size > 0 ? Array.from(uids) : [effectiveUid];
   } catch {
-    return [currentUid];
+    return [effectiveUid];
   }
 }
 
@@ -209,7 +260,9 @@ export async function syncCurrentUser(): Promise<{
   unreadNotifications: number;
   hasDemoData: boolean;
 }> {
-  const u = requireCurrentUser();
+  return withExponentialBackoff(
+    async () => {
+      const u = requireCurrentUser();
   const userRef = doc(db, 'users', u.uid);
   const dirRef = doc(db, 'team_directory', u.uid);
   const bootstrap = isBootstrapUser(u);
@@ -436,6 +489,9 @@ export async function syncCurrentUser(): Promise<{
     unreadNotifications: allNotifs.filter((n) => !n.isRead).length,
     hasDemoData: allEvents.some((e) => e.isDemo === true),
   };
+    },
+    { maxRetries: 4, initialDelayMs: 600 }
+  );
 }
 
 export async function listTeamMembers(): Promise<{ users: DbUser[]; roles: typeof ROLE_DEFINITIONS }> {
@@ -494,12 +550,30 @@ export async function updateMemberRole(
     const dirSnap = await getDoc(dirRef);
     if (!dirSnap.exists()) throw new Error('Team member not found.');
 
-    const nextActive = isActive !== undefined ? isActive : Boolean(dirSnap.data().isActive);
-    const nextRegion = region !== undefined ? trunc(region, 120) : dirSnap.data().region || 'Hyderabad';
+    const prevData = dirSnap.data();
+    const prevRole = (prevData.roleName as UserRole) || 'Team Member';
+    const prevTier: MemberTier =
+      (prevData.memberTier as MemberTier) ||
+      (prevRole === 'Leadership Team' || prevRole === 'Team Leader' ? 'Full-Timer' : 'Intern');
+
+    const nextActive = isActive !== undefined ? isActive : Boolean(prevData.isActive);
+    const nextRegion = region !== undefined ? trunc(region, 120) : prevData.region || 'Hyderabad';
     const nextTier: MemberTier =
       memberTier ||
-      (dirSnap.data().memberTier as MemberTier) ||
+      prevTier ||
       (roleName === 'Leadership Team' || roleName === 'Team Leader' ? 'Full-Timer' : 'Intern');
+
+    const callerIsLeadership = isUserLeadership(currentUser);
+    if (!callerIsLeadership) {
+      if (
+        prevTier !== 'Intern' ||
+        prevRole !== 'Team Member' ||
+        nextTier !== 'Intern' ||
+        roleName !== 'Team Member'
+      ) {
+        throw new Error('Only Leadership can add, promote, or modify Marketing Executives and Leadership accounts.');
+      }
+    }
 
     await updateDoc(dirRef, {
       roleName,
@@ -619,6 +693,11 @@ export async function upsertAccessPolicyFs(
     isActive?: boolean;
   }
 ) {
+  const callerIsLeadership = isUserLeadership(currentUser);
+  if (!callerIsLeadership && (memberTier !== 'Intern' || roleName !== 'Team Member')) {
+    throw new Error('Only Leadership can add or modify Marketing Executives and Leadership accounts.');
+  }
+
   const cleanEmail = trunc(email.trim().toLowerCase(), 200);
   if (!cleanEmail || !cleanEmail.includes('@')) {
     throw new Error('Please enter a valid email address.');
@@ -638,6 +717,9 @@ export async function upsertAccessPolicyFs(
     const existing = await getDoc(ref);
     if (existing.exists()) {
       const prev = existing.data();
+      if (!callerIsLeadership && (prev.memberTier !== 'Intern' || prev.roleName !== 'Team Member')) {
+        throw new Error('Only Leadership can modify Marketing Executive or Leadership access.');
+      }
       await updateDoc(ref, {
         memberTier,
         roleName,
@@ -684,7 +766,15 @@ export async function setAccessPolicyActiveFs(
   isActive: boolean
 ) {
   try {
-    await updateDoc(doc(db, 'access_policies', policyId), {
+    const ref = doc(db, 'access_policies', policyId);
+    if (!isUserLeadership(currentUser)) {
+      const snap = await getDoc(ref);
+      const data = snap.exists() ? snap.data() : null;
+      if (data && (data.memberTier !== 'Intern' || data.roleName !== 'Team Member')) {
+        throw new Error('Only Leadership can pause or activate Marketing Executive and Leadership access.');
+      }
+    }
+    await updateDoc(ref, {
       isActive,
       assignedBy: currentUser.uid,
       updatedAt: serverTimestamp(),
@@ -697,7 +787,15 @@ export async function setAccessPolicyActiveFs(
 
 export async function deleteAccessPolicyFs(currentUser: DbUser, policyId: string) {
   try {
-    await deleteDoc(doc(db, 'access_policies', policyId));
+    const ref = doc(db, 'access_policies', policyId);
+    if (!isUserLeadership(currentUser)) {
+      const snap = await getDoc(ref);
+      const data = snap.exists() ? snap.data() : null;
+      if (data && (data.memberTier !== 'Intern' || data.roleName !== 'Team Member')) {
+        throw new Error('Only Leadership can remove Marketing Executive or Leadership access.');
+      }
+    }
+    await deleteDoc(ref);
     await logAuditFs(currentUser, 'DELETE_ACCESS_POLICY', 'access_policy', policyId);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `access_policies/${policyId}`);
@@ -812,6 +910,7 @@ interface DashboardRawInputs {
   allTravelTrips?: any[];
   memberNameByUid?: Map<string, string>;
   memberDirectory?: DashboardMemberProfile[];
+  teamTargets?: TeamTargetsConfig;
 }
 
 export function computeEventEffectiveFootfall(
@@ -871,6 +970,33 @@ export function computeEventEffectiveFootfall(
   return Math.max(manual, recordedFootfall, trialsSum);
 }
 
+export function computeEventEffectiveSamples(
+  event: { id: string; samplesDistributed?: number },
+  sales: any[] = []
+): number {
+  const manual = Math.max(0, Number(event.samplesDistributed || 0));
+  let samplingUnits = 0;
+  for (const s of sales) {
+    if (s.eventId === event.id && s.recordType === 'sampling') {
+      samplingUnits += Math.max(0, Number(s.unitsSold || 0));
+    }
+  }
+  return Math.max(manual, samplingUnits);
+}
+
+export function resolveEventDirectSpend(e: {
+  eventExpenses?: number;
+  communityFeeInr?: number;
+  porterCostInr?: number;
+  miscExpenseInr?: number;
+}): number {
+  const itemized =
+    Math.max(0, Number(e.communityFeeInr || 0)) +
+    Math.max(0, Number(e.porterCostInr || 0)) +
+    Math.max(0, Number(e.miscExpenseInr || 0));
+  return Math.max(Math.max(0, Number(e.eventExpenses || 0)), itemized);
+}
+
 export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?: string) {
   const {
     allEventsRaw,
@@ -886,6 +1012,7 @@ export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?:
     allTravelTrips = [],
     memberNameByUid = new Map<string, string>(),
     memberDirectory = [],
+    teamTargets = normalizeTeamTargetsConfig(DEFAULT_TEAM_TARGETS),
   } = raw;
 
   const todayIso = getTodayIsoLocal();
@@ -921,6 +1048,8 @@ export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?:
   const allEventsAllTime: BtlEvent[] = baseEventsAllTime.map((e) => ({
     ...e,
     actualFootfall: computeEventEffectiveFootfall(e, footfallSources),
+    samplesDistributed: computeEventEffectiveSamples(e, liveSales),
+    eventExpenses: resolveEventDirectSpend(e),
   }));
 
   const allEventById = new Map<string, BtlEvent>(allEventsAllTime.map((e) => [e.id, e]));
@@ -1058,6 +1187,11 @@ export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?:
     const cur = categoryMap.get(cat);
     if (cur) cur.revenue += Number(s.totalRevenue || 0);
   }
+  for (const r of weekRecharges) {
+    const cat = eventCategoryById.get(r.eventId) || allEventById.get(r.eventId)?.category || 'Other';
+    const cur = categoryMap.get(cat);
+    if (cur) cur.revenue += Number(r.rechargeAmount || 0);
+  }
 
   const dailyMap = new Map<string, { month: string; events: number; footfall: number; revenue: number; samples: number }>();
   for (const e of allEvents) {
@@ -1069,14 +1203,21 @@ export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?:
     dailyMap.set(dKey, cur);
   }
   for (const s of weekSales) {
-    const dKey = String(s.salesDate || '').slice(5, 10) || 'Day';
+    const dKey = resolveRecordDate(s.salesDate, s.eventId, s.createdAt).slice(5, 10) || 'Day';
     const cur = dailyMap.get(dKey) || { month: dKey, events: 0, footfall: 0, revenue: 0, samples: 0 };
     cur.revenue += Number(s.totalRevenue || 0);
+    dailyMap.set(dKey, cur);
+  }
+  for (const r of weekRecharges) {
+    const dKey = resolveRecordDate(r.rechargeDate, r.eventId, r.createdAt).slice(5, 10) || 'Day';
+    const cur = dailyMap.get(dKey) || { month: dKey, events: 0, footfall: 0, revenue: 0, samples: 0 };
+    cur.revenue += Number(r.rechargeAmount || 0);
     dailyMap.set(dKey, cur);
   }
 
   const productSalesMap = new Map<string, { product: string; revenue: number; units: number }>();
   for (const s of weekSales) {
+    if (s.recordType === 'sampling') continue;
     const cur = productSalesMap.get(s.productName) || { product: s.productName, revenue: 0, units: 0 };
     cur.revenue += Number(s.totalRevenue || 0);
     cur.units += Number(s.unitsSold || 0);
@@ -1176,6 +1317,11 @@ export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?:
     const cur = locationMap.get(loc);
     if (cur) cur.revenue += Number(s.totalRevenue || 0);
   }
+  for (const r of weekRecharges) {
+    const loc = eventLocationById.get(r.eventId);
+    const cur = loc ? locationMap.get(loc) : undefined;
+    if (cur) cur.revenue += Number(r.rechargeAmount || 0);
+  }
   for (const f of weekFeedback) {
     if (f.sentiment === 'Negative') {
       const cur = locationMap.get(f.location);
@@ -1237,6 +1383,15 @@ export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?:
       summary: `${c.couponsCount} coupon(s) · ${c.customerName || 'Family'} (${c.mobileMasked}) · Visit ${c.preferredVisitDate}`,
       timestamp: toIso(c.createdAt),
     })),
+    ...weekLeads.map((l) => ({
+      id: `lead-${l.id}`,
+      type: 'Lead' as const,
+      eventId: l.eventId,
+      eventName: allEventById.get(l.eventId)?.name || 'Event',
+      actorName: l.recordedByName || memberNameByUid.get(l.recordedBy || l.createdBy) || 'Field Team',
+      summary: `${l.leadName || 'Walk-in Lead'} · ${l.leadType || 'Lead'}${l.mobileMasked ? ` · ${l.mobileMasked}` : ''}`,
+      timestamp: toIso(l.createdAt),
+    })),
     ...weekMedia.map((m) => ({
       id: `med-${m.id}`,
       type: 'Photo' as const,
@@ -1264,6 +1419,7 @@ export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?:
     const evRecharges = weekRecharges.filter((r) => r.eventId === e.id);
     const evCoupons = weekCoupons.filter((c) => c.eventId === e.id);
     const evFb = weekFeedback.filter((f) => f.eventId === e.id);
+    const evLeads = weekLeads.filter((l) => l.eventId === e.id);
     const evTrials = weekTrials.filter((t) => t.eventId === e.id);
     const evMedia = weekMedia.filter((m) => m.eventId === e.id);
 
@@ -1303,11 +1459,17 @@ export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?:
       couponsCount: evCoupons.reduce((s, c) => s + Number(c.couponsCount || 0), 0),
       appInstalls: evRecharges.filter((r) => Boolean(r.appInstalled)).length,
       feedbackCount: evFb.length,
+      leadsCount: evLeads.length,
       positiveFeedback: evFb.filter((f) => f.sentiment === 'Positive').length,
       complaintsCount,
       trialsCount,
       trialsConverted,
       conversionRatePct: conversionBase > 0 ? Number(((conversionsNum / conversionBase) * 100).toFixed(1)) : 0,
+      budget: Number(e.eventBudget || 0),
+      communityFeeInr: Number(e.communityFeeInr || 0),
+      porterCostInr: Number(e.porterCostInr || 0),
+      miscExpenseInr: Number(e.miscExpenseInr || 0),
+      budgetVariance: Number(e.eventBudget || 0) - expenses,
       expenses,
       roiPct: expenses > 0 ? Number((((combinedRev - expenses) / expenses) * 100).toFixed(1)) : null,
       photosCount: evMedia.length,
@@ -1320,7 +1482,9 @@ export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?:
     samples: totalSamplesDistributed,
     trials: weekTrials.reduce((s, t) => s + Number(t.trialsCount || 0), 0),
     trialsConverted: weekTrials.reduce((s, t) => s + Number(t.convertedCount || 0), 0),
-    buyersCount: weekSales.reduce((s, r) => s + Number(r.purchasersCount || 0), 0),
+    buyersCount: weekSales
+      .filter((s) => s.recordType !== 'sampling')
+      .reduce((s, r) => s + Number(r.purchasersCount || 0), 0),
     appInstalls: totalAppInstalls,
     couponsGiven: totalCouponsGiven,
     feedbackCount: totalFeedback,
@@ -1492,6 +1656,30 @@ export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?:
         recordedByName: r.recordedByName || (r.recordedBy ? memberNameByUid.get(r.recordedBy) : null) || 'Field Team',
         createdAt: toIso(r.createdAt),
       }))
+      .sort((a, b) => b.rechargeDate.localeCompare(a.rechargeDate)),
+    weekLeadsList: weekLeads
+      .map((l) => ({
+        id: l.id,
+        eventId: l.eventId,
+        eventName: allEventById.get(l.eventId)?.name || '',
+        eventCode: allEventById.get(l.eventId)?.eventCode || '',
+        leadName: l.leadName || 'Walk-in Lead',
+        leadType: l.leadType || 'Stall Walk-In Lead',
+        mobileMasked: l.mobileMasked || null,
+        contactConsent: Boolean(l.contactConsent),
+        interestedProducts: l.interestedProducts || '',
+        notes: l.notes || null,
+        location: l.location || allEventById.get(l.eventId)?.location || '',
+        status: l.status || 'New',
+        leadDate: resolveRecordDate(l.leadDate, l.eventId, l.createdAt),
+        recordedBy: l.recordedBy || l.createdBy || null,
+        actorName:
+          l.recordedByName ||
+          (l.recordedBy ? memberNameByUid.get(l.recordedBy) : null) ||
+          (l.createdBy ? memberNameByUid.get(l.createdBy) : null) ||
+          'Field Team',
+        createdAt: toIso(l.createdAt),
+      }))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
     weekTrialsList: weekTrials
       .map((t) => ({
@@ -1528,6 +1716,8 @@ export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?:
       sales: liveSales.map((s) => ({
         id: s.id,
         eventId: s.eventId,
+        productName: s.productName || '',
+        customerName: s.customerName || null,
         totalRevenue: Number(s.totalRevenue || 0),
         unitsSold: Number(s.unitsSold || 0),
         purchasersCount: Number(s.purchasersCount || 0),
@@ -1542,6 +1732,11 @@ export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?:
       feedback: liveFeedback.map((f) => ({
         id: f.id,
         eventId: f.eventId,
+        feedbackCode: f.feedbackCode || '',
+        customerName: f.customerName || null,
+        product: f.product || '',
+        category: f.category || '',
+        feedbackText: f.feedbackText || '',
         sentiment: f.sentiment,
         isDemo: Boolean(f.isDemo),
         actorUid: f.createdBy || null,
@@ -1565,6 +1760,9 @@ export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?:
       recharges: liveRecharges.map((r) => ({
         id: r.id,
         eventId: r.eventId,
+        customerName: r.customerName || null,
+        mobileMasked: r.mobileMasked || null,
+        planType: r.planType || null,
         appInstalled: Boolean(r.appInstalled),
         recharged: Boolean(r.recharged || Number(r.rechargeAmount || 0) > 0),
         rechargeAmount: Number(r.rechargeAmount || 0),
@@ -1572,10 +1770,33 @@ export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?:
         actorUid: r.recordedBy || r.createdBy || null,
         actorName: r.recordedByName || (r.recordedBy ? memberNameByUid.get(r.recordedBy) : null) || null,
         hasExplicitActorName: Boolean(r.recordedByName),
+        date: resolveRecordDate(r.rechargeDate, r.eventId, r.createdAt),
         inActiveWeek:
           r.weekKey === activeWeek.weekKey ||
           isDateInWeek(resolveRecordDate(r.rechargeDate, r.eventId, r.createdAt), activeWeek),
       })),
+      leads: liveLeads.map((l) => {
+        const lDate = resolveRecordDate(l.leadDate, l.eventId, l.createdAt);
+        return {
+          id: l.id,
+          eventId: l.eventId,
+          leadName: l.leadName || 'Walk-in Lead',
+          leadType: l.leadType || 'Stall Walk-In Lead',
+          mobileMasked: l.mobileMasked || null,
+          interestedProducts: l.interestedProducts || '',
+          status: l.status || 'New',
+          isDemo: Boolean(l.isDemo),
+          actorUid: l.recordedBy || l.createdBy || null,
+          actorName:
+            l.recordedByName ||
+            (l.recordedBy ? memberNameByUid.get(l.recordedBy) : null) ||
+            (l.createdBy ? memberNameByUid.get(l.createdBy) : null) ||
+            null,
+          hasExplicitActorName: Boolean(l.recordedByName),
+          date: lDate,
+          inActiveWeek: (l.eventId && weekEventIds.has(l.eventId)) || isDateInWeek(lDate, activeWeek),
+        };
+      }),
       media: liveMedia.map((m) => ({
         id: m.id,
         eventId: m.eventId,
@@ -1583,12 +1804,13 @@ export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?:
         actorUid: m.uploadedBy || m.createdBy || null,
         actorName: m.uploadedByName || (m.uploadedBy ? memberNameByUid.get(m.uploadedBy) : null) || null,
         hasExplicitActorName: Boolean(m.uploadedByName),
-        inActiveWeek:
-          (m.eventId && weekEventIds.has(m.eventId)) ||
-          isDateInWeek(toIso(m.uploadedAt).slice(0, 10), activeWeek),
-      })),
-    },
-  };
+          inActiveWeek:
+            (m.eventId && weekEventIds.has(m.eventId)) ||
+            isDateInWeek(toIso(m.uploadedAt).slice(0, 10), activeWeek),
+        })),
+      },
+      teamTargets,
+    };
 }
 
 function buildDirectoryProfilesFromDocs(docs: any[]): DashboardMemberProfile[] {
@@ -1662,6 +1884,7 @@ export async function getDashboardData(targetWeekKey?: string) {
     allMedia,
     allTravelTrips,
     dirSnap,
+    teamTargets,
   ] = await Promise.all([
     queryScoped<any>('events'),
     queryScoped<any>('customer_feedback'),
@@ -1675,6 +1898,7 @@ export async function getDashboardData(targetWeekKey?: string) {
     queryScoped<any>('event_media'),
     queryScoped<any>('travel_trips').catch(() => [] as any[]),
     getDocs(query(collection(db, 'team_directory'), where('isActive', '==', true))).catch(() => ({ docs: [] as any[] })),
+    getTeamTargetsConfigFs(),
   ]);
 
   const memberNameByUid = new Map<string, string>(
@@ -1697,6 +1921,7 @@ export async function getDashboardData(targetWeekKey?: string) {
       allTravelTrips,
       memberNameByUid,
       memberDirectory,
+      teamTargets,
     },
     targetWeekKey
   );
@@ -1724,6 +1949,7 @@ export function subscribeDashboardData(
     travel_trips: any[];
     memberNameByUid: Map<string, string>;
     memberDirectory: DashboardMemberProfile[];
+    teamTargets: TeamTargetsConfig;
   } = {
     events: [],
     customer_feedback: [],
@@ -1738,6 +1964,7 @@ export function subscribeDashboardData(
     travel_trips: [],
     memberNameByUid: new Map(),
     memberDirectory: [],
+    teamTargets: normalizeTeamTargetsConfig(DEFAULT_TEAM_TARGETS),
   };
 
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -1760,6 +1987,7 @@ export function subscribeDashboardData(
             allTravelTrips: state.travel_trips,
             memberNameByUid: state.memberNameByUid,
             memberDirectory: state.memberDirectory,
+            teamTargets: state.teamTargets,
           },
           targetWeekKey
         )
@@ -1849,6 +2077,27 @@ export function subscribeDashboardData(
     )
   );
 
+  unsubs.push(
+    onSnapshot(
+      doc(db, 'settings', 'team_targets'),
+      (snap) => {
+        if (snap.exists()) {
+          const d = snap.data() as any;
+          state.teamTargets = normalizeTeamTargetsConfig({
+            ...d,
+            updatedAt: d.updatedAt ? toIso(d.updatedAt) : undefined,
+          });
+        } else {
+          state.teamTargets = normalizeTeamTargetsConfig(DEFAULT_TEAM_TARGETS);
+        }
+        emit();
+      },
+      () => {
+        // non-fatal
+      }
+    )
+  );
+
   return () => {
     if (timer) clearTimeout(timer);
     for (const unsub of unsubs) unsub();
@@ -1887,6 +2136,8 @@ export async function listEventsFs(filters?: {
     .map((e) => ({
       ...e,
       actualFootfall: computeEventEffectiveFootfall(e, footfallSources),
+      samplesDistributed: computeEventEffectiveSamples(e, saleRows),
+      eventExpenses: resolveEventDirectSpend(e),
       createdAt: toIso(e.createdAt),
     }))
     .sort((a, b) => String(b.eventDate || '').localeCompare(String(a.eventDate || '')));
@@ -1962,17 +2213,36 @@ export async function createEventFs(
     samplesDistributed?: number;
     eventBudget?: number;
     eventExpenses?: number;
+    communityFeeInr?: number;
+    communitySlipUrl?: string | null;
+    communitySlipName?: string | null;
+    porterCostInr?: number;
+    miscExpenseInr?: number;
+    expenseNotes?: string | null;
     objectives?: string;
     description?: string;
+    eventTargets?: Partial<EventTargetConfig> | null;
     status?: string;
     teamMembers?: { memberName: string; roleInEvent?: string; memberEmail?: string | null }[];
     products?: { productName: string; productCategory?: string; samplesAllocated?: number; samplesDistributed?: number }[];
   }
 ): Promise<BtlEvent> {
+  const safeNonNeg = (val: unknown, fallback = 0): number => {
+    const n = Number(val);
+    return Number.isFinite(n) && n >= 0 ? n : fallback;
+  };
+
   const u = requireCurrentUser();
-  const existingEvents = await queryScoped<any>('events');
-  const nextNum = existingEvents.length + 1;
-  const year = String(body.eventDate).slice(0, 4) || '2026';
+  let nextNum = 1;
+  try {
+    const existingEvents = await queryScoped<any>('events');
+    nextNum = existingEvents.length + 1;
+  } catch {
+    nextNum = 1;
+  }
+  const cleanEventDate = trunc(body.eventDate || getTodayIsoLocal(), 20) || getTodayIsoLocal();
+  const yearMatch = cleanEventDate.match(/\d{4}/);
+  const year = yearMatch ? yearMatch[0] : '2026';
   const randHex = Math.floor(1000 + Math.random() * 9000).toString(16).toUpperCase();
   const eventCode = `SF-BTL-${year}-${String(nextNum).padStart(3, '0')}-${randHex}`;
 
@@ -1981,11 +2251,18 @@ export async function createEventFs(
 
   const weekendDays =
     Array.isArray(body.weekendDays) && body.weekendDays.length > 0
-      ? body.weekendDays.slice(0, 7).map((d) => trunc(d, 30))
+      ? body.weekendDays.slice(0, 7).map((d) => trunc(d, 30)).filter(Boolean)
       : ['Friday', 'Saturday', 'Sunday'];
 
-  const leadOrPoc = trunc(body.pocName?.trim() || body.teamLeaderName?.trim() || currentUser.name, 120);
-  const weekKey = getWeekBounds(body.eventDate).weekKey;
+  const safeLocation = trunc(body.location, 160) || 'Hyderabad';
+  const safeVenue = trunc(body.venueName?.trim() || safeLocation, 200) || safeLocation;
+  const safeName = trunc(body.name, 200) || `${safeVenue} BTL Activation`;
+  const leadOrPoc =
+    trunc(
+      body.pocName?.trim() || body.teamLeaderName?.trim() || currentUser.name || currentUser.email || 'Team Leader',
+      120
+    ) || 'Team Leader';
+  const weekKey = getWeekBounds(cleanEventDate).weekKey;
 
   const assignedMemberNames = Array.from(
     new Set(
@@ -2004,38 +2281,71 @@ export async function createEventFs(
     )
   ).slice(0, 30);
 
-  const resolvedFmNumber = (body.fmNumber?.trim() || body.smNumber?.trim() || '');
+  const resolvedFmNumber = body.fmNumber?.trim() || body.smNumber?.trim() || '';
+  const communityFeeInr = safeNonNeg(body.communityFeeInr, 0);
+  const porterCostInr = safeNonNeg(body.porterCostInr, 0);
+  const miscExpenseInr = safeNonNeg(body.miscExpenseInr, 0);
+  const itemizedSum = communityFeeInr + porterCostInr + miscExpenseInr;
+  const resolvedExpenses = Math.max(safeNonNeg(body.eventExpenses, itemizedSum), itemizedSum);
+
+  const allowedCategories = [
+    'Community Activation',
+    'Gym Activation',
+    'Retail Store Activation',
+    'Farm Visit',
+    'Promotional Campaign',
+    'Other',
+  ];
+  const safeCategory = allowedCategories.includes(String(body.category || ''))
+    ? String(body.category)
+    : 'Community Activation';
+
+  const allowedStatuses = ['PLANNED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'];
+  const safeStatus = allowedStatuses.includes(String(body.status || 'PLANNED'))
+    ? String(body.status || 'PLANNED')
+    : 'PLANNED';
+
   const eventPayload = {
     eventCode,
     fmNumber: resolvedFmNumber ? trunc(resolvedFmNumber, 64) : null,
-    name: trunc(body.name, 200),
-    category: trunc(body.category || 'Community Activation', 80),
-    eventDate: trunc(body.eventDate, 20),
+    name: safeName,
+    category: safeCategory,
+    eventDate: cleanEventDate,
     endDate: body.endDate?.trim() ? trunc(body.endDate, 20) : null,
-    weekendDays,
+    weekendDays: weekendDays.length > 0 ? weekendDays : ['Friday', 'Saturday', 'Sunday'],
     planningDay:
       body.planningDay && ['Monday', 'Wednesday', 'Thursday', 'Other'].includes(body.planningDay)
         ? body.planningDay
         : 'Thursday',
     plannedDate: body.plannedDate?.trim() ? trunc(body.plannedDate, 20) : getTodayIsoLocal(),
-    startTime: trunc(body.startTime || '06:30', 16),
-    endTime: trunc(body.endTime || '10:30', 16),
-    location: trunc(body.location, 160),
-    venueName: trunc(body.venueName?.trim() || body.location, 200),
+    startTime: trunc(body.startTime || '06:30', 16) || '06:30',
+    endTime: trunc(body.endTime || '10:30', 16) || '10:30',
+    location: safeLocation,
+    venueName: safeVenue,
     targetAudience: trunc(body.targetAudience || 'Community families', 300),
-    actualFootfall: Math.max(0, Number(body.actualFootfall || 0)),
+    actualFootfall: safeNonNeg(body.actualFootfall, 0),
     teamLeaderId: u.uid,
     teamLeaderName: leadOrPoc,
     pocName: leadOrPoc,
     assignedMemberNames,
     assignedEmails,
     weekKey,
-    samplesDistributed: Math.max(0, Number(body.samplesDistributed || 0)),
-    eventBudget: Math.max(0, Number(body.eventBudget || 0)),
-    eventExpenses: Math.max(0, Number(body.eventExpenses || 0)),
+    samplesDistributed: safeNonNeg(body.samplesDistributed, 0),
+    eventBudget: safeNonNeg(body.eventBudget, 0),
+    eventExpenses: resolvedExpenses,
+    communityFeeInr,
+    communitySlipUrl: body.communitySlipUrl ? trunc(body.communitySlipUrl, 1000) : null,
+    communitySlipName: body.communitySlipName ? trunc(body.communitySlipName, 200) : null,
+    porterCostInr,
+    miscExpenseInr,
+    expenseNotes: body.expenseNotes ? trunc(body.expenseNotes, 2000) : null,
+    closingSlipUrls: [] as string[],
+    closedAtIso: null as string | null,
+    closedByName: null as string | null,
     objectives: trunc(body.objectives || '', 2000),
     description: trunc(body.description || '', 4000),
-    status: trunc(body.status || 'PLANNED', 40),
+    eventTargets: sanitizeEventTargetConfig(body.eventTargets, currentUser.name || currentUser.email),
+    status: safeStatus,
     reportStatus: 'PENDING',
     isDemo: false,
     createdBy: u.uid,
@@ -2046,44 +2356,56 @@ export async function createEventFs(
 
   try {
     await setDoc(doc(db, 'events', eventId), eventPayload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `events/${eventId}`);
+  }
 
-    if (Array.isArray(body.teamMembers)) {
-      for (const m of body.teamMembers.filter((x) => x?.memberName?.trim())) {
-        const mid = makeId('tm');
+  if (Array.isArray(body.teamMembers)) {
+    for (const m of body.teamMembers.filter((x) => x?.memberName?.trim())) {
+      const mid = makeId('tm');
+      try {
         await setDoc(doc(db, 'events', eventId, 'team_members', mid), {
           eventId,
           memberName: trunc(m.memberName, 120),
-          roleInEvent: trunc(m.roleInEvent || 'Field Executive', 100),
+          roleInEvent: trunc(m.roleInEvent || 'Field Executive', 100) || 'Field Executive',
           isDemo: false,
           createdBy: u.uid,
           authorizedUids,
           createdAt: serverTimestamp(),
         });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, `events/${eventId}/team_members/${mid}`);
       }
     }
+  }
 
-    if (Array.isArray(body.products)) {
-      for (const p of body.products.filter((x) => x?.productName?.trim())) {
-        const pid = makeId('prod');
+  if (Array.isArray(body.products)) {
+    for (const p of body.products.filter((x) => x?.productName?.trim())) {
+      const pid = makeId('prod');
+      try {
         await setDoc(doc(db, 'events', eventId, 'products', pid), {
           eventId,
           productName: trunc(p.productName, 160),
-          productCategory: trunc(p.productCategory || 'Milk', 80),
-          samplesAllocated: Math.max(0, Number(p.samplesAllocated || 0)),
-          samplesDistributed: Math.max(0, Number(p.samplesDistributed || 0)),
+          productCategory: trunc(p.productCategory || 'Milk', 80) || 'Milk',
+          samplesAllocated: safeNonNeg(p.samplesAllocated, 0),
+          samplesDistributed: safeNonNeg(p.samplesDistributed, 0),
           isDemo: false,
           createdBy: u.uid,
           authorizedUids,
           createdAt: serverTimestamp(),
         });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, `events/${eventId}/products/${pid}`);
       }
     }
+  }
 
-    const notifId = makeId('notif');
-    const dateSpan = eventPayload.endDate
-      ? `${eventPayload.eventDate} to ${eventPayload.endDate}`
-      : eventPayload.eventDate;
-    const fmTag = eventPayload.fmNumber ? ` (FM ${eventPayload.fmNumber})` : '';
+  const notifId = makeId('notif');
+  const dateSpan = eventPayload.endDate
+    ? `${eventPayload.eventDate} to ${eventPayload.endDate}`
+    : eventPayload.eventDate;
+  const fmTag = eventPayload.fmNumber ? ` (FM ${eventPayload.fmNumber})` : '';
+  try {
     await setDoc(doc(db, 'notifications', notifId), {
       targetRole: 'Team Leader',
       eventId,
@@ -2101,14 +2423,14 @@ export async function createEventFs(
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-
-    await logAuditFs(currentUser, 'CREATE_EVENT', 'event', eventId, {
-      eventCode,
-      fmNumber: eventPayload.fmNumber,
-    });
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `events/${eventId}`);
+    handleFirestoreError(error, OperationType.CREATE, `notifications/${notifId}`);
   }
+
+  await logAuditFs(currentUser, 'CREATE_EVENT', 'event', eventId, {
+    eventCode,
+    fmNumber: eventPayload.fmNumber,
+  });
 
   return {
     ...(eventPayload as any),
@@ -2118,9 +2440,13 @@ export async function createEventFs(
 }
 
 export async function getEventBundleFs(eventId: string, currentUser: DbUser) {
+  requireCurrentUser();
+  if (!eventId || !/^[a-zA-Z0-9_\-]+$/.test(eventId)) {
+    return null;
+  }
   try {
     const evSnap = await getDoc(doc(db, 'events', eventId));
-    if (!evSnap.exists()) throw new Error('Event not found');
+    if (!evSnap.exists()) return null;
     const event = { id: evSnap.id, ...evSnap.data(), createdAt: toIso(evSnap.data().createdAt) } as BtlEvent;
 
     const [
@@ -2247,11 +2573,14 @@ export async function getEventBundleFs(eventId: string, currentUser: DbUser) {
       recharges: eventRechargesRows,
     });
     event.actualFootfall = effectiveFootfall;
+    event.samplesDistributed = computeEventEffectiveSamples(event, eventSalesRows);
+    event.eventExpenses = resolveEventDirectSpend(event);
 
-    const [feedbackContacts, couponContacts, rechargeContacts] = await Promise.all([
+    const [feedbackContacts, couponContacts, rechargeContacts, leadContacts] = await Promise.all([
       getFeedbackContactsMapFs(eventFeedbackRows, currentUser),
       getPrivateContactsMapFs('farm_visit_coupons', eventCouponsRows, currentUser),
       getPrivateContactsMapFs('app_recharges', eventRechargesRows, currentUser),
+      getPrivateContactsMapFs('leads', eventLeadsRows, currentUser),
     ]);
 
     return {
@@ -2305,16 +2634,19 @@ export async function getEventBundleFs(eventId: string, currentUser: DbUser) {
           createdAt: toIso(t.createdAt),
         };
       }),
-      leads: filterByEv(allLeads).map((l) => {
-        const actorUid = l.createdBy || null;
-        return {
-          ...l,
-          actorUid,
-          actorName: (actorUid ? uidToMember.get(actorUid)?.name : null) || null,
-          hasExplicitActorName: false,
-          createdAt: toIso(l.createdAt),
-        };
-      }),
+      leads: eventLeadsRows
+        .map((l) => {
+          const actorUid = l.recordedBy || l.createdBy || null;
+          return {
+            ...l,
+            fullMobile: leadContacts.get(l.id) || null,
+            actorUid,
+            actorName: l.recordedByName || (actorUid ? uidToMember.get(actorUid)?.name : null) || null,
+            hasExplicitActorName: Boolean(l.recordedByName),
+            createdAt: toIso(l.createdAt),
+          };
+        })
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
       coupons: filterByEv(allCoupons)
         .map((c) => {
           const actorUid = c.recordedBy || c.createdBy || null;
@@ -2382,30 +2714,117 @@ export async function getEventBundleFs(eventId: string, currentUser: DbUser) {
 export async function updateEventStatusOrDetailsFs(
   eventId: string,
   currentUser: DbUser,
-  updates: { status?: string; autoTriggerReport?: boolean }
+  updates: {
+    status?: string;
+    autoTriggerReport?: boolean;
+    eventBudget?: number;
+    communityFeeInr?: number;
+    communitySlipUrl?: string | null;
+    communitySlipName?: string | null;
+    porterCostInr?: number;
+    miscExpenseInr?: number;
+    eventExpenses?: number;
+    expenseNotes?: string | null;
+    closingSlipUrls?: string[] | null;
+    actualFootfall?: number;
+    samplesDistributed?: number;
+    eventTargets?: Partial<EventTargetConfig> | null;
+    closeEvent?: boolean;
+  }
 ) {
+  const safeNonNeg = (val: unknown, fallback = 0): number => {
+    const n = Number(val);
+    return Number.isFinite(n) && n >= 0 ? n : fallback;
+  };
   let prev: any = null;
+  let nextStatus: string | undefined;
+  let patch: Record<string, any> = { updatedAt: serverTimestamp() };
   try {
     const evRef = doc(db, 'events', eventId);
     const snap = await getDoc(evRef);
     if (!snap.exists()) throw new Error('Event not found');
     prev = snap.data();
 
-    const patch: Record<string, any> = { updatedAt: serverTimestamp() };
-    if (updates.status) patch.status = trunc(updates.status, 40);
+    nextStatus = updates.closeEvent ? 'COMPLETED' : updates.status ? trunc(updates.status, 40) : undefined;
+    if (nextStatus) patch.status = nextStatus;
+
+    if (updates.eventBudget !== undefined) {
+      patch.eventBudget = safeNonNeg(updates.eventBudget, 0);
+    }
+    if (updates.actualFootfall !== undefined) {
+      patch.actualFootfall = safeNonNeg(updates.actualFootfall, 0);
+    }
+    if (updates.samplesDistributed !== undefined) {
+      patch.samplesDistributed = safeNonNeg(updates.samplesDistributed, 0);
+    }
+    if (updates.communitySlipUrl !== undefined) {
+      patch.communitySlipUrl = updates.communitySlipUrl ? trunc(updates.communitySlipUrl, 1000) : null;
+    }
+    if (updates.communitySlipName !== undefined) {
+      patch.communitySlipName = updates.communitySlipName ? trunc(updates.communitySlipName, 200) : null;
+    }
+    if (updates.expenseNotes !== undefined) {
+      patch.expenseNotes = updates.expenseNotes ? trunc(updates.expenseNotes, 2000) : null;
+    }
+    if (updates.closingSlipUrls !== undefined) {
+      patch.closingSlipUrls = Array.isArray(updates.closingSlipUrls)
+        ? updates.closingSlipUrls.map((u) => trunc(u, 1000)).filter(Boolean).slice(0, 10)
+        : [];
+    }
+    if (updates.eventTargets !== undefined) {
+      patch.eventTargets = sanitizeEventTargetConfig(
+        updates.eventTargets,
+        currentUser.name || currentUser.email
+      );
+    }
+
+    const hasExpenseComponentUpdate =
+      updates.communityFeeInr !== undefined ||
+      updates.porterCostInr !== undefined ||
+      updates.miscExpenseInr !== undefined;
+
+    if (hasExpenseComponentUpdate) {
+      const nextCommunity = safeNonNeg(updates.communityFeeInr ?? prev.communityFeeInr, 0);
+      const nextPorter = safeNonNeg(updates.porterCostInr ?? prev.porterCostInr, 0);
+      const nextMisc = safeNonNeg(updates.miscExpenseInr ?? prev.miscExpenseInr, 0);
+      patch.communityFeeInr = nextCommunity;
+      patch.porterCostInr = nextPorter;
+      patch.miscExpenseInr = nextMisc;
+      patch.eventExpenses =
+        updates.eventExpenses !== undefined
+          ? safeNonNeg(updates.eventExpenses, nextCommunity + nextPorter + nextMisc)
+          : nextCommunity + nextPorter + nextMisc;
+    } else if (updates.eventExpenses !== undefined) {
+      patch.eventExpenses = safeNonNeg(updates.eventExpenses, 0);
+    }
+
+    if (nextStatus === 'COMPLETED' && prev.status !== 'COMPLETED') {
+      patch.closedAtIso = new Date().toISOString();
+      patch.closedByName = trunc(currentUser.name || currentUser.email || 'Executive', 120) || 'Executive';
+    }
 
     await updateDoc(evRef, patch);
-    await logAuditFs(currentUser, 'UPDATE_EVENT', 'event', eventId, { status: patch.status });
+    await logAuditFs(currentUser, 'UPDATE_EVENT', 'event', eventId, {
+      status: patch.status || prev.status,
+      eventExpenses: patch.eventExpenses ?? prev.eventExpenses ?? 0,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `events/${eventId}`);
+  }
 
-    if (updates.status === 'COMPLETED' && prev.status !== 'COMPLETED') {
-      const authorizedUids = await getTeamAuthorizedUids(currentUser.uid);
-      const nid = makeId('notif');
+  if (nextStatus === 'COMPLETED' && prev && prev.status !== 'COMPLETED') {
+    const authorizedUids = await getTeamAuthorizedUids(currentUser.uid);
+    const nid = makeId('notif');
+    try {
       await setDoc(doc(db, 'notifications', nid), {
         targetRole: 'ALL',
         eventId,
         type: 'EVENT_COMPLETED',
-        title: trunc(`Event Completed — ${prev.eventCode}`, 200),
-        message: trunc(`${prev.name} marked COMPLETED. Initiating automated AI intelligence & report generation.`, 1000),
+        title: trunc(`Event Closed & Settled — ${prev.eventCode}`, 200),
+        message: trunc(
+          `${prev.name} closed by ${currentUser.name} (Total Spend INR ${Number(patch.eventExpenses ?? prev.eventExpenses ?? 0).toLocaleString('en-IN')}).`,
+          1000
+        ),
         severity: 'info',
         isRead: false,
         isDemo: Boolean(prev.isDemo),
@@ -2414,13 +2833,18 @@ export async function updateEventStatusOrDetailsFs(
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `notifications/${nid}`);
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `events/${eventId}`);
   }
 
-  if (updates.status === 'COMPLETED' && prev && prev.status !== 'COMPLETED' && updates.autoTriggerReport !== false) {
-    return await runEventReportWorkflowFs(eventId, currentUser, { autoEmail: true });
+  const finalStatus = updates.closeEvent ? 'COMPLETED' : updates.status;
+  if (finalStatus === 'COMPLETED' && prev && prev.status !== 'COMPLETED' && updates.autoTriggerReport !== false) {
+    const wfResult = await runEventReportWorkflowFs(eventId, currentUser, { autoEmail: true });
+    return wfResult;
+  }
+  if (getGoogleWorkspaceAccessToken()) {
+    syncEventDataToDriveFs(eventId, currentUser, { silent: true }).catch(() => {});
   }
   return null;
 }
@@ -2725,6 +3149,7 @@ export async function getEmailSettingsFs(): Promise<typeof DEFAULT_EMAIL_SETTING
 }
 
 export async function saveEmailSettingsFs(currentUser: DbUser, value: typeof DEFAULT_EMAIL_SETTINGS) {
+  const u = requireCurrentUser();
   try {
     await setDoc(doc(db, 'settings', 'email_automation'), {
       recipients: (value.recipients || []).slice(0, 25).map((r) => trunc(r, 200)),
@@ -2735,7 +3160,7 @@ export async function saveEmailSettingsFs(currentUser: DbUser, value: typeof DEF
       includePdfAttachment: Boolean(value.includePdfAttachment),
       customGreeting: trunc(value.customGreeting || DEFAULT_EMAIL_SETTINGS.customGreeting, 500),
       customClosing: trunc(value.customClosing || DEFAULT_EMAIL_SETTINGS.customClosing, 500),
-      updatedBy: currentUser.uid,
+      updatedBy: u.uid,
       updatedAt: serverTimestamp(),
     });
     await logAuditFs(currentUser, 'UPDATE_EMAIL_SETTINGS', 'settings', 'email_automation');
@@ -2749,7 +3174,11 @@ export async function runEventReportWorkflowFs(
   currentUser: DbUser,
   options: { autoEmail?: boolean } = {}
 ) {
+  requireCurrentUser();
   const bundle = await getEventBundleFs(eventId, currentUser);
+  if (!bundle) {
+    throw new Error('Event not found — it may have been deleted or refreshed.');
+  }
   const emailCfg = await getEmailSettingsFs();
   const nextVersion = (bundle.reports[0]?.reportVersion ?? 0) + 1;
   const shouldAutoEmail = options.autoEmail ?? emailCfg.autoSendOnComplete;
@@ -2781,7 +3210,8 @@ export async function runEventReportWorkflowFs(
     }),
   });
 
-  const authorizedUids = await getTeamAuthorizedUids(currentUser.uid);
+  const u = requireCurrentUser();
+  const authorizedUids = await getTeamAuthorizedUids(u.uid);
 
   // Update photo analyses if computed
   for (const upd of aiResp.mediaUpdates || []) {
@@ -2816,14 +3246,14 @@ export async function runEventReportWorkflowFs(
       analysisType: 'EVENT',
       modelVersion: safeModelVersion,
       summary: safeSummary,
-      customerIntelligence: aiResp.aiResult?.customerIntelligence || {},
-      productIntelligence: aiResp.aiResult?.productIntelligence || {},
-      locationIntelligence: aiResp.aiResult?.locationIntelligence || {},
-      competitorIntelligence: aiResp.aiResult?.competitorIntelligence || {},
-      marketingIntelligence: aiResp.aiResult?.marketingIntelligence || {},
+      customerIntelligence: toPlainMap(aiResp.aiResult?.customerIntelligence),
+      productIntelligence: toPlainMap(aiResp.aiResult?.productIntelligence),
+      locationIntelligence: toPlainMap(aiResp.aiResult?.locationIntelligence),
+      competitorIntelligence: toPlainMap(aiResp.aiResult?.competitorIntelligence),
+      marketingIntelligence: toPlainMap(aiResp.aiResult?.marketingIntelligence),
       missingDataFlags: safeMissingFlags,
       isDemo: Boolean(bundle.event.isDemo),
-      createdBy: currentUser.uid,
+      createdBy: u.uid,
       authorizedUids,
       createdAt: serverTimestamp(),
     });
@@ -2852,13 +3282,13 @@ export async function runEventReportWorkflowFs(
       reportVersion: nextVersion,
       idempotencyKey: trunc(`report-${eventId}-v${nextVersion}-${Date.now()}`, 128),
       title: safeSubject,
-      reportData: aiResp.aiResult || { summary: safeSummary, missingDataFlags: safeMissingFlags },
+      reportData: toPlainMap(aiResp.aiResult, { summary: safeSummary, missingDataFlags: safeMissingFlags }),
       emailSubject: safeSubject,
       emailBody: safeBody,
       status: finalStatus,
-      generatedBy: currentUser.uid,
+      generatedBy: u.uid,
       isDemo: Boolean(bundle.event.isDemo),
-      createdBy: currentUser.uid,
+      createdBy: u.uid,
       authorizedUids,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -2884,7 +3314,7 @@ export async function runEventReportWorkflowFs(
       severity: safeMissingFlags.length > 0 ? 'warning' : 'success',
       isRead: false,
       isDemo: Boolean(bundle.event.isDemo),
-      createdBy: currentUser.uid,
+      createdBy: u.uid,
       authorizedUids,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -2903,9 +3333,9 @@ export async function runEventReportWorkflowFs(
         provider: trunc(sendResult.provider || 'none', 40) || 'none',
         failureReason: sendResult.error ? trunc(sendResult.error, 1000) : null,
         idempotencyKey: trunc(`email-${reportId}-v${nextVersion}`, 128),
-        sentBy: currentUser.uid,
+        sentBy: u.uid,
         isDemo: Boolean(bundle.event.isDemo),
-        createdBy: currentUser.uid,
+        createdBy: u.uid,
         authorizedUids,
         sentAt: serverTimestamp(),
       });
@@ -2919,12 +3349,31 @@ export async function runEventReportWorkflowFs(
     handleFirestoreError(error, OperationType.WRITE, `event_reports/${reportId}`);
   }
 
+  if (getGoogleWorkspaceAccessToken()) {
+    syncEventDataToDriveFs(eventId, currentUser, { silent: true }).catch(() => {});
+  }
+
   return { reportId, status: finalStatus, sendResult };
 }
 
 export async function dispatchReportEmailFs(report: any, currentUser: DbUser) {
+  requireCurrentUser();
   const bundle = await getEventBundleFs(report.eventId, currentUser);
+  if (!bundle) {
+    throw new Error('Event not found — it may have been deleted or refreshed.');
+  }
   const emailCfg = await getEmailSettingsFs();
+  if (!Array.isArray(emailCfg.recipients) || emailCfg.recipients.length === 0) {
+    return {
+      recipients: [] as string[],
+      sendResult: {
+        success: false,
+        status: 'PENDING_AUTH',
+        provider: 'none',
+        error: 'No leadership email recipients configured yet. Add recipients under Reports & Email → Automation Settings, or open your Mail App.',
+      },
+    };
+  }
 
   const res = await apiFetch<{ sendResult: any }>('/api/reports/send-email', {
     method: 'POST',
@@ -2946,8 +3395,9 @@ export async function dispatchReportEmailFs(report: any, currentUser: DbUser) {
     }),
   });
 
+  const u = requireCurrentUser();
   const sendResult = res.sendResult;
-  const authorizedUids = await getTeamAuthorizedUids(currentUser.uid);
+  const authorizedUids = await getTeamAuthorizedUids(u.uid);
   const logId = makeId('email');
 
   try {
@@ -2962,9 +3412,9 @@ export async function dispatchReportEmailFs(report: any, currentUser: DbUser) {
       provider: trunc(sendResult.provider || 'none', 40),
       failureReason: sendResult.error ? trunc(sendResult.error, 1000) : null,
       idempotencyKey: trunc(`email-${report.id}-${Date.now()}`, 128),
-      sentBy: currentUser.uid,
+      sentBy: u.uid,
       isDemo: Boolean(bundle.event.isDemo),
-      createdBy: currentUser.uid,
+      createdBy: u.uid,
       authorizedUids,
       sentAt: serverTimestamp(),
     });
@@ -2983,7 +3433,7 @@ export async function dispatchReportEmailFs(report: any, currentUser: DbUser) {
     handleFirestoreError(error, OperationType.WRITE, `email_logs/${logId}`);
   }
 
-  return { sendResult };
+  return { recipients: emailCfg.recipients || [], sendResult };
 }
 
 // ---------------- MEDIA GALLERY ----------------
@@ -3052,7 +3502,7 @@ export async function saveUploadedMediaFs(
   event: BtlEvent,
   uploadedFiles: {
     eventDay?: string | null;
-    mediaType: 'image' | 'video';
+    mediaType: 'image' | 'video' | 'document';
     category: string;
     fileName: string;
     mimeType: string;
@@ -3605,20 +4055,27 @@ export async function updateFeedbackResolutionFs(id: string, resolutionStatus: s
 // ---------------- SALES, TRIALS & LEADS ----------------
 
 export async function getSalesAnalyticsFs() {
-  const [salesRows, trialRows, leadRows, eventRows] = await Promise.all([
+  const [salesRows, trialRows, leadRows, eventRows, rechargeRows, travelRows] = await Promise.all([
     queryScoped<any>('sales_records'),
     queryScoped<any>('product_trials'),
     queryScoped<any>('leads'),
     queryScoped<any>('events'),
+    queryScoped<any>('app_recharges').catch(() => [] as any[]),
+    queryScoped<any>('travel_trips').catch(() => [] as any[]),
   ]);
 
-  const evMap = new Map(eventRows.map((e) => [e.id, e]));
-  const liveTrials = trialRows.filter((t) => Boolean(t.eventId && evMap.has(t.eventId)));
-  const liveLeads = leadRows.filter((l) => Boolean(l.eventId && evMap.has(l.eventId)));
+  const rawEvMap = new Map(eventRows.map((e) => [e.id, e]));
+  const liveTrials = trialRows.filter((t) => Boolean(t.eventId && rawEvMap.has(t.eventId)));
+  const liveLeads = leadRows.filter((l) => Boolean(l.eventId && rawEvMap.has(l.eventId)));
+  const liveRecharges = rechargeRows.filter((r) => Boolean(r.eventId && rawEvMap.has(r.eventId)));
+  const liveCompletedTrips = travelRows.filter(
+    (t) => Boolean(t.eventId && rawEvMap.has(t.eventId)) && t.status === 'COMPLETED'
+  );
+
   const sales: SalesRecord[] = salesRows
-    .filter((s) => Boolean(s.eventId && evMap.has(s.eventId)))
+    .filter((s) => Boolean(s.eventId && rawEvMap.has(s.eventId)))
     .map((s) => {
-      const ev = evMap.get(s.eventId);
+      const ev = rawEvMap.get(s.eventId);
       return {
         ...s,
         eventName: ev?.name || '',
@@ -3627,16 +4084,31 @@ export async function getSalesAnalyticsFs() {
     })
     .sort((a, b) => String(b.salesDate || '').localeCompare(String(a.salesDate || '')));
 
-  const totalRevenue = sales.reduce((s, r) => s + Number(r.totalRevenue || 0), 0);
-  const totalUnitsSold = sales.reduce((s, r) => s + Number(r.unitsSold || 0), 0);
-  const totalPurchasers = sales.reduce((s, r) => s + Number(r.purchasersCount || 0), 0);
-  const totalSamples = eventRows.reduce((s, e) => s + Number(e.samplesDistributed || 0), 0);
-  const totalExpenses = eventRows.reduce((s, e) => s + Number(e.eventExpenses || 0), 0);
+  const effectiveEvents = eventRows.map((e) => ({
+    ...e,
+    samplesDistributed: computeEventEffectiveSamples(e, sales),
+    eventExpenses: resolveEventDirectSpend(e),
+  }));
+  const evMap = new Map(effectiveEvents.map((e) => [e.id, e]));
+
+  const salesRevenue = sales.reduce((s, r) => s + Number(r.totalRevenue || 0), 0);
+  const appRechargeRevenue = liveRecharges.reduce((s, r) => s + Number(r.rechargeAmount || 0), 0);
+  const totalRevenue = salesRevenue + appRechargeRevenue;
+  const totalUnitsSold = sales
+    .filter((r) => r.recordType !== 'sampling')
+    .reduce((s, r) => s + Number(r.unitsSold || 0), 0);
+  const totalPurchasers = sales
+    .filter((r) => r.recordType !== 'sampling')
+    .reduce((s, r) => s + Number(r.purchasersCount || 0), 0);
+  const totalSamples = effectiveEvents.reduce((s, e) => s + Number(e.samplesDistributed || 0), 0);
+  const totalExpenses = effectiveEvents.reduce((s, e) => s + Number(e.eventExpenses || 0), 0);
+  const travelAllowanceInr = liveCompletedTrips.reduce((s, t) => s + Number(t.allowanceAmountInr || 0), 0);
+  const totalAllInSpend = totalExpenses + travelAllowanceInr;
   const totalTrials = liveTrials.reduce((s, t) => s + Number(t.trialsCount || 0), 0);
   const totalConverted = liveTrials.reduce((s, t) => s + Number(t.convertedCount || 0), 0);
 
   const channelMap = new Map<string, { channel: string; revenue: number; samples: number; units: number }>();
-  for (const e of eventRows) {
+  for (const e of effectiveEvents) {
     const cur = channelMap.get(e.category) || { channel: e.category, revenue: 0, samples: 0, units: 0 };
     cur.samples += Number(e.samplesDistributed || 0);
     channelMap.set(e.category, cur);
@@ -3645,7 +4117,16 @@ export async function getSalesAnalyticsFs() {
     const ch = s.eventCategory || 'Other';
     const cur = channelMap.get(ch) || { channel: ch, revenue: 0, samples: 0, units: 0 };
     cur.revenue += Number(s.totalRevenue || 0);
-    cur.units += Number(s.unitsSold || 0);
+    if (s.recordType !== 'sampling') {
+      cur.units += Number(s.unitsSold || 0);
+    }
+    channelMap.set(ch, cur);
+  }
+  for (const r of liveRecharges) {
+    const ev = evMap.get(r.eventId);
+    const ch = ev?.category || 'Other';
+    const cur = channelMap.get(ch) || { channel: ch, revenue: 0, samples: 0, units: 0 };
+    cur.revenue += Number(r.rechargeAmount || 0);
     channelMap.set(ch, cur);
   }
 
@@ -3655,13 +4136,19 @@ export async function getSalesAnalyticsFs() {
     leads: liveLeads,
     metrics: {
       totalRevenue,
+      salesRevenue,
+      appRechargeRevenue,
       totalUnitsSold,
       totalPurchasers,
-      avgRevenuePerEvent: eventRows.length ? Math.round(totalRevenue / eventRows.length) : 0,
+      totalExpenses,
+      travelAllowanceInr,
+      totalAllInSpend,
+      avgRevenuePerEvent: effectiveEvents.length ? Math.round(totalRevenue / effectiveEvents.length) : 0,
       samplingToPurchaseConversion: totalSamples > 0 ? Number(((totalPurchasers / totalSamples) * 100).toFixed(1)) : 0,
       trialToPurchaseConversion: totalTrials > 0 ? Number(((totalConverted / totalTrials) * 100).toFixed(1)) : 0,
-      leadsPerEvent: eventRows.length ? Number((liveLeads.length / eventRows.length).toFixed(1)) : 0,
+      leadsPerEvent: effectiveEvents.length ? Number((liveLeads.length / effectiveEvents.length).toFixed(1)) : 0,
       eventRoi: totalExpenses > 0 ? Number((((totalRevenue - totalExpenses) / totalExpenses) * 100).toFixed(1)) : null,
+      allInRoi: totalAllInSpend > 0 ? Number((((totalRevenue - totalAllInSpend) / totalAllInSpend) * 100).toFixed(1)) : null,
     },
     channelComparison: Array.from(channelMap.values()),
   };
@@ -3840,30 +4327,39 @@ export async function createLeadFs(currentUser: DbUser, b: any) {
   const u = requireCurrentUser();
   const id = makeId('lead');
   const authorizedUids = await getTeamAuthorizedUids(u.uid);
-  const consent = Boolean(b.contactConsent);
+  const cleanPhone = String(b.mobileNumber || b.contactInfo || '').trim();
+  const consent = b.contactConsent !== undefined ? Boolean(b.contactConsent) : Boolean(cleanPhone);
+  const recorderName = trunc(currentUser.name || u.email || 'Team Member', 120);
+  const leadDate = trunc(b.leadDate || getTodayIsoLocal(), 20);
   try {
     await setDoc(doc(db, 'leads', id), {
       eventId: b.eventId,
-      leadName: trunc(b.leadName, 160),
-      leadType: trunc(b.leadType || 'Consumer Subscription', 80),
+      leadName: trunc(b.leadName || b.customerName || 'Walk-in Lead', 160),
+      leadType: trunc(b.leadType || 'Stall Walk-In Lead', 80),
       contactConsent: consent,
+      mobileMasked: cleanPhone ? maskMobileNumber(cleanPhone) : null,
       location: trunc(b.location || '', 160),
       interestedProducts: trunc(b.interestedProducts || '', 300),
+      notes: b.notes && String(b.notes).trim() ? trunc(b.notes, 400) : null,
+      leadDate,
+      recordedBy: u.uid,
+      recordedByName: recorderName,
       status: 'New',
       isDemo: false,
       createdBy: u.uid,
       authorizedUids,
       createdAt: serverTimestamp(),
     });
-    if (consent && b.contactInfo && String(b.contactInfo).trim()) {
+    if (consent && cleanPhone) {
       await setDoc(doc(db, 'leads', id, 'private', 'contact'), {
         ownerUid: u.uid,
-        contactValue: trunc(b.contactInfo, 160),
+        contactValue: trunc(cleanPhone, 160),
         contactConsent: true,
         createdAt: serverTimestamp(),
       });
     }
     await logAuditFs(currentUser, 'CREATE_LEAD', 'lead', id);
+    return { id };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `leads/${id}`);
   }
@@ -4161,6 +4657,8 @@ export async function searchPastWeeksArchiveFs(params?: { weekKey?: string; sear
     .map((e) => ({
       ...e,
       actualFootfall: computeEventEffectiveFootfall(e, archiveSources),
+      samplesDistributed: computeEventEffectiveSamples(e, liveSales),
+      eventExpenses: resolveEventDirectSpend(e),
       createdAt: toIso(e.createdAt),
     }))
     .sort((a, b) => String(b.eventDate || '').localeCompare(String(a.eventDate || '')));
@@ -4265,10 +4763,13 @@ export async function searchPastWeeksArchiveFs(params?: { weekKey?: string; sear
 
   events.forEach((ev) => {
     const dt = String(ev.eventDate || 'Other').slice(0, 10);
-    const rev = sales.filter((s) => s.eventId === ev.id).reduce((sum, s) => sum + Number(s.totalRevenue || 0), 0);
+    const salesRev = sales.filter((s) => s.eventId === ev.id).reduce((sum, s) => sum + Number(s.totalRevenue || 0), 0);
+    const rechargeRev = recharges
+      .filter((r) => r.eventId === ev.id)
+      .reduce((sum, r) => sum + Number(r.rechargeAmount || 0), 0);
     const existing = dailyMap.get(dt) || { month: dt, footfall: 0, revenue: 0 };
     existing.footfall += Number(ev.actualFootfall || 0);
-    existing.revenue += rev;
+    existing.revenue += salesRev + rechargeRev;
     dailyMap.set(dt, existing);
 
     const cat = ev.category || 'Community Activation';
@@ -4283,31 +4784,65 @@ export async function searchPastWeeksArchiveFs(params?: { weekKey?: string; sear
     ['Community Activation', 'Gym Activation', 'Retail Store Activation'].includes(c.category)
   );
 
+  const complaintCategories = [
+    'Product Quality',
+    'Packaging',
+    'Availability',
+    'Distribution',
+    'Delivery',
+    'Customer Service',
+    'Pricing',
+  ];
+  const isComplaintFb = (f: any) =>
+    f.sentiment === 'Negative' ||
+    f.severity === 'High' ||
+    f.severity === 'Critical' ||
+    (f.sentiment !== 'Positive' && complaintCategories.includes(String(f.category || '')));
+
+  const pastTrials = liveTrials.filter((t) => isInTargetPast(t.trialDate));
+
   const weeklyFunnel = {
     footfall: totalFootfall,
     samples: totalSamples,
-    trials: liveTrials.filter((t) => isInTargetPast(t.trialDate)).reduce((s, t) => s + Number(t.trialsCount || 0), 0),
-    trialsConverted: liveTrials.filter((t) => isInTargetPast(t.trialDate)).reduce((s, t) => s + Number(t.convertedCount || 0), 0),
-    buyersCount: new Set(sales.map((s) => s.eventId)).size,
+    trials: pastTrials.reduce((s, t) => s + Number(t.trialsCount || 0), 0),
+    trialsConverted: pastTrials.reduce((s, t) => s + Number(t.convertedCount || 0), 0),
+    buyersCount: sales
+      .filter((s) => s.recordType !== 'sampling')
+      .reduce((sum, s) => sum + Number(s.purchasersCount || 0), 0),
     appInstalls: recharges.filter((r) => r.appInstalled).length,
     couponsGiven: totalCoupons,
     feedbackCount: feedback.length,
-    complaintsCount: feedback.filter((f) => f.sentiment === 'Negative').length,
+    complaintsCount: feedback.filter(isComplaintFb).length,
   };
 
   const eventScorecards = events.map((ev) => {
     const evSales = sales.filter((s) => s.eventId === ev.id);
     const rev = evSales.reduce((s, r) => s + Number(r.totalRevenue || 0), 0);
-    const units = evSales.reduce((s, r) => s + Number(r.unitsSold || 0), 0);
+    const units = evSales
+      .filter((r) => r.recordType !== 'sampling')
+      .reduce((s, r) => s + Number(r.unitsSold || 0), 0);
+    const evBuyers = evSales
+      .filter((r) => r.recordType !== 'sampling')
+      .reduce((s, r) => s + Number(r.purchasersCount || 0), 0);
+    const evTrials = pastTrials.filter((t) => t.eventId === ev.id);
+    const evTrialsTotal = evTrials.reduce((s, t) => s + Number(t.trialsCount || 0), 0);
+    const evTrialsConverted = evTrials.reduce((s, t) => s + Number(t.convertedCount || 0), 0);
     const evRecharges = recharges.filter((r) => r.eventId === ev.id);
     const appInstalls = evRecharges.filter((r) => r.appInstalled).length;
     const appRev = evRecharges.reduce((s, r) => s + Number(r.rechargeAmount || 0), 0);
     const cCount = coupons.filter((c) => c.eventId === ev.id).reduce((s, c) => s + Number(c.couponsCount || 0), 0);
-    const fCount = feedback.filter((f) => f.eventId === ev.id && f.sentiment === 'Negative').length;
+    const fCount = feedback.filter((f) => f.eventId === ev.id && isComplaintFb(f)).length;
     const totalRev = rev + appRev;
     const foot = Number(ev.actualFootfall || 0);
     const samp = Number(ev.samplesDistributed || 0);
-    const convPct = foot > 0 ? ((units / foot) * 100).toFixed(1) : '0.0';
+    const expenses = Number(ev.eventExpenses || 0);
+    const convPct =
+      evTrialsTotal > 0
+        ? ((evTrialsConverted / evTrialsTotal) * 100).toFixed(1)
+        : Math.max(samp, foot) > 0
+        ? ((evBuyers / Math.max(samp, foot)) * 100).toFixed(1)
+        : '0.0';
+    const roiPct = expenses > 0 ? Number((((totalRev - expenses) / expenses) * 100).toFixed(1)) : totalRev > 0 ? 100 : 0;
     return {
       id: ev.id,
       eventCode: ev.eventCode,
@@ -4328,18 +4863,25 @@ export async function searchPastWeeksArchiveFs(params?: { weekKey?: string; sear
       couponsCount: cCount,
       complaintsCount: fCount,
       mistakesFlaggedCount: 0,
-      expenses: Number(ev.eventExpenses || 0),
+      budget: Number(ev.eventBudget || 0),
+      communityFeeInr: Number(ev.communityFeeInr || 0),
+      porterCostInr: Number(ev.porterCostInr || 0),
+      miscExpenseInr: Number(ev.miscExpenseInr || 0),
+      expenses,
+      roiPct,
     };
   });
 
   const productSalesMap = new Map<string, { product: string; revenue: number; units: number }>();
-  sales.forEach((s) => {
-    const prod = s.productName || 'Sids Farm Product';
-    const existing = productSalesMap.get(prod) || { product: prod, revenue: 0, units: 0 };
-    existing.revenue += Number(s.totalRevenue || 0);
-    existing.units += Number(s.unitsSold || 0);
-    productSalesMap.set(prod, existing);
-  });
+  sales
+    .filter((s) => s.recordType !== 'sampling')
+    .forEach((s) => {
+      const prod = s.productName || 'Sids Farm Product';
+      const existing = productSalesMap.get(prod) || { product: prod, revenue: 0, units: 0 };
+      existing.revenue += Number(s.totalRevenue || 0);
+      existing.units += Number(s.unitsSold || 0);
+      productSalesMap.set(prod, existing);
+    });
   const productSales = Array.from(productSalesMap.values()).sort((a, b) => b.revenue - a.revenue);
 
   const positiveFeedback = feedback.filter((f) => f.sentiment === 'Positive').length;
@@ -4353,10 +4895,11 @@ export async function searchPastWeeksArchiveFs(params?: { weekKey?: string; sear
 
   const complaintByProductMap = new Map<string, { product: string; total: number; highSeverityCount: number; openCount: number; topIssue: string }>();
   const complaintByCategoryMap = new Map<string, number>();
-  feedback.filter((f) => f.sentiment === 'Negative').forEach((f) => {
+  const complaintRows = feedback.filter(isComplaintFb);
+  complaintRows.forEach((f) => {
     const prod = f.product || 'General';
     const isHigh = f.severity === 'High' || f.severity === 'Critical';
-    const isOpen = f.resolutionStatus !== 'Resolved';
+    const isOpen = f.resolutionStatus !== 'Resolved' && f.resolutionStatus !== 'Closed';
     const existing = complaintByProductMap.get(prod) || { product: prod, total: 0, highSeverityCount: 0, openCount: 0, topIssue: f.category || 'Quality' };
     existing.total += 1;
     if (isHigh) existing.highSeverityCount += 1;
@@ -4367,8 +4910,8 @@ export async function searchPastWeeksArchiveFs(params?: { weekKey?: string; sear
     complaintByCategoryMap.set(cat, (complaintByCategoryMap.get(cat) || 0) + 1);
   });
   const productComplaints = {
-    totalComplaints: negativeFeedback,
-    openComplaints: feedback.filter((f) => f.sentiment === 'Negative' && f.resolutionStatus !== 'Resolved').length,
+    totalComplaints: complaintRows.length,
+    openComplaints: complaintRows.filter((f) => f.resolutionStatus !== 'Resolved' && f.resolutionStatus !== 'Closed').length,
     byProduct: Array.from(complaintByProductMap.values()).sort((a, b) => b.total - a.total),
     byCategory: Array.from(complaintByCategoryMap.entries()).map(([category, count]) => ({ category, count })).sort((a, b) => b.count - a.count),
   };
@@ -4376,19 +4919,23 @@ export async function searchPastWeeksArchiveFs(params?: { weekKey?: string; sear
   const locationMap = new Map<string, { location: string; revenue: number; footfall: number }>();
   events.forEach((ev) => {
     const loc = ev.location || 'Field Venue';
-    const rev = sales.filter((s) => s.eventId === ev.id).reduce((sum, s) => sum + Number(s.totalRevenue || 0), 0);
+    const salesRev = sales.filter((s) => s.eventId === ev.id).reduce((sum, s) => sum + Number(s.totalRevenue || 0), 0);
+    const rechargeRev = recharges
+      .filter((r) => r.eventId === ev.id)
+      .reduce((sum, r) => sum + Number(r.rechargeAmount || 0), 0);
     const existing = locationMap.get(loc) || { location: loc, revenue: 0, footfall: 0 };
-    existing.revenue += rev;
+    existing.revenue += salesRev + rechargeRev;
     existing.footfall += Number(ev.actualFootfall || 0);
     locationMap.set(loc, existing);
   });
   const locationPerformance = Array.from(locationMap.values()).sort((a, b) => b.revenue - a.revenue);
 
-  const teamExecMap = new Map<string, { leader: string; events: number; footfall: number; samples: number }>();
+  const teamExecMap = new Map<string, { leader: string; events: number; completed: number; footfall: number; samples: number }>();
   events.forEach((ev) => {
     const leader = ev.teamLeaderName || ev.pocName || 'Field Executive';
-    const existing = teamExecMap.get(leader) || { leader, events: 0, footfall: 0, samples: 0 };
+    const existing = teamExecMap.get(leader) || { leader, events: 0, completed: 0, footfall: 0, samples: 0 };
     existing.events += 1;
+    if (ev.status === 'COMPLETED') existing.completed += 1;
     existing.footfall += Number(ev.actualFootfall || 0);
     existing.samples += Number(ev.samplesDistributed || 0);
     teamExecMap.set(leader, existing);
@@ -4491,6 +5038,7 @@ export async function getAiInsightsFs() {
 }
 
 export async function refreshCrossEventInsightsFs(currentUser: DbUser) {
+  requireCurrentUser();
   const [rawEvents, rawFeedback, rawSales, rawCompetitors, rawCoupons, rawRecharges, rawLeads, rawTrials, rawMedia] =
     await Promise.all([
       queryScoped<any>('events'),
@@ -4558,9 +5106,17 @@ export async function refreshCrossEventInsightsFs(currentUser: DbUser) {
     body: JSON.stringify({ events, feedback, sales, competitors, media: sanitizedMedia }),
   });
 
+  const u = requireCurrentUser();
   const id = makeId('ai');
-  const authorizedUids = await getTeamAuthorizedUids(currentUser.uid);
-  const insights = res.insights;
+  const authorizedUids = await getTeamAuthorizedUids(u.uid);
+  const insights = res?.insights && typeof res.insights === 'object' ? res.insights : {};
+  const safeModelVersion = trunc(res?.modelVersion || 'gemini-4-hydrogen', 80) || 'gemini-4-hydrogen';
+  const safeSummary =
+    trunc(insights.executiveSummary || 'Cross-event synthesis complete.', 4000) ||
+    'Cross-event synthesis complete.';
+  const safeRecs = Array.isArray(insights.marketingRecommendations)
+    ? insights.marketingRecommendations.map((r: any) => trunc(r, 500)).filter(Boolean).slice(0, 25)
+    : [];
 
   try {
     await setDoc(doc(db, 'ai_analyses', id), {
@@ -4568,17 +5124,17 @@ export async function refreshCrossEventInsightsFs(currentUser: DbUser) {
       eventCode: null,
       eventName: null,
       analysisType: 'CROSS_EVENT',
-      modelVersion: trunc(res.modelVersion, 80),
-      summary: trunc(insights.executiveSummary || 'Cross-event synthesis complete.', 4000),
-      customerIntelligence: insights.customerIntelligence || {},
-      productIntelligence: insights.productIntelligence || {},
-      locationIntelligence: insights.locationIntelligence || {},
-      competitorIntelligence: insights.competitorIntelligence || {},
-      visualMediaIntelligence: insights.visualMediaIntelligence || {},
-      marketingIntelligence: { recommendedActions: insights.marketingRecommendations || [] },
+      modelVersion: safeModelVersion,
+      summary: safeSummary,
+      customerIntelligence: toPlainMap(insights.customerIntelligence),
+      productIntelligence: toPlainMap(insights.productIntelligence),
+      locationIntelligence: toPlainMap(insights.locationIntelligence),
+      competitorIntelligence: toPlainMap(insights.competitorIntelligence),
+      visualMediaIntelligence: toPlainMap(insights.visualMediaIntelligence),
+      marketingIntelligence: { recommendedActions: safeRecs },
       missingDataFlags: [],
       isDemo: false,
-      createdBy: currentUser.uid,
+      createdBy: u.uid,
       authorizedUids,
       createdAt: serverTimestamp(),
     });
@@ -4589,14 +5145,14 @@ export async function refreshCrossEventInsightsFs(currentUser: DbUser) {
   return {
     id,
     analysisType: 'CROSS_EVENT',
-    modelVersion: res.modelVersion,
-    summary: insights.executiveSummary,
-    customerIntelligence: insights.customerIntelligence,
-    productIntelligence: insights.productIntelligence,
-    locationIntelligence: insights.locationIntelligence,
-    competitorIntelligence: insights.competitorIntelligence,
-    visualMediaIntelligence: insights.visualMediaIntelligence || {},
-    marketingIntelligence: { recommendedActions: insights.marketingRecommendations || [] },
+    modelVersion: safeModelVersion,
+    summary: safeSummary,
+    customerIntelligence: toPlainMap(insights.customerIntelligence),
+    productIntelligence: toPlainMap(insights.productIntelligence),
+    locationIntelligence: toPlainMap(insights.locationIntelligence),
+    competitorIntelligence: toPlainMap(insights.competitorIntelligence),
+    visualMediaIntelligence: toPlainMap(insights.visualMediaIntelligence),
+    marketingIntelligence: { recommendedActions: safeRecs },
     createdAt: new Date().toISOString(),
   };
 }
@@ -4651,6 +5207,10 @@ export async function askLeadershipAiChatFs(
     assignedMemberNames: e.assignedMemberNames || [],
     actualFootfall: computeEventEffectiveFootfall(e, compactSources),
     samplesDistributed: Number(e.samplesDistributed || 0),
+    eventBudget: Number(e.eventBudget || 0),
+    communityFeeInr: Number(e.communityFeeInr || 0),
+    porterCostInr: Number(e.porterCostInr || 0),
+    miscExpenseInr: Number(e.miscExpenseInr || 0),
     eventExpenses: Number(e.eventExpenses || 0),
     status: e.status,
   }));
@@ -4804,7 +5364,12 @@ export async function getExportRowsFs(type: string, eventId?: string | null): Pr
     trials: allTrials,
   };
   const sortedEvents = [...rawEvents]
-    .map((e) => ({ ...e, actualFootfall: computeEventEffectiveFootfall(e, exportSources) }))
+    .map((e) => ({
+      ...e,
+      actualFootfall: computeEventEffectiveFootfall(e, exportSources),
+      samplesDistributed: computeEventEffectiveSamples(e, allSales),
+      eventExpenses: resolveEventDirectSpend(e),
+    }))
     .sort((a, b) => String(b.eventDate || '').localeCompare(String(a.eventDate || '')));
   const eventMap = new Map(sortedEvents.map((e) => [e.id, e]));
 
@@ -4958,12 +5523,25 @@ export async function getExportRowsFs(type: string, eventId?: string | null): Pr
     }));
   }
   if (type === 'Location-wise Performance Report') {
-    const map = new Map<string, { Location: string; Events: number; Footfall: number; Samples: number; RevenueINR: number }>();
+    const map = new Map<
+      string,
+      { Location: string; Events: number; Footfall: number; Samples: number; RevenueINR: number; PorterINR: number; TotalSpendINR: number }
+    >();
     for (const e of sortedEvents) {
-      const cur = map.get(e.location) || { Location: e.location, Events: 0, Footfall: 0, Samples: 0, RevenueINR: 0 };
+      const cur = map.get(e.location) || {
+        Location: e.location,
+        Events: 0,
+        Footfall: 0,
+        Samples: 0,
+        RevenueINR: 0,
+        PorterINR: 0,
+        TotalSpendINR: 0,
+      };
       cur.Events += 1;
       cur.Footfall += Number(e.actualFootfall || 0);
       cur.Samples += Number(e.samplesDistributed || 0);
+      cur.PorterINR += Number(e.porterCostInr || 0);
+      cur.TotalSpendINR += Number(e.eventExpenses || 0);
       map.set(e.location, cur);
     }
     for (const s of allSales) {
@@ -4971,7 +5549,16 @@ export async function getExportRowsFs(type: string, eventId?: string | null): Pr
       const cur = map.get(loc);
       if (cur) cur.RevenueINR += Number(s.totalRevenue || 0);
     }
-    return Array.from(map.values());
+    for (const r of allRecharges) {
+      const loc = eventMap.get(r.eventId)?.location;
+      if (!loc) continue;
+      const cur = map.get(loc);
+      if (cur) cur.RevenueINR += Number(r.rechargeAmount || 0);
+    }
+    return Array.from(map.values()).map((row) => ({
+      ...row,
+      ROI_Pct: row.TotalSpendINR > 0 ? Number((((row.RevenueINR - row.TotalSpendINR) / row.TotalSpendINR) * 100).toFixed(1)) : 0,
+    }));
   }
   if (type === 'Team Performance Report') {
     const map = new Map<string, { TeamLeader: string; EventsLed: number; Completed: number; FootfallReached: number; SamplesDistributed: number }>();
@@ -4995,8 +5582,12 @@ export async function getExportRowsFs(type: string, eventId?: string | null): Pr
   const targetEvents = eventId ? sortedEvents.filter((e) => e.id === eventId) : sortedEvents;
   return targetEvents.map((e) => {
     const evSales = allSales.filter((s) => s.eventId === e.id);
+    const evRecharges = allRecharges.filter((r) => r.eventId === e.id);
     const evFb = allFeedback.filter((f) => f.eventId === e.id);
     const evLeads = allLeads.filter((l) => l.eventId === e.id);
+    const combinedRev =
+      evSales.reduce((s, r) => s + Number(r.totalRevenue || 0), 0) +
+      evRecharges.reduce((s, r) => s + Number(r.rechargeAmount || 0), 0);
     return {
       EventCode: e.eventCode,
       EventName: e.name,
@@ -5007,7 +5598,12 @@ export async function getExportRowsFs(type: string, eventId?: string | null): Pr
       Status: e.status,
       Footfall: e.actualFootfall,
       Samples: e.samplesDistributed,
-      RevenueINR: evSales.reduce((s, r) => s + Number(r.totalRevenue || 0), 0),
+      RevenueINR: combinedRev,
+      BudgetINR: Number(e.eventBudget || 0),
+      CommunityFeeINR: Number(e.communityFeeInr || 0),
+      PorterINR: Number(e.porterCostInr || 0),
+      MiscINR: Number(e.miscExpenseInr || 0),
+      TotalSpendINR: Number(e.eventExpenses || 0),
       Leads: evLeads.length,
       FeedbackCount: evFb.length,
       ReportStatus: e.reportStatus,
@@ -5283,6 +5879,7 @@ export function subscribeLeadershipNotificationsFeed(
 }
 
 export async function markNotificationReadFs(id: string) {
+  requireCurrentUser();
   try {
     await updateDoc(doc(db, 'notifications', id), {
       isRead: true,
@@ -5324,461 +5921,82 @@ export async function listAuditLogsFs() {
 
 // ---------------- DEMO DATASET SEED & CLEAR ----------------
 
-export async function seedDemoDatasetFs(currentUser: DbUser) {
-  const existingEvents = await queryScoped<any>('events');
-  if (existingEvents.some((e) => e.isDemo === true)) {
-    return { alreadySeeded: true };
-  }
-
-  const u = requireCurrentUser();
-  const authorizedUids = await getTeamAuthorizedUids(u.uid);
-
-  const shiftIso = (baseIso: string, deltaDays: number) => {
-    const parts = baseIso.split('-').map(Number);
-    const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + deltaDays));
-    return dt.toISOString().slice(0, 10);
-  };
-
-  const todayIso = getTodayIsoLocal();
-  const currentWeek = getWeekBounds(todayIso);
-  const twoWeeksAgoFri = shiftIso(currentWeek.startDate, -10); // Past week (-2w Fri)
-  const twoWeeksAgoSun = shiftIso(currentWeek.startDate, -8);
-  const lastWeekFri = shiftIso(currentWeek.startDate, -3); // Past week (-1w Fri)
-  const lastWeekSun = shiftIso(currentWeek.startDate, -1);
-  const curFri = shiftIso(currentWeek.startDate, 4);
-  const curSun = shiftIso(currentWeek.startDate, 6);
-
-  const evIds = ['demo_ev_1', 'demo_ev_2', 'demo_ev_3', 'demo_ev_4', 'demo_ev_5'];
-  const demoEvents = [
-    {
-      id: evIds[0],
-      eventCode: 'SF-BTL-2026-001',
-      fmNumber: 'FM-1018',
-      name: 'Aparna Sarovar Zenith Morning Sampling',
-      category: 'Community Activation',
-      eventDate: twoWeeksAgoFri,
-      endDate: twoWeeksAgoSun,
-      weekendDays: ['Friday', 'Saturday', 'Sunday'],
-      planningDay: 'Thursday',
-      plannedDate: shiftIso(twoWeeksAgoFri, -1),
-      startTime: '06:30',
-      endTime: '10:30',
-      location: 'Nallagandla, Hyderabad',
-      venueName: 'Aparna Sarovar Zenith Courtyard',
-      targetAudience: 'Young families & health-conscious apartment residents',
-      actualFootfall: 420,
-      teamLeaderId: u.uid,
-      teamLeaderName: 'Karthik Rao',
-      pocName: 'Karthik Rao',
-      weekKey: getWeekBounds(twoWeeksAgoFri).weekKey,
-      samplesDistributed: 360,
-      eventBudget: 25000,
-      eventExpenses: 12000,
-      objectives: 'Drive A2 Cow Milk & Farm Fresh Curd trial subscriptions in gated community.',
-      description: 'Morning tasting kiosk near Block A clubhouse with chilled glass bottle display and instant subscription onboarding.',
-      status: 'COMPLETED',
-      reportStatus: 'GENERATED',
-    },
-    {
-      id: evIds[1],
-      eventCode: 'SF-BTL-2026-002',
-      fmNumber: 'FM-1019',
-      name: 'Cult.fit Jubilee Hills Protein & A2 Drive',
-      category: 'Gym Activation',
-      eventDate: twoWeeksAgoSun,
-      endDate: twoWeeksAgoSun,
-      weekendDays: ['Sunday'],
-      planningDay: 'Thursday',
-      plannedDate: shiftIso(twoWeeksAgoFri, -1),
-      startTime: '06:00',
-      endTime: '11:00',
-      location: 'Jubilee Hills, Hyderabad',
-      venueName: 'Cult.fit Road No. 36 Center',
-      targetAudience: 'Fitness enthusiasts, runners & strength athletes',
-      actualFootfall: 290,
-      teamLeaderId: u.uid,
-      teamLeaderName: 'Sneha Reddy',
-      pocName: 'Sneha Reddy',
-      weekKey: getWeekBounds(twoWeeksAgoSun).weekKey,
-      samplesDistributed: 245,
-      eventBudget: 22000,
-      eventExpenses: 11500,
-      objectives: 'Promote high-protein Low-Fat Paneer and Skim Milk among post-workout members.',
-      description: 'Post-workout chilled milk & spiced paneer cube tasting bar at gym reception.',
-      status: 'COMPLETED',
-      reportStatus: 'GENERATED',
-    },
-    {
-      id: evIds[2],
-      eventCode: 'SF-BTL-2026-003',
-      fmNumber: 'FM-1024',
-      name: 'Ratnadeep Kondapur Retail Shelf Activation',
-      category: 'Retail Store Activation',
-      eventDate: lastWeekFri,
-      endDate: lastWeekSun,
-      weekendDays: ['Friday', 'Saturday', 'Sunday'],
-      planningDay: 'Thursday',
-      plannedDate: shiftIso(lastWeekFri, -1),
-      startTime: '16:00',
-      endTime: '20:30',
-      location: 'Kondapur, Hyderabad',
-      venueName: 'Ratnadeep Supermarket Main Road',
-      targetAudience: 'Evening grocery shoppers & families',
-      actualFootfall: 510,
-      teamLeaderId: u.uid,
-      teamLeaderName: 'Arjun Nair',
-      pocName: 'Arjun Nair',
-      weekKey: getWeekBounds(lastWeekFri).weekKey,
-      samplesDistributed: 380,
-      eventBudget: 18000,
-      eventExpenses: 16200,
-      objectives: 'Boost shelf visibility for Pure Cow Ghee & Fresh Butter and capture retail restock orders.',
-      description: 'End-cap promoter desk beside dairy chiller with price comparison cards and ghee tasting.',
-      status: 'COMPLETED',
-      reportStatus: 'PENDING',
-    },
-    {
-      id: evIds[3],
-      eventCode: 'SF-BTL-2026-004',
-      fmNumber: 'FM-1031',
-      name: 'Shadnagar Organic Dairy Farm Visit',
-      category: 'Farm Visit',
-      eventDate: currentWeek.startDate,
-      endDate: todayIso >= currentWeek.startDate ? todayIso : currentWeek.endDate,
-      weekendDays: ['Friday', 'Saturday', 'Sunday'],
-      planningDay: 'Thursday',
-      plannedDate: shiftIso(currentWeek.startDate, -4),
-      startTime: '07:00',
-      endTime: '12:00',
-      location: 'Shadnagar, Telangana',
-      venueName: 'Sids Farm Partner Dairy & Testing Lab',
-      targetAudience: 'Loyal subscribers & resident welfare association leads',
-      actualFootfall: 145,
-      teamLeaderId: u.uid,
-      teamLeaderName: 'Karthik Rao',
-      pocName: 'Karthik Rao',
-      weekKey: currentWeek.weekKey,
-      samplesDistributed: 145,
-      eventBudget: 15000,
-      eventExpenses: 9000,
-      objectives: 'Demonstrate 26-test antibiotic-free milk quality lab and build community trust.',
-      description: 'Guided pasture tour, live milk adulteration testing demo, and farm-fresh breakfast tasting.',
-      status: 'IN_PROGRESS',
-      reportStatus: 'GENERATED',
-    },
-    {
-      id: evIds[4],
-      eventCode: 'SF-BTL-2026-005',
-      fmNumber: 'FM-1032',
-      name: 'My Home Bhooja Weekend Dairy Carnival',
-      category: 'Promotional Campaign',
-      eventDate: todayIso <= curFri ? curFri : currentWeek.startDate,
-      endDate: curSun,
-      weekendDays: ['Friday', 'Saturday', 'Sunday'],
-      planningDay: 'Thursday',
-      plannedDate: todayIso,
-      startTime: '07:30',
-      endTime: '13:00',
-      location: 'Raidurg, Hyderabad',
-      venueName: 'My Home Bhooja Central Plaza',
-      targetAudience: 'Premium gated community families',
-      actualFootfall: 620,
-      teamLeaderId: u.uid,
-      teamLeaderName: 'Sneha Reddy',
-      pocName: 'Sneha Reddy',
-      weekKey: currentWeek.weekKey,
-      samplesDistributed: 490,
-      eventBudget: 25000,
-      eventExpenses: 14000,
-      objectives: 'Launch 250ml Trial Pack & capture 100+ new morning delivery subscriptions.',
-      description: 'Multi-product sampling booth featuring A2 Milk, Buffalo Milk, Curd, Paneer, and Ghee.',
-      status: 'IN_PROGRESS',
-      reportStatus: 'PENDING',
-    },
-  ];
-
-  try {
-    const batch1 = writeBatch(db);
-    for (const ev of demoEvents) {
-      const { id, ...rest } = ev;
-      batch1.set(doc(db, 'events', id), {
-        ...rest,
-        isDemo: true,
-        createdBy: u.uid,
-        authorizedUids,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-    await batch1.commit();
-
-    const batch2 = writeBatch(db);
-
-    const teamSubs = [
-      { id: 'tm1', eventId: evIds[0], memberName: 'Karthik Rao', roleInEvent: 'POC / Event Lead' },
-      { id: 'tm2', eventId: evIds[0], memberName: 'Priya Sharma', roleInEvent: 'Sampling Executive' },
-      { id: 'tm3', eventId: evIds[1], memberName: 'Sneha Reddy', roleInEvent: 'POC / Event Lead' },
-      { id: 'tm4', eventId: evIds[2], memberName: 'Arjun Nair', roleInEvent: 'POC / Event Lead' },
-      { id: 'tm5', eventId: evIds[3], memberName: 'Karthik Rao', roleInEvent: 'POC / Farm Host' },
-      { id: 'tm6', eventId: evIds[4], memberName: 'Sneha Reddy', roleInEvent: 'POC / Event Lead' },
-      { id: 'tm7', eventId: evIds[4], memberName: 'Ananya Intern', roleInEvent: 'Field Intern' },
-    ];
-    for (const tm of teamSubs) {
-      batch2.set(doc(db, 'events', tm.eventId, 'team_members', tm.id), {
-        eventId: tm.eventId,
-        memberName: tm.memberName,
-        roleInEvent: tm.roleInEvent,
-        isDemo: true,
-        createdBy: u.uid,
-        authorizedUids,
-        createdAt: serverTimestamp(),
-      });
-    }
-
-    const prodSubs = [
-      { id: 'p1', eventId: evIds[0], productName: 'A2 Cow Milk (500ml)', productCategory: 'Milk', samplesAllocated: 250, samplesDistributed: 230 },
-      { id: 'p2', eventId: evIds[0], productName: 'Farm Fresh Curd (400g)', productCategory: 'Curd', samplesAllocated: 150, samplesDistributed: 130 },
-      { id: 'p3', eventId: evIds[1], productName: 'Fresh Malai Paneer (200g)', productCategory: 'Paneer', samplesAllocated: 140, samplesDistributed: 135 },
-      { id: 'p4', eventId: evIds[2], productName: 'Pure Cow Ghee (500ml)', productCategory: 'Ghee', samplesAllocated: 200, samplesDistributed: 190 },
-      { id: 'p5', eventId: evIds[4], productName: 'Natural Butter (200g)', productCategory: 'Butter', samplesAllocated: 220, samplesDistributed: 210 },
-    ];
-    for (const p of prodSubs) {
-      batch2.set(doc(db, 'events', p.eventId, 'products', p.id), {
-        ...p,
-        isDemo: true,
-        createdBy: u.uid,
-        authorizedUids,
-        createdAt: serverTimestamp(),
-      });
-    }
-
-    const mediaDocs = [
-      {
-        id: 'demo_med_1',
-        eventId: evIds[0],
-        eventDay: 'Friday',
-        mediaType: 'image',
-        category: 'Stall Photo',
-        fileName: 'aparna_sarovar_sampling_booth.jpg',
-        mimeType: 'image/jpeg',
-        fileUrl: '/src/assets/images/sids_farm_community_event_1796216564249.jpg',
-        fileSize: 412000,
-        uploadedBy: u.uid,
-        uploadedByName: 'Karthik Rao',
-        aiAnalysis: {
-          brandingVisibility: 'Strong forest green canopy branding visible at courtyard entrance.',
-          productPlacement: 'Chilled glass bottles arranged in ice crates alongside tasting cups.',
-          displayQuality: 'High hygiene and crisp layout with clear sampling organization.',
-          activitiesObserved: ['Product sampling setup', 'Chilled dairy display', 'Consumer engagement'],
-          competitorVisibility: 'None observed in immediate courtyard zone.',
-          summary: 'Well-executed morning community booth with prominent branding and chilled bottle display.',
-          analyzedAt: new Date().toISOString(),
-        },
-      },
-      {
-        id: 'demo_med_2',
-        eventId: evIds[1],
-        eventDay: 'Sunday',
-        mediaType: 'image',
-        category: 'Group Photo',
-        fileName: 'cultfit_jubilee_protein_counter.jpg',
-        mimeType: 'image/jpeg',
-        fileUrl: '/src/assets/images/sids_farm_gym_activation_1796216563816.jpg',
-        fileSize: 389000,
-        uploadedBy: u.uid,
-        uploadedByName: 'Sneha Reddy',
-        aiAnalysis: null,
-      },
-      {
-        id: 'demo_med_3',
-        eventId: evIds[2],
-        eventDay: 'Saturday',
-        mediaType: 'image',
-        category: 'Retail Shelf',
-        fileName: 'ratnadeep_kondapur_chiller_shelf.jpg',
-        mimeType: 'image/jpeg',
-        fileUrl: '/src/assets/images/sids_farm_retail_shelf_1796216563814.jpg',
-        fileSize: 405000,
-        uploadedBy: u.uid,
-        uploadedByName: 'Arjun Nair',
-        aiAnalysis: null,
-      },
-      {
-        id: 'demo_med_4',
-        eventId: evIds[3],
-        eventDay: 'Friday',
-        mediaType: 'image',
-        category: 'Stall Photo',
-        fileName: 'shadnagar_farm_visit_morning.jpg',
-        mimeType: 'image/jpeg',
-        fileUrl: '/src/assets/images/sids_farm_pasture_hero_1796216565143.jpg',
-        fileSize: 448000,
-        uploadedBy: u.uid,
-        uploadedByName: 'Karthik Rao',
-        aiAnalysis: null,
-      },
-    ];
-    for (const m of mediaDocs) {
-      const { id, ...rest } = m;
-      batch2.set(doc(db, 'event_media', id), {
-        ...rest,
-        isDemo: true,
-        createdBy: u.uid,
-        authorizedUids,
-        uploadedAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    const fbDocs = [
-      { id: 'demo_fb_1', feedbackCode: 'FB-2026-101', eventId: evIds[0], customerName: 'Ananya Deshmukh', contactConsent: true, location: 'Nallagandla, Hyderabad', product: 'A2 Cow Milk (500ml)', feedbackDate: twoWeeksAgoFri, category: 'Taste', feedbackText: 'The A2 cow milk tastes genuinely fresh and light, my kids finished the whole glass without sugar.', sentiment: 'Positive', severity: 'Low', followUpRequired: false, resolutionStatus: 'Closed' },
-      { id: 'demo_fb_2', feedbackCode: 'FB-2026-102', eventId: evIds[0], customerName: 'Rajesh Kulkarni', contactConsent: true, location: 'Nallagandla, Hyderabad', product: 'A2 Cow Milk (500ml)', feedbackDate: twoWeeksAgoFri, category: 'Delivery', feedbackText: 'Previous subscription bags arrived after 7:45 AM twice last month, which is too late for school mornings.', sentiment: 'Negative', severity: 'High', followUpRequired: true, assignedMemberName: 'Karthik Rao', resolutionStatus: 'Open' },
-      { id: 'demo_fb_3', feedbackCode: 'FB-2026-103', eventId: evIds[1], customerName: 'Siddharth Verma', contactConsent: true, location: 'Jubilee Hills, Hyderabad', product: 'Fresh Malai Paneer (200g)', feedbackDate: twoWeeksAgoSun, category: 'Product Quality', feedbackText: 'Paneer stayed soft even after grilling without turning rubbery. Best quality compared to supermarket brands.', sentiment: 'Positive', severity: 'Low', followUpRequired: false, resolutionStatus: 'Closed' },
-      { id: 'demo_fb_4', feedbackCode: 'FB-2026-104', eventId: evIds[2], customerName: 'Prakash Gupta', contactConsent: false, location: 'Kondapur, Hyderabad', product: 'Pure Cow Ghee (500ml)', feedbackDate: lastWeekFri, category: 'Pricing', feedbackText: 'The aroma of the ghee is excellent, but INR 15-20 higher than Heritage makes price-sensitive shoppers hesitate.', sentiment: 'Neutral', severity: 'Medium', followUpRequired: false, resolutionStatus: 'Closed' },
-      { id: 'demo_fb_5', feedbackCode: 'FB-2026-105', eventId: evIds[2], customerName: 'Lakshmi Narayanan', contactConsent: true, location: 'Kondapur, Hyderabad', product: 'Buffalo Milk (500ml)', feedbackDate: lastWeekFri, category: 'Packaging', feedbackText: 'One pouch leaked slightly near the corner seal in the chiller crate.', sentiment: 'Negative', severity: 'Critical', followUpRequired: true, assignedMemberName: 'Arjun Nair', resolutionStatus: 'Open' },
-      { id: 'demo_fb_6', feedbackCode: 'FB-2026-106', eventId: evIds[3], customerName: 'Dr. Kavita Rao', contactConsent: false, location: 'Shadnagar, Telangana', product: 'A2 Cow Milk (500ml)', feedbackDate: currentWeek.startDate, category: 'Product Quality', feedbackText: 'Seeing the antibiotic residue test demo firsthand gave our apartment families complete confidence in Sids Farm.', sentiment: 'Positive', severity: 'Low', followUpRequired: false, resolutionStatus: 'Closed' },
-      { id: 'demo_fb_7', feedbackCode: 'FB-2026-107', eventId: evIds[4], customerName: 'Rohan Malhotra', contactConsent: false, location: 'Raidurg, Hyderabad', product: 'Natural Butter (200g)', feedbackDate: todayIso, category: 'Competitor Comparison', feedbackText: 'Country Delight offers a cashback wallet pass; if Sids Farm adds 15-day combo packs, I will switch fully.', sentiment: 'Neutral', severity: 'Low', followUpRequired: true, assignedMemberName: 'Sneha Reddy', resolutionStatus: 'Open' },
-      { id: 'demo_fb_8', feedbackCode: 'FB-2026-108', eventId: evIds[4], customerName: 'Divya Krishnan', contactConsent: false, location: 'Raidurg, Hyderabad', product: 'A2 Cow Milk (500ml)', feedbackDate: todayIso, category: 'Packaging', feedbackText: 'Would love a 1-liter family glass bottle option for A2 Cow Milk in Bhooja.', sentiment: 'Positive', severity: 'Low', followUpRequired: false, resolutionStatus: 'Closed' },
-    ];
-    for (const f of fbDocs) {
-      const { id, ...rest } = f;
-      batch2.set(doc(db, 'customer_feedback', id), {
-        ...rest,
-        isDemo: true,
-        createdBy: u.uid,
-        authorizedUids,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    const salesDocs = [
-      { id: 'demo_s1', eventId: evIds[0], productName: 'A2 Cow Milk (500ml)', productCategory: 'Milk', recordType: 'promotional_sale', unitsSold: 185, unitPrice: 52, totalRevenue: 9620, purchasersCount: 112, retailerOrders: 0, salesDate: twoWeeksAgoFri, salesLocation: 'Nallagandla, Hyderabad' },
-      { id: 'demo_s2', eventId: evIds[0], productName: 'Farm Fresh Curd (400g)', productCategory: 'Curd', recordType: 'promotional_sale', unitsSold: 140, unitPrice: 48, totalRevenue: 6720, purchasersCount: 95, retailerOrders: 0, salesDate: twoWeeksAgoFri, salesLocation: 'Nallagandla, Hyderabad' },
-      { id: 'demo_s3', eventId: evIds[1], productName: 'Fresh Malai Paneer (200g)', productCategory: 'Paneer', recordType: 'promotional_sale', unitsSold: 160, unitPrice: 115, totalRevenue: 18400, purchasersCount: 108, retailerOrders: 0, salesDate: twoWeeksAgoSun, salesLocation: 'Jubilee Hills, Hyderabad' },
-      { id: 'demo_s4', eventId: evIds[2], productName: 'Pure Cow Ghee (500ml)', productCategory: 'Ghee', recordType: 'confirmed_order', unitsSold: 74, unitPrice: 595, totalRevenue: 44030, purchasersCount: 62, retailerOrders: 4, salesDate: lastWeekFri, salesLocation: 'Kondapur, Hyderabad' },
-      { id: 'demo_s5', eventId: evIds[3], productName: 'A2 Cow Milk (500ml)', productCategory: 'Milk', recordType: 'confirmed_order', unitsSold: 240, unitPrice: 52, totalRevenue: 12480, purchasersCount: 65, retailerOrders: 0, salesDate: currentWeek.startDate, salesLocation: 'Shadnagar, Telangana' },
-      { id: 'demo_s6', eventId: evIds[4], productName: 'A2 Cow Milk (500ml)', productCategory: 'Milk', recordType: 'promotional_sale', unitsSold: 265, unitPrice: 52, totalRevenue: 13780, purchasersCount: 158, retailerOrders: 0, salesDate: todayIso, salesLocation: 'Raidurg, Hyderabad' },
-      { id: 'demo_s7', eventId: evIds[4], productName: 'Natural Butter (200g)', productCategory: 'Butter', recordType: 'promotional_sale', unitsSold: 135, unitPrice: 125, totalRevenue: 16875, purchasersCount: 102, retailerOrders: 0, salesDate: todayIso, salesLocation: 'Raidurg, Hyderabad' },
-    ];
-    for (const s of salesDocs) {
-      const { id, ...rest } = s;
-      batch2.set(doc(db, 'sales_records', id), {
-        ...rest,
-        isDemo: true,
-        createdBy: u.uid,
-        authorizedUids,
-        createdAt: serverTimestamp(),
-      });
-    }
-
-    const trialDocs = [
-      { id: 'demo_t1', eventId: evIds[0], productName: 'A2 Cow Milk (500ml)', trialsCount: 230, convertedCount: 94, trialDate: twoWeeksAgoFri },
-      { id: 'demo_t2', eventId: evIds[1], productName: 'Fresh Malai Paneer (200g)', trialsCount: 135, convertedCount: 82, trialDate: twoWeeksAgoSun },
-      { id: 'demo_t3', eventId: evIds[2], productName: 'Pure Cow Ghee (500ml)', trialsCount: 190, convertedCount: 54, trialDate: lastWeekFri },
-      { id: 'demo_t4', eventId: evIds[4], productName: 'Natural Butter (200g)', trialsCount: 210, convertedCount: 88, trialDate: todayIso },
-    ];
-    for (const t of trialDocs) {
-      const { id, ...rest } = t;
-      batch2.set(doc(db, 'product_trials', id), {
-        ...rest,
-        isDemo: true,
-        createdBy: u.uid,
-        authorizedUids,
-        createdAt: serverTimestamp(),
-      });
-    }
-
-    const couponDocs = [
-      { id: 'demo_cpn_1', eventId: evIds[2], weekKey: getWeekBounds(lastWeekFri).weekKey, customerName: 'Suresh Menon', mobileMasked: '••••••4120', couponsCount: 4, preferredVisitDate: shiftIso(todayIso, 5), issuedDate: lastWeekFri, notes: 'Family of 4 interested in Shadnagar Sunday tour', recordedBy: u.uid, recordedByName: 'Arjun Nair' },
-      { id: 'demo_cpn_2', eventId: evIds[4], weekKey: currentWeek.weekKey, customerName: 'Priya Nair', mobileMasked: '••••••8834', couponsCount: 3, preferredVisitDate: shiftIso(todayIso, 6), issuedDate: todayIso, notes: 'Requested morning lab testing tour', recordedBy: u.uid, recordedByName: 'Sneha Reddy' },
-      { id: 'demo_cpn_3', eventId: evIds[4], weekKey: currentWeek.weekKey, customerName: 'Vikram Aditya', mobileMasked: '••••••9215', couponsCount: 2, preferredVisitDate: shiftIso(todayIso, 12), issuedDate: todayIso, notes: 'Interested in next weekend visit', recordedBy: u.uid, recordedByName: 'Ananya Intern' },
-    ];
-    for (const c of couponDocs) {
-      const { id, ...rest } = c;
-      batch2.set(doc(db, 'farm_visit_coupons', id), {
-        ...rest,
-        isDemo: true,
-        createdBy: u.uid,
-        authorizedUids,
-        createdAt: serverTimestamp(),
-      });
-    }
-
-    const rechargeDocs = [
-      { id: 'demo_rch_1', eventId: evIds[2], weekKey: getWeekBounds(lastWeekFri).weekKey, customerName: 'Kiran Rao', appInstalled: true, recharged: true, rechargeAmount: 1500, planType: 'Monthly Wallet', rechargeDate: lastWeekFri, notes: 'Activated A2 Cow Milk daily plan', recordedBy: u.uid, recordedByName: 'Arjun Nair' },
-      { id: 'demo_rch_2', eventId: evIds[4], weekKey: currentWeek.weekKey, customerName: 'Nandini Sharma', appInstalled: true, recharged: true, rechargeAmount: 2000, planType: '30-Day A2 Subscription', rechargeDate: todayIso, notes: 'Installed Sid’s Farm app at booth & recharged INR 2000', recordedBy: u.uid, recordedByName: 'Ananya Intern' },
-      { id: 'demo_rch_3', eventId: evIds[4], weekKey: currentWeek.weekKey, customerName: 'Harish Reddy', appInstalled: true, recharged: true, rechargeAmount: 1000, planType: 'Trial Starter Pack', rechargeDate: todayIso, notes: 'First-time wallet recharge at stall', recordedBy: u.uid, recordedByName: 'Sneha Reddy' },
-    ];
-    for (const r of rechargeDocs) {
-      const { id, ...rest } = r;
-      batch2.set(doc(db, 'app_recharges', id), {
-        ...rest,
-        isDemo: true,
-        createdBy: u.uid,
-        authorizedUids,
-        createdAt: serverTimestamp(),
-      });
-    }
-
-    const leadDocs = [
-      { id: 'demo_l1', eventId: evIds[0], leadName: 'Aparna Zenith Block C RWA', leadType: 'Society Bulk', contactConsent: true, location: 'Nallagandla', interestedProducts: 'A2 Cow Milk, Curd', status: 'Converted' },
-      { id: 'demo_l2', eventId: evIds[2], leadName: 'Ratnadeep Kondapur Dairy', leadType: 'Retailer Inquiry', contactConsent: true, location: 'Kondapur', interestedProducts: 'Pure Cow Ghee, Buffalo Milk', status: 'Converted' },
-      { id: 'demo_l3', eventId: evIds[4], leadName: 'Bhooja Tower 4 Group', leadType: 'Consumer Subscription', contactConsent: false, location: 'Raidurg', interestedProducts: 'A2 Cow Milk, Natural Butter', status: 'New' },
-    ];
-    for (const l of leadDocs) {
-      const { id, ...rest } = l;
-      batch2.set(doc(db, 'leads', id), {
-        ...rest,
-        isDemo: true,
-        createdBy: u.uid,
-        authorizedUids,
-        createdAt: serverTimestamp(),
-      });
-    }
-
-    const compDocs = [
-      { id: 'demo_c1', eventId: evIds[0], competitorBrand: 'Country Delight', competitorProduct: 'A2 Cow Milk (450ml)', competitorPrice: 49, packagingSize: '450ml Pouch', promotionalOffers: 'First 7 days 40% cashback wallet offer', shelfVisibility: 'Not Applicable', consumerOpinion: 'Customers noted Country Delight pack is 450ml vs Sids Farm 500ml.', competitorActivities: 'Door-to-door flyer drop', location: 'Nallagandla, Hyderabad', recordedByName: 'Karthik Rao' },
-      { id: 'demo_c2', eventId: evIds[2], competitorBrand: 'Heritage Foods', competitorProduct: 'Cow Ghee (500ml)', competitorPrice: 575, packagingSize: '500ml Jar', promotionalOffers: 'INR 20 off festive combo tag', shelfVisibility: 'High', consumerOpinion: 'Price-sensitive shoppers compare INR 20 gap.', competitorActivities: 'Eye-level chiller strip', location: 'Kondapur, Hyderabad', recordedByName: 'Arjun Nair' },
-      { id: 'demo_c3', eventId: evIds[4], competitorBrand: 'Dodla Dairy', competitorProduct: 'Full Cream Milk (500ml)', competitorPrice: 36, packagingSize: '500ml Pouch', promotionalOffers: 'Retail margin incentive', shelfVisibility: 'High', consumerOpinion: 'Sids Farm wins on antibiotic-free lab testing trust.', competitorActivities: 'Morning crates outside gate', location: 'Raidurg, Hyderabad', recordedByName: 'Sneha Reddy' },
-    ];
-    for (const c of compDocs) {
-      const { id, ...rest } = c;
-      batch2.set(doc(db, 'competitor_observations', id), {
-        ...rest,
-        isDemo: true,
-        createdBy: u.uid,
-        authorizedUids,
-        createdAt: serverTimestamp(),
-      });
-    }
-
-    const notifs = [
-      { id: 'demo_n1', targetRole: 'ALL', eventId: evIds[2], type: 'HIGH_SEVERITY_COMPLAINT', title: 'Critical Packaging Complaint — Ratnadeep Kondapur', message: 'FB-2026-105 reported pouch seal leakage on Buffalo Milk (500ml).', severity: 'critical' },
-      { id: 'demo_n2', targetRole: 'Leadership Team', eventId: evIds[4], type: 'EVENT_ACTIVE', title: 'Current Week Activation Live — My Home Bhooja', message: 'App installs, recharges, and farm visit coupons are actively logging today.', severity: 'success' },
-    ];
-    for (const n of notifs) {
-      const { id, ...rest } = n;
-      batch2.set(doc(db, 'notifications', id), {
-        ...rest,
-        isRead: false,
-        isDemo: true,
-        createdBy: u.uid,
-        authorizedUids,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    await batch2.commit();
-    await logAuditFs(currentUser, 'SEED_DEMO_DATASET', 'system', 'demo', { eventsSeeded: 5 }, true);
-    return { alreadySeeded: false, eventsCount: 5 };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, 'demo_seed');
-  }
+export interface SeedDemoDatasetResponse {
+  alreadySeeded: boolean;
+  eventsCount: number;
+  salesCount?: number;
+  feedbackCount?: number;
+  trialsCount?: number;
+  couponsCount?: number;
+  rechargesCount?: number;
+  leadsCount?: number;
+  competitorsCount?: number;
+  attendanceCount?: number;
+  travelTripsCount?: number;
+  reportsCount?: number;
 }
 
-export async function clearDemoDatasetFs() {
+export const DEMO_BOOTSTRAP_VERSION = 'v2_full_1m';
+
+let seedDemoInFlight: Promise<SeedDemoDatasetResponse> | null = null;
+
+export async function seedDemoDatasetFs(
+  currentUser: DbUser,
+  options?: { forceReplace?: boolean }
+): Promise<SeedDemoDatasetResponse> {
+  if (!isUserFullTimerOrLeader(currentUser)) {
+    throw new Error('Only Marketing Executives, Team Leaders, or Leadership can load mock datasets.');
+  }
+
+  if (seedDemoInFlight) {
+    return seedDemoInFlight;
+  }
+
+  const runSeed = async (): Promise<SeedDemoDatasetResponse> => {
+    const existingEvents = await queryScoped<any>('events');
+    const existingDemoEvents = existingEvents.filter((e) => e.isDemo === true);
+    if (existingDemoEvents.length >= 11 && !options?.forceReplace) {
+      const bootSnap = await getDoc(doc(db, 'settings', 'demo_bootstrap')).catch(() => null);
+      const bootData = bootSnap?.exists() ? bootSnap.data() : null;
+      if (bootData?.initialized === true && bootData?.version === DEMO_BOOTSTRAP_VERSION) {
+        return { alreadySeeded: true, eventsCount: existingDemoEvents.length };
+      }
+    }
+
+    // Always clean up any partial, legacy, or previously seeded demo records before writing fresh records
+    await clearDemoDatasetFs({ keepBootstrapState: true });
+
+    const u = requireCurrentUser();
+    const authorizedUids = await getTeamAuthorizedUids(u.uid);
+
+    try {
+      const stats = await writeOneMonthDemoDataset({
+        uid: u.uid,
+        currentUser,
+        authorizedUids,
+      });
+      await setDoc(doc(db, 'settings', 'demo_bootstrap'), {
+        initialized: true,
+        version: DEMO_BOOTSTRAP_VERSION,
+        clearedByUser: false,
+        seededBy: u.uid,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+      await logAuditFs(currentUser, 'SEED_ONE_MONTH_DEMO_DATASET', 'system', 'demo', { ...stats }, true);
+      return { alreadySeeded: false, ...stats };
+    } catch (error) {
+      const stepPath = String((error as any)?.batchStep || 'demo_seed');
+      handleFirestoreError(error, OperationType.WRITE, stepPath);
+    }
+  };
+
+  seedDemoInFlight = runSeed().finally(() => {
+    seedDemoInFlight = null;
+  });
+  return seedDemoInFlight;
+}
+
+export async function clearDemoDatasetFs(options?: { keepBootstrapState?: boolean }) {
   const collections = [
     'travel_trips',
     'email_logs',
@@ -5793,22 +6011,25 @@ export async function clearDemoDatasetFs() {
     'sales_records',
     'customer_feedback',
     'event_media',
+    'btl_recces',
     'events',
   ];
 
   for (const colName of collections) {
-    const rows = await queryScoped<any>(colName);
+    const rows = await queryScoped<any>(colName).catch(() => []);
     for (const r of rows.filter((x) => x.isDemo === true)) {
       try {
         if (colName === 'events') {
           const [tms, prods, atts] = await Promise.all([
-            getDocs(collection(db, 'events', r.id, 'team_members')),
-            getDocs(collection(db, 'events', r.id, 'products')),
-            getDocs(collection(db, 'events', r.id, 'attendance')),
+            getDocs(collection(db, 'events', r.id, 'team_members')).catch(() => ({ docs: [] as any[] })),
+            getDocs(collection(db, 'events', r.id, 'products')).catch(() => ({ docs: [] as any[] })),
+            getDocs(collection(db, 'events', r.id, 'attendance')).catch(() => ({ docs: [] as any[] })),
           ]);
-          for (const d of tms.docs) await deleteDoc(d.ref);
-          for (const d of prods.docs) await deleteDoc(d.ref);
-          for (const d of atts.docs) await deleteDoc(d.ref);
+          for (const d of tms.docs) await deleteDoc(d.ref).catch(() => {});
+          for (const d of prods.docs) await deleteDoc(d.ref).catch(() => {});
+          for (const d of atts.docs) await deleteDoc(d.ref).catch(() => {});
+        } else if (colName === 'btl_recces') {
+          await deleteDoc(doc(db, 'btl_recces', r.id, 'restricted_payment', 'bank_details')).catch(() => {});
         } else if (PRIVATE_CONTACT_COLLECTIONS.has(colName)) {
           await deleteDoc(doc(db, colName, r.id, 'private', 'contact')).catch(() => {});
         }
@@ -5817,6 +6038,76 @@ export async function clearDemoDatasetFs() {
         console.warn(`Failed deleting demo doc ${colName}/${r.id}:`, err);
       }
     }
+  }
+
+  // Also sweep any orphaned subcollections left by earlier deterministic IDs (legacy v1/v2 runs)
+  const legacyEventIds = Array.from({ length: 15 }, (_, i) => `demo_ev_${i + 1}`);
+  await Promise.all(
+    legacyEventIds.map(async (evId) => {
+      const [tms, prods, atts] = await Promise.all([
+        getDocs(collection(db, 'events', evId, 'team_members')).catch(() => ({ docs: [] as any[] })),
+        getDocs(collection(db, 'events', evId, 'products')).catch(() => ({ docs: [] as any[] })),
+        getDocs(collection(db, 'events', evId, 'attendance')).catch(() => ({ docs: [] as any[] })),
+      ]);
+      for (const d of tms.docs) await deleteDoc(d.ref).catch(() => {});
+      for (const d of prods.docs) await deleteDoc(d.ref).catch(() => {});
+      for (const d of atts.docs) await deleteDoc(d.ref).catch(() => {});
+      await deleteDoc(doc(db, 'events', evId)).catch(() => {});
+    })
+  ).catch(() => {});
+
+  const legacyPrivateGroups: { col: string; prefix: string; max: number }[] = [
+    { col: 'customer_feedback', prefix: 'demo_fb_', max: 30 },
+    { col: 'farm_visit_coupons', prefix: 'demo_cpn_', max: 20 },
+    { col: 'app_recharges', prefix: 'demo_rch_', max: 20 },
+    { col: 'leads', prefix: 'demo_l', max: 20 },
+  ];
+  await Promise.all(
+    legacyPrivateGroups.flatMap(({ col, prefix, max }) =>
+      Array.from({ length: max }, (_, i) =>
+        deleteDoc(doc(db, col, `${prefix}${i + 1}`, 'private', 'contact')).catch(() => {})
+      )
+    )
+  ).catch(() => {});
+
+  if (!options?.keepBootstrapState) {
+    const u = auth.currentUser;
+    if (u) {
+      await setDoc(doc(db, 'settings', 'demo_bootstrap'), {
+        initialized: false,
+        version: DEMO_BOOTSTRAP_VERSION,
+        clearedByUser: true,
+        seededBy: u.uid,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+  }
+}
+
+export async function ensureOneMonthDemoBootstrapFs(
+  currentUser: DbUser
+): Promise<{ seeded: boolean; eventsCount?: number }> {
+  if (!isUserFullTimerOrLeader(currentUser)) {
+    return { seeded: false };
+  }
+  requireCurrentUser();
+  const sentinelRef = doc(db, 'settings', 'demo_bootstrap');
+  try {
+    const snap = await getDoc(sentinelRef);
+    if (snap.exists()) {
+      const d = snap.data() || {};
+      if (d.clearedByUser === true) {
+        return { seeded: false };
+      }
+      if (d.version === DEMO_BOOTSTRAP_VERSION && d.initialized === true) {
+        return { seeded: false };
+      }
+    }
+    const res = await seedDemoDatasetFs(currentUser, { forceReplace: true });
+    return { seeded: !res.alreadySeeded, eventsCount: res.eventsCount };
+  } catch (err) {
+    console.warn('Auto 1-month demo bootstrap skipped:', err);
+    return { seeded: false };
   }
 }
 
@@ -6142,14 +6433,14 @@ export async function listTeamProductivityDataFs(currentUser: DbUser): Promise<T
         };
       }),
       leads: liveLeads.map((l) => {
-        const actorUid = l.createdBy || null;
+        const actorUid = l.recordedBy || l.createdBy || null;
         const createdIso = toIso(l.createdAt);
         return {
           ...l,
           actorUid,
-          actorName: (actorUid ? uidToMember.get(actorUid)?.name : null) || null,
-          hasExplicitActorName: false,
-          activityDate: resolveDemoOrIsoDate(null, createdIso, l.eventId, l.isDemo),
+          actorName: l.recordedByName || (actorUid ? uidToMember.get(actorUid)?.name : null) || null,
+          hasExplicitActorName: Boolean(l.recordedByName),
+          activityDate: resolveDemoOrIsoDate(l.leadDate, createdIso, l.eventId, l.isDemo),
           eventName: evMap.get(l.eventId)?.name || '',
           createdAt: createdIso,
         };
@@ -6627,6 +6918,77 @@ export async function fetchLocalUploadFilesFs(): Promise<{
   return await apiFetch<{ files: LocalUploadFileInfo[]; totalBytes: number }>('/api/drive/local-files');
 }
 
+export async function syncEventDataToDriveFs(
+  eventId: string,
+  currentUser: DbUser,
+  options?: { silent?: boolean; promptAuth?: boolean }
+): Promise<{
+  synced: boolean;
+  ownerEmail?: string;
+  eventFolderLink?: string;
+  dataFolderLink?: string;
+  xlsxLink?: string;
+  jsonLink?: string;
+} | null> {
+  let token = getGoogleWorkspaceAccessToken();
+  if (!token && options?.promptAuth) {
+    token = await ensureGoogleDriveAccessToken();
+  }
+  if (!token) {
+    if (options?.silent) return null;
+    throw new Error('Google Drive authorization was cancelled or blocked. Check OAuth Test Users or reconnect Google Drive.');
+  }
+
+  const bundle = await getEventBundleFs(eventId, currentUser);
+  if (!bundle) {
+    if (options?.silent) return null;
+    throw new Error('Event not found.');
+  }
+
+  try {
+    const res = await apiFetch<{
+      ownerEmail?: string;
+      eventFolderLink?: string;
+      dataFolderLink?: string;
+      xlsxFile?: { webViewLink?: string };
+      jsonFile?: { webViewLink?: string };
+    }>('/api/drive/sync-event-data', {
+      method: 'POST',
+      body: JSON.stringify({
+        snapshot: {
+          exportedAt: new Date().toISOString(),
+          exportedByEmail: currentUser.email,
+          exportedByName: currentUser.name,
+          event: bundle.event,
+          attendance: bundle.attendance,
+          sales: bundle.sales,
+          feedback: bundle.feedback,
+          leads: bundle.leads,
+          coupons: bundle.coupons,
+          recharges: bundle.recharges,
+          trials: bundle.trials,
+          competitors: bundle.competitors,
+          travelTrips: bundle.travelTrips,
+          media: bundle.media,
+          reports: bundle.reports,
+        },
+      }),
+    });
+
+    return {
+      synced: true,
+      ownerEmail: res.ownerEmail,
+      eventFolderLink: res.eventFolderLink,
+      dataFolderLink: res.dataFolderLink,
+      xlsxLink: res.xlsxFile?.webViewLink,
+      jsonLink: res.jsonFile?.webViewLink,
+    };
+  } catch (err) {
+    if (options?.silent) return null;
+    throw err;
+  }
+}
+
 export async function syncPhotosToGoogleDriveFs(
   currentUser: DbUser,
   mediaItems: MediaItem[],
@@ -6976,5 +7338,808 @@ export async function shareGoogleDriveBtlFolderFs(
   });
   return res;
 }
+
+// ---------------- LEADERSHIP COMMAND CENTER, KPR TARGETS & BUDGET ----------------
+
+export const DEFAULT_LEADERSHIP_BUDGET: LeadershipBudgetConfig = {
+  allocatedBudgetInr: 250000,
+  sampleUnitCostInr: 25,
+  periodLabel: 'Monthly BTL Allocation',
+};
+
+export const DEFAULT_LEADERSHIP_KPR_SPECS: Omit<LeadershipKprTarget, 'createdBy' | 'updatedBy' | 'createdAt' | 'updatedAt'>[] = [
+  {
+    id: 'kpr_new_subscribers',
+    objective: 'New Paid Subscribers & App Recharges',
+    metricKey: 'new_subscribers',
+    ownerName: 'Growth & App Team',
+    period: 'Monthly',
+    targetValue: 180,
+    weightPct: 35,
+    unit: 'subscribers',
+    recommendedAction: 'Prioritize gated community activations with live app recharge onboarding at stalls.',
+  },
+  {
+    id: 'kpr_events_executed',
+    objective: 'BTL Activations Executed',
+    metricKey: 'events_executed',
+    ownerName: 'Field Ops Leaders',
+    period: 'Monthly',
+    targetValue: 16,
+    weightPct: 25,
+    unit: 'events',
+    recommendedAction: 'Keep Fri–Sun weekend activation cadence at 4+ events per week.',
+  },
+  {
+    id: 'kpr_societies_covered',
+    objective: 'Unique Localities & Societies Covered',
+    metricKey: 'societies_covered',
+    ownerName: 'Recce & Expansion Team',
+    period: 'Monthly',
+    targetValue: 14,
+    weightPct: 20,
+    unit: 'societies',
+    recommendedAction: 'Convert approved community recces in high-occupancy clusters first.',
+  },
+  {
+    id: 'kpr_cost_per_lead',
+    objective: 'Cost Per Lead Ceiling (Lower is Better)',
+    metricKey: 'cost_per_lead',
+    ownerName: 'BTL Capital Efficiency',
+    period: 'Monthly',
+    targetValue: 350,
+    weightPct: 20,
+    unit: 'INR',
+    recommendedAction: 'Reallocate budget away from low-footfall stalls with CPC > ₹750.',
+  },
+];
+
+export interface LeadershipCommandDataset {
+  events: BtlEvent[];
+  sales: SalesRecord[];
+  trials: any[];
+  leads: any[];
+  feedback: FeedbackItem[];
+  coupons: FarmVisitCouponItem[];
+  recharges: AppRechargeItem[];
+  competitors: CompetitorItem[];
+  media: MediaItem[];
+  travelTrips: TravelTripItem[];
+  attendance: (EventAttendanceItem & { eventName?: string; eventCode?: string })[];
+  recces: any[];
+  teamDirectory: { uid: string; name: string; roleName: UserRole; memberTier: MemberTier; region: string; isActive: boolean }[];
+  kprTargets: LeadershipKprTarget[];
+  budgetConfig: LeadershipBudgetConfig;
+  teamTargets: TeamTargetsConfig;
+}
+
+export async function getTeamTargetsConfigFs(): Promise<TeamTargetsConfig> {
+  requireCurrentUser();
+  try {
+    const snap = await getDoc(doc(db, 'settings', 'team_targets'));
+    if (!snap.exists()) return normalizeTeamTargetsConfig(DEFAULT_TEAM_TARGETS);
+    const d = snap.data() as any;
+    return normalizeTeamTargetsConfig({
+      ...d,
+      updatedAt: d.updatedAt ? toIso(d.updatedAt) : undefined,
+    });
+  } catch {
+    return normalizeTeamTargetsConfig(DEFAULT_TEAM_TARGETS);
+  }
+}
+
+export async function saveTeamTargetsConfigFs(
+  currentUser: DbUser,
+  config: Omit<TeamTargetsConfig, 'updatedBy' | 'updatedByName' | 'updatedAt'>
+): Promise<TeamTargetsConfig> {
+  const u = requireCurrentUser();
+  if (!isUserLeadership(currentUser)) {
+    throw new Error('Only Leadership can update and apply global team targets.');
+  }
+  const ref = doc(db, 'settings', 'team_targets');
+  const activeCadence: TargetCadence = ['Per Event', 'Weekly', 'Monthly', 'Overall Month'].includes(
+    config.activeCadence
+  )
+    ? config.activeCadence
+    : 'Weekly';
+  const payload = {
+    activeCadence,
+    applyToInterns: config.applyToInterns !== false,
+    applyToExecutives: config.applyToExecutives !== false,
+    perEvent: sanitizeTargetMetricSet(config.perEvent, DEFAULT_TEAM_TARGETS.perEvent),
+    weekly: sanitizeTargetMetricSet(config.weekly, DEFAULT_TEAM_TARGETS.weekly),
+    monthly: sanitizeTargetMetricSet(config.monthly, DEFAULT_TEAM_TARGETS.monthly),
+    overallMonth: sanitizeTargetMetricSet(config.overallMonth, DEFAULT_TEAM_TARGETS.overallMonth),
+    notes: trunc(config.notes || '', 400),
+    updatedBy: u.uid,
+    updatedByName: trunc(currentUser.name || currentUser.email || 'Leadership', 120) || 'Leadership',
+    updatedAt: serverTimestamp(),
+  };
+  try {
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      await updateDoc(ref, payload);
+    } else {
+      await setDoc(ref, payload);
+    }
+    await logAuditFs(currentUser, 'UPDATE_TEAM_TARGETS', 'settings', 'team_targets', {
+      activeCadence: payload.activeCadence,
+      applyToInterns: payload.applyToInterns,
+      applyToExecutives: payload.applyToExecutives,
+    });
+    return {
+      ...payload,
+      updatedAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'settings/team_targets');
+  }
+}
+
+export async function getLeadershipBudgetConfigFs(): Promise<LeadershipBudgetConfig> {
+  requireCurrentUser();
+  try {
+    const snap = await getDoc(doc(db, 'settings', 'leadership_budget'));
+    if (!snap.exists()) return { ...DEFAULT_LEADERSHIP_BUDGET };
+    const d = snap.data() as any;
+    return {
+      allocatedBudgetInr: Math.max(0, Number(d.allocatedBudgetInr ?? DEFAULT_LEADERSHIP_BUDGET.allocatedBudgetInr)),
+      sampleUnitCostInr: Math.max(0, Number(d.sampleUnitCostInr ?? DEFAULT_LEADERSHIP_BUDGET.sampleUnitCostInr)),
+      periodLabel: String(d.periodLabel || DEFAULT_LEADERSHIP_BUDGET.periodLabel),
+      updatedBy: d.updatedBy ? String(d.updatedBy) : undefined,
+      updatedAt: d.updatedAt ? toIso(d.updatedAt) : undefined,
+    };
+  } catch {
+    return { ...DEFAULT_LEADERSHIP_BUDGET };
+  }
+}
+
+export async function saveLeadershipBudgetConfigFs(
+  currentUser: DbUser,
+  config: Pick<LeadershipBudgetConfig, 'allocatedBudgetInr' | 'sampleUnitCostInr' | 'periodLabel'>
+): Promise<LeadershipBudgetConfig> {
+  const u = requireCurrentUser();
+  const ref = doc(db, 'settings', 'leadership_budget');
+  const payload = {
+    allocatedBudgetInr: Math.max(0, Math.min(100000000, Math.round(Number(config.allocatedBudgetInr) || 0))),
+    sampleUnitCostInr: Math.max(0, Math.min(10000, Math.round(Number(config.sampleUnitCostInr) || 0))),
+    periodLabel: trunc(config.periodLabel || 'Monthly BTL Allocation', 80),
+    updatedBy: u.uid,
+    updatedAt: serverTimestamp(),
+  };
+  try {
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      await updateDoc(ref, payload);
+    } else {
+      await setDoc(ref, payload);
+    }
+    await logAuditFs(currentUser, 'UPDATE_LEADERSHIP_BUDGET', 'settings', 'leadership_budget', {
+      allocatedBudgetInr: payload.allocatedBudgetInr,
+      sampleUnitCostInr: payload.sampleUnitCostInr,
+    });
+    return {
+      allocatedBudgetInr: payload.allocatedBudgetInr,
+      sampleUnitCostInr: payload.sampleUnitCostInr,
+      periodLabel: payload.periodLabel,
+      updatedBy: u.uid,
+      updatedAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'settings/leadership_budget');
+  }
+}
+
+export async function listLeadershipKprTargetsFs(): Promise<LeadershipKprTarget[]> {
+  requireCurrentUser();
+  try {
+    const snap = await getDocs(collection(db, 'kpr_targets'));
+    if (snap.empty) {
+      return DEFAULT_LEADERSHIP_KPR_SPECS.map((k) => ({ ...k }));
+    }
+    return snap.docs.map((d) => {
+      const raw = d.data() as any;
+      return {
+        id: d.id,
+        objective: String(raw.objective || ''),
+        metricKey: (raw.metricKey as KprMetricKey) || 'custom',
+        ownerName: String(raw.ownerName || 'BTL Team'),
+        period: (raw.period as 'Weekly' | 'Monthly' | 'Quarterly') || 'Monthly',
+        targetValue: Number(raw.targetValue || 0),
+        weightPct: Number(raw.weightPct || 0),
+        unit: String(raw.unit || 'units'),
+        recommendedAction: String(raw.recommendedAction || ''),
+        createdBy: raw.createdBy ? String(raw.createdBy) : undefined,
+        updatedBy: raw.updatedBy ? String(raw.updatedBy) : undefined,
+        createdAt: raw.createdAt ? toIso(raw.createdAt) : undefined,
+        updatedAt: raw.updatedAt ? toIso(raw.updatedAt) : undefined,
+      };
+    });
+  } catch {
+    return DEFAULT_LEADERSHIP_KPR_SPECS.map((k) => ({ ...k }));
+  }
+}
+
+export async function upsertLeadershipKprTargetFs(
+  currentUser: DbUser,
+  target: LeadershipKprTarget
+): Promise<LeadershipKprTarget> {
+  const u = requireCurrentUser();
+  const safeId = trunc(target.id || makeId('kpr'), 128).replace(/[^a-zA-Z0-9_-]/g, '_');
+  const ref = doc(db, 'kpr_targets', safeId);
+  try {
+    const existing = await getDoc(ref);
+    const baseFields = {
+      objective: trunc(target.objective, 160),
+      metricKey: target.metricKey,
+      ownerName: trunc(target.ownerName, 120),
+      period: target.period,
+      targetValue: Math.max(0, Math.min(100000000, Number(target.targetValue) || 0)),
+      weightPct: Math.max(0, Math.min(100, Number(target.weightPct) || 0)),
+      unit: trunc(target.unit || 'units', 40),
+      recommendedAction: trunc(target.recommendedAction || '', 500),
+      updatedBy: u.uid,
+      updatedAt: serverTimestamp(),
+    };
+    if (existing.exists()) {
+      await updateDoc(ref, baseFields);
+    } else {
+      await setDoc(ref, {
+        ...baseFields,
+        createdBy: u.uid,
+        createdAt: serverTimestamp(),
+      });
+    }
+    await logAuditFs(currentUser, 'UPSERT_KPR_TARGET', 'kpr_target', safeId, {
+      objective: baseFields.objective,
+      targetValue: baseFields.targetValue,
+    });
+    return {
+      ...target,
+      id: safeId,
+      objective: baseFields.objective,
+      ownerName: baseFields.ownerName,
+      targetValue: baseFields.targetValue,
+      weightPct: baseFields.weightPct,
+      unit: baseFields.unit,
+      recommendedAction: baseFields.recommendedAction,
+      updatedBy: u.uid,
+      updatedAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `kpr_targets/${safeId}`);
+  }
+}
+
+export async function getLeadershipCommandDataFs(): Promise<LeadershipCommandDataset> {
+  requireCurrentUser();
+  try {
+    const [
+      eventsRaw,
+      salesRaw,
+      trialsRaw,
+      leadsRaw,
+      feedbackRaw,
+      couponsRaw,
+      rechargesRaw,
+      competitorsRaw,
+      mediaRaw,
+      travelTripsRaw,
+      reccesSnap,
+      dirSnap,
+      kprTargets,
+      budgetConfig,
+      teamTargets,
+    ] = await Promise.all([
+      queryScoped<any>('events'),
+      queryScoped<any>('sales_records'),
+      queryScoped<any>('product_trials'),
+      queryScoped<any>('leads'),
+      queryScoped<any>('customer_feedback'),
+      queryScoped<any>('farm_visit_coupons'),
+      queryScoped<any>('app_recharges'),
+      queryScoped<any>('competitor_observations'),
+      queryScoped<any>('event_media'),
+      queryScoped<any>('travel_trips'),
+      getDocs(collection(db, 'btl_recces')).catch(() => ({ docs: [] as any[] })),
+      getDocs(query(collection(db, 'team_directory'), where('isActive', '==', true))).catch(() => ({ docs: [] as any[] })),
+      listLeadershipKprTargetsFs(),
+      getLeadershipBudgetConfigFs(),
+      getTeamTargetsConfigFs(),
+    ]);
+
+    const baseEvents: BtlEvent[] = eventsRaw
+      .map((e) => ({ ...e, createdAt: toIso(e.createdAt) } as BtlEvent))
+      .sort((a, b) => String(b.eventDate || '').localeCompare(String(a.eventDate || '')));
+
+    const liveEventIds = new Set(baseEvents.map((e) => e.id));
+    const evMap = new Map<string, BtlEvent>(baseEvents.map((e) => [e.id, e]));
+    const hasLiveEvent = (r: any) => Boolean(r?.eventId && liveEventIds.has(r.eventId));
+
+    const sales: SalesRecord[] = salesRaw.filter(hasLiveEvent).map((s) => ({
+      ...s,
+      eventName: evMap.get(s.eventId)?.name || '',
+      eventCategory: evMap.get(s.eventId)?.category || '',
+      createdAt: toIso(s.createdAt),
+    }));
+    const trials = trialsRaw.filter(hasLiveEvent).map((t) => ({ ...t, createdAt: toIso(t.createdAt) }));
+    const leads = leadsRaw.filter(hasLiveEvent).map((l) => ({ ...l, createdAt: toIso(l.createdAt) }));
+    const feedback: FeedbackItem[] = feedbackRaw.filter(hasLiveEvent).map((f) => ({
+      ...f,
+      eventName: evMap.get(f.eventId)?.name || '',
+      eventCode: evMap.get(f.eventId)?.eventCode || '',
+      createdAt: toIso(f.createdAt),
+    }));
+    const coupons: FarmVisitCouponItem[] = couponsRaw.filter(hasLiveEvent).map((c) => ({
+      ...c,
+      eventName: evMap.get(c.eventId)?.name || '',
+      eventCode: evMap.get(c.eventId)?.eventCode || '',
+      createdAt: toIso(c.createdAt),
+    }));
+    const recharges: AppRechargeItem[] = rechargesRaw.filter(hasLiveEvent).map((r) => ({
+      ...r,
+      eventName: evMap.get(r.eventId)?.name || '',
+      eventCode: evMap.get(r.eventId)?.eventCode || '',
+      createdAt: toIso(r.createdAt),
+    }));
+    const competitors: CompetitorItem[] = competitorsRaw.filter(hasLiveEvent).map((c) => ({
+      ...c,
+      eventName: evMap.get(c.eventId)?.name || '',
+      eventCode: evMap.get(c.eventId)?.eventCode || '',
+      createdAt: toIso(c.createdAt),
+    }));
+    const media: MediaItem[] = mediaRaw.filter(hasLiveEvent).map((m) => ({
+      ...m,
+      eventName: evMap.get(m.eventId)?.name || '',
+      eventCode: evMap.get(m.eventId)?.eventCode || '',
+      uploadedAt: toIso(m.uploadedAt),
+    }));
+    const travelTrips: TravelTripItem[] = travelTripsRaw.filter(hasLiveEvent).map((t) => ({
+      ...t,
+      startedAtIso: t.startedAtIso || toIso(t.startedAt),
+      endedAtIso: t.endedAtIso || null,
+      trackedDistanceKm: Number(t.trackedDistanceKm || 0),
+      allowanceAmountInr: Number(t.allowanceAmountInr || 0),
+    }));
+
+    const footfallSources = { feedback, sales, recharges, coupons, leads, trials };
+    const events: BtlEvent[] = baseEvents.map((e) => ({
+      ...e,
+      actualFootfall: computeEventEffectiveFootfall(e, footfallSources),
+      samplesDistributed: computeEventEffectiveSamples(e, sales),
+      eventExpenses: resolveEventDirectSpend(e),
+    }));
+
+    // Fetch per-event attendance in parallel (capped cleanly at 50 recent events)
+    const attSnaps = await Promise.all(
+      events.slice(0, 50).map(async (ev) => {
+        const snap = await getDocs(collection(db, 'events', ev.id, 'attendance')).catch(() => ({
+          docs: [] as any[],
+        }));
+        return snap.docs.map((d) => {
+          const raw = d.data() as any;
+          return {
+            id: d.id,
+            eventId: ev.id,
+            eventName: ev.name,
+            eventCode: ev.eventCode,
+            ...raw,
+            createdAt: toIso(raw.createdAt),
+            updatedAt: toIso(raw.updatedAt),
+          };
+        });
+      })
+    );
+    const attendance = attSnaps.flat();
+
+    const recces = reccesSnap.docs.map((d) => {
+      const raw = d.data() as any;
+      return {
+        id: d.id,
+        ...raw,
+        createdAt: toIso(raw.createdAt),
+        updatedAt: toIso(raw.updatedAt),
+      };
+    });
+
+    const teamDirectory = dirSnap.docs.map((d) => {
+      const raw = d.data() as any;
+      const roleName = (raw.roleName as UserRole) || 'Team Member';
+      return {
+        uid: String(raw.uid || d.id),
+        name: String(raw.name || 'Team Member'),
+        roleName,
+        memberTier:
+          (raw.memberTier as MemberTier) ||
+          (roleName === 'Leadership Team' || roleName === 'Team Leader' ? 'Full-Timer' : 'Intern'),
+        region: String(raw.region || 'Hyderabad'),
+        isActive: raw.isActive !== false,
+      };
+    });
+
+    return {
+      events,
+      sales,
+      trials,
+      leads,
+      feedback,
+      coupons,
+      recharges,
+      competitors,
+      media,
+      travelTrips,
+      attendance,
+      recces,
+      teamDirectory,
+      kprTargets,
+      budgetConfig,
+      teamTargets,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'events');
+  }
+}
+
+export function subscribeLeadershipCommandDataFs(
+  onData: (dataset: LeadershipCommandDataset) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const u = requireCurrentUser();
+  const canReadAllTeamDocs = isBootstrapUser(u) || cachedUserIsFullTimer;
+
+  let disposed = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let inFlight = false;
+  let queued = false;
+
+  const triggerSync = async (immediate = false) => {
+    if (disposed) return;
+    if (!immediate) {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        void triggerSync(true);
+      }, 250);
+      return;
+    }
+    if (inFlight) {
+      queued = true;
+      return;
+    }
+    inFlight = true;
+    try {
+      const data = await getLeadershipCommandDataFs();
+      if (!disposed) onData(data);
+    } catch (err: any) {
+      if (!disposed && onError) {
+        onError(err instanceof Error ? err : new Error(String(err?.message || 'Leadership live sync failed')));
+      }
+    } finally {
+      inFlight = false;
+      if (queued && !disposed) {
+        queued = false;
+        void triggerSync(true);
+      }
+    }
+  };
+
+  void triggerSync(true);
+
+  const unsubs: (() => void)[] = [];
+  const watchedCols = [
+    'events',
+    'sales_records',
+    'product_trials',
+    'leads',
+    'customer_feedback',
+    'farm_visit_coupons',
+    'app_recharges',
+    'competitor_observations',
+    'event_media',
+    'travel_trips',
+  ] as const;
+
+  let initialSnapshots = 0;
+  const totalExpectedInitial = watchedCols.length;
+
+  const scheduleFromSnap = () => {
+    initialSnapshots += 1;
+    if (initialSnapshots <= totalExpectedInitial) return;
+    void triggerSync(false);
+  };
+
+  for (const colName of watchedCols) {
+    const readFull = canReadAllTeamDocs || (colName === 'events' && cachedUserIsActive);
+    if (readFull) {
+      unsubs.push(
+        onSnapshot(
+          collection(db, colName),
+          () => scheduleFromSnap(),
+          () => {
+            // Keep existing live stream healthy if an optional sub-listener fails
+          }
+        )
+      );
+    } else {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, colName), where('authorizedUids', 'array-contains', u.uid)),
+          () => void triggerSync(false),
+          () => {}
+        )
+      );
+    }
+  }
+
+  for (const metaCol of ['btl_recces', 'kpr_targets'] as const) {
+    unsubs.push(
+      onSnapshot(
+        collection(db, metaCol),
+        () => void triggerSync(false),
+        () => {}
+      )
+    );
+  }
+
+  unsubs.push(
+    onSnapshot(
+      doc(db, 'settings', 'leadership_budget'),
+      () => void triggerSync(false),
+      () => {}
+    )
+  );
+
+  unsubs.push(
+    onSnapshot(
+      doc(db, 'settings', 'team_targets'),
+      () => void triggerSync(false),
+      () => {}
+    )
+  );
+
+  return () => {
+    disposed = true;
+    if (timer) clearTimeout(timer);
+    unsubs.forEach((fn) => fn());
+  };
+}
+
+export const DEFAULT_MARKET_RADAR_BRANDS: string[] = [
+  'Akshayakalpa Organic',
+  'Amul',
+  'Country Delight',
+  'Heritage Foods',
+  'Milky Mist',
+  'Provilac',
+  'Dodla Dairy',
+];
+
+const MARKET_RADAR_DOC_PATH = 'market_radar_feeds';
+const MARKET_RADAR_DOC_ID = 'global_dairy_radar';
+
+export interface IncomingMarketRadarScanPayload {
+  modelVersion?: string;
+  scannedAt: string;
+  marketSummary: string;
+  rssHeadlineCount?: number;
+  searchQueries?: string[];
+  brandStrategies: MarketRadarBrandInsight[];
+  trendPulse: MarketRadarTrend[];
+  webSources: MarketRadarWebSource[];
+  updates: MarketRadarUpdateItem[];
+}
+
+function createEmptyMarketRadarSnapshot(trackedBrands?: string[]): MarketRadarFeedSnapshot {
+  return {
+    trackedBrands:
+      trackedBrands && trackedBrands.length > 0 ? trackedBrands.slice(0, 15) : [...DEFAULT_MARKET_RADAR_BRANDS],
+    lastScannedAt: null,
+    lastScannedBy: null,
+    modelVersion: undefined,
+    marketSummary: '',
+    scanCount: 0,
+    rssHeadlineCount: 0,
+    searchQueries: [],
+    brandStrategies: [],
+    trendPulse: [],
+    webSources: [],
+    updates: [],
+  };
+}
+
+export async function getMarketRadarFeedFs(): Promise<MarketRadarFeedSnapshot> {
+  requireCurrentUser();
+  const ref = doc(db, MARKET_RADAR_DOC_PATH, MARKET_RADAR_DOC_ID);
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      return createEmptyMarketRadarSnapshot();
+    }
+    const d = snap.data() as Record<string, any>;
+    const trackedBrands =
+      Array.isArray(d.trackedBrands) && d.trackedBrands.length > 0
+        ? d.trackedBrands.map((b: unknown) => trunc(b, 80)).filter(Boolean).slice(0, 15)
+        : [...DEFAULT_MARKET_RADAR_BRANDS];
+
+    return {
+      trackedBrands,
+      lastScannedAt: d.lastScannedAt ? String(d.lastScannedAt) : null,
+      lastScannedBy: d.lastScannedBy ? String(d.lastScannedBy) : null,
+      modelVersion: d.modelVersion ? String(d.modelVersion) : undefined,
+      marketSummary: String(d.marketSummary || ''),
+      scanCount: Number(d.scanCount || 0),
+      rssHeadlineCount: Number(d.rssHeadlineCount || 0),
+      searchQueries: Array.isArray(d.searchQueries)
+        ? d.searchQueries.map((q: unknown) => trunc(q, 140)).filter(Boolean).slice(0, 12)
+        : [],
+      brandStrategies: Array.isArray(d.brandStrategies) ? d.brandStrategies : [],
+      trendPulse: Array.isArray(d.trendPulse) ? d.trendPulse : [],
+      webSources: Array.isArray(d.webSources) ? d.webSources : [],
+      updates: Array.isArray(d.updates) ? d.updates : [],
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `${MARKET_RADAR_DOC_PATH}/${MARKET_RADAR_DOC_ID}`);
+    return createEmptyMarketRadarSnapshot();
+  }
+}
+
+export async function updateTrackedRadarBrandsFs(
+  currentUser: DbUser,
+  brands: string[]
+): Promise<string[]> {
+  requireCurrentUser();
+  const cleanBrands = Array.from(
+    new Set(brands.map((b) => trunc(b, 80).trim()).filter(Boolean))
+  ).slice(0, 15);
+  const nextBrands = cleanBrands.length > 0 ? cleanBrands : [...DEFAULT_MARKET_RADAR_BRANDS];
+  const ref = doc(db, MARKET_RADAR_DOC_PATH, MARKET_RADAR_DOC_ID);
+  try {
+    const existing = await getMarketRadarFeedFs();
+    const nowIso = new Date().toISOString();
+    await setDoc(
+      ref,
+      {
+        trackedBrands: nextBrands,
+        lastScannedAt: existing.lastScannedAt,
+        lastScannedBy: existing.lastScannedBy || trunc(currentUser.name || currentUser.email, 120),
+        modelVersion: existing.modelVersion || null,
+        marketSummary: trunc(existing.marketSummary, 2000),
+        scanCount: Number(existing.scanCount || 0),
+        rssHeadlineCount: Number(existing.rssHeadlineCount || 0),
+        searchQueries: (existing.searchQueries || []).slice(0, 12),
+        brandStrategies: (existing.brandStrategies || []).slice(0, 12),
+        trendPulse: (existing.trendPulse || []).slice(0, 8),
+        webSources: (existing.webSources || []).slice(0, 18),
+        updates: (existing.updates || []).slice(0, 50),
+        updatedAt: nowIso,
+      },
+      { merge: true }
+    );
+    return nextBrands;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `${MARKET_RADAR_DOC_PATH}/${MARKET_RADAR_DOC_ID}`);
+    return nextBrands;
+  }
+}
+
+export async function saveMarketRadarScanFs(
+  currentUser: DbUser,
+  incoming: IncomingMarketRadarScanPayload,
+  trackedBrands?: string[]
+): Promise<MarketRadarFeedSnapshot> {
+  requireCurrentUser();
+  const existing = await getMarketRadarFeedFs();
+  const nowIso = incoming.scannedAt || new Date().toISOString();
+
+  const existingById = new Map<string, MarketRadarUpdateItem>();
+  for (const item of existing.updates) {
+    if (item && item.id) {
+      existingById.set(item.id, { ...item, isNew: false });
+    }
+  }
+
+  let newDiscoveriesCount = 0;
+  for (const rawItem of incoming.updates || []) {
+    if (!rawItem || !rawItem.id) continue;
+    const prev = existingById.get(rawItem.id);
+    if (prev) {
+      existingById.set(rawItem.id, {
+        ...prev,
+        ...rawItem,
+        title: trunc(rawItem.title, 220),
+        summary: trunc(rawItem.summary, 600),
+        marketingTakeaway: trunc(rawItem.marketingTakeaway, 320),
+        sourceTitle: trunc(rawItem.sourceTitle, 120),
+        sourceUrl: trunc(rawItem.sourceUrl, 600),
+        publishedHint: trunc(rawItem.publishedHint, 64),
+        firstSeenAt: prev.firstSeenAt || nowIso,
+        lastSeenAt: nowIso,
+        isNew: false,
+      });
+    } else {
+      newDiscoveriesCount += 1;
+      existingById.set(rawItem.id, {
+        ...rawItem,
+        title: trunc(rawItem.title, 220),
+        summary: trunc(rawItem.summary, 600),
+        marketingTakeaway: trunc(rawItem.marketingTakeaway, 320),
+        sourceTitle: trunc(rawItem.sourceTitle, 120),
+        sourceUrl: trunc(rawItem.sourceUrl, 600),
+        publishedHint: trunc(rawItem.publishedHint, 64),
+        firstSeenAt: rawItem.firstSeenAt || nowIso,
+        lastSeenAt: nowIso,
+        isNew: true,
+      });
+    }
+  }
+
+  // Sort newly discovered & most recently seen updates first, capped cleanly at 50 items
+  const mergedUpdates = Array.from(existingById.values())
+    .sort((a, b) => {
+      const aNew = a.isNew ? 1 : 0;
+      const bNew = b.isNew ? 1 : 0;
+      if (aNew !== bNew) return bNew - aNew;
+      const aLast = Date.parse(a.lastSeenAt || a.firstSeenAt || '') || 0;
+      const bLast = Date.parse(b.lastSeenAt || b.firstSeenAt || '') || 0;
+      return bLast - aLast;
+    })
+    .slice(0, 50);
+
+  const cleanBrands =
+    trackedBrands && trackedBrands.length > 0
+      ? Array.from(new Set(trackedBrands.map((b) => trunc(b, 80).trim()).filter(Boolean))).slice(0, 15)
+      : existing.trackedBrands;
+
+  const compactStrategies: MarketRadarBrandInsight[] = (incoming.brandStrategies || []).slice(0, 12).map((s) => ({
+    brand: trunc(s.brand, 80),
+    headline: trunc(s.headline, 220),
+    primaryChannels: (s.primaryChannels || []).map((c) => trunc(c, 40)).filter(Boolean).slice(0, 6),
+    activeCampaignOrMove: trunc(s.activeCampaignOrMove, 450),
+    threatOrOpportunity: trunc(s.threatOrOpportunity, 400),
+  }));
+
+  const compactTrends: MarketRadarTrend[] = (incoming.trendPulse || []).slice(0, 8).map((t) => ({
+    trendTitle: trunc(t.trendTitle, 160),
+    category: trunc(t.category, 60),
+    description: trunc(t.description, 450),
+    brandsInvolved: (t.brandsInvolved || []).map((b) => trunc(b, 60)).filter(Boolean).slice(0, 8),
+    sidsFarmAction: trunc(t.sidsFarmAction, 400),
+  }));
+
+  const compactSources: MarketRadarWebSource[] = (incoming.webSources || []).slice(0, 18).map((w) => ({
+    title: trunc(w.title, 140),
+    url: trunc(w.url, 500),
+    domain: trunc(w.domain, 100),
+  }));
+
+  const snapshot: MarketRadarFeedSnapshot = {
+    trackedBrands: cleanBrands,
+    lastScannedAt: nowIso,
+    lastScannedBy: trunc(currentUser.name || currentUser.email, 120),
+    modelVersion: incoming.modelVersion ? trunc(incoming.modelVersion, 80) : undefined,
+    marketSummary: trunc(incoming.marketSummary, 2000),
+    scanCount: Number(existing.scanCount || 0) + 1,
+    rssHeadlineCount: Number(incoming.rssHeadlineCount || 0),
+    searchQueries: (incoming.searchQueries || []).map((q) => trunc(q, 140)).filter(Boolean).slice(0, 12),
+    brandStrategies: compactStrategies,
+    trendPulse: compactTrends,
+    webSources: compactSources,
+    updates: mergedUpdates,
+  };
+
+  const ref = doc(db, MARKET_RADAR_DOC_PATH, MARKET_RADAR_DOC_ID);
+  try {
+    await setDoc(ref, {
+      ...snapshot,
+      newDiscoveriesCount,
+      updatedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `${MARKET_RADAR_DOC_PATH}/${MARKET_RADAR_DOC_ID}`);
+  }
+
+  return snapshot;
+}
+
+
 
 

@@ -15,19 +15,28 @@ import {
   formatAiError,
   generateCrossEventInsights,
   generateEventIntelligenceReport,
+  generateFounderWeeklyBrief,
+  scanDairyMarketSocialPulse,
 } from './src/services/ai.ts';
 import {
   buildEventFolderLabel,
+  buildEventPrefixedFileName,
+  buildEventWorkbookBuffer,
   buildFullBackupWorkbookBuffer,
   downloadDriveFileBuffer,
   DriveServiceError,
   ensureBtlDriveHierarchy,
+  ensureEventDriveSubfolders,
   findOrCreateDriveFolder,
   getDriveUserEmail,
+  isBillOrReceiptCategory,
   isValidDriveId,
   isValidEmailAddress,
+  moveDriveFileToFolder,
+  sanitizeFileOrFolderName,
   shareDriveItemWithEmails,
   uploadBufferToDrive,
+  upsertBufferToDrive,
 } from './src/services/drive.ts';
 import { sendLeadershipEmail } from './src/services/email.ts';
 import { generateEventReportPdfBuffer } from './src/services/pdf.ts';
@@ -62,6 +71,7 @@ function normalizeUploadedMime(mimetype: string, originalname: string): string {
   if (ext === '.gif') return 'image/gif';
   if (ext === '.heic') return 'image/heic';
   if (ext === '.heif') return 'image/heif';
+  if (ext === '.pdf') return 'application/pdf';
   if (ext === '.mp4') return 'video/mp4';
   if (ext === '.webm') return 'video/webm';
   if (ext === '.mov') return 'video/quicktime';
@@ -82,6 +92,7 @@ const upload = multer({
       'image/heif',
       'image/avif',
       'image/bmp',
+      'application/pdf',
       'video/mp4',
       'video/webm',
       'video/quicktime',
@@ -195,15 +206,14 @@ app.get('/api/maps/reverse-geocode', requireAuth, async (req: AuthRequest, res) 
 // Media upload + batched Gemini visual audit + optional automatic Google Drive transfer
 app.post('/api/media/upload', requireAuth, upload.array('files', 30), async (req: AuthRequest, res) => {
   try {
-    const { eventName, eventCode, eventCategory, venueName, category, runAiAnalysis, syncToDrive } = req.body;
+    const { eventName, eventCode, eventCategory, venueName, category, runAiAnalysis, syncToDrive, mediaSubfolder } = req.body;
     const files = req.files as Express.Multer.File[];
     if (!files || files.length === 0) {
       return res.status(400).json({ error: 'No media files uploaded.' });
     }
 
     const shouldAnalyze = runAiAnalysis === 'true' || runAiAnalysis === true;
-    const shouldSyncDrive =
-      (syncToDrive === 'true' || syncToDrive === true) && Boolean(req.googleAccessToken);
+    const shouldSyncDrive = syncToDrive !== 'false' && syncToDrive !== false && Boolean(req.googleAccessToken);
     const analysisWarnings: string[] = [];
     const driveWarnings: string[] = [];
 
@@ -211,7 +221,7 @@ app.post('/api/media/upload', requireAuth, upload.array('files', 30), async (req
       ? files
           .map((f, idx) => {
             const normalizedMime = normalizeUploadedMime(f.mimetype, f.originalname);
-            if (normalizedMime.startsWith('video/')) return null;
+            if (normalizedMime.startsWith('video/') || normalizedMime === 'application/pdf') return null;
             return {
               key: String(idx),
               imageBase64: fs.readFileSync(f.path).toString('base64'),
@@ -230,20 +240,24 @@ app.post('/api/media/upload', requireAuth, upload.array('files', 30), async (req
       ? await analyzeEventPhotosBatch(imageInputs)
       : { analysesByKey: new Map<string, any>(), errorsByKey: new Map<string, string>() };
 
-    let driveTargetFolderId: string | null = null;
+    let drivePhotosFolderId: string | null = null;
+    let driveBillsFolderId: string | null = null;
+    let driveEventFolderLink: string | null = null;
     let driveOwnerEmail: string | null = null;
+
     if (shouldSyncDrive && req.googleAccessToken) {
       try {
-        const [{ photosFolder }, email] = await Promise.all([
-          ensureBtlDriveHierarchy(req.googleAccessToken),
+        const [subfolders, email] = await Promise.all([
+          ensureEventDriveSubfolders(
+            req.googleAccessToken,
+            typeof eventCode === 'string' ? eventCode : undefined,
+            typeof eventName === 'string' ? eventName : undefined
+          ),
           getDriveUserEmail(req.googleAccessToken, req.user?.email),
         ]);
-        const folderLabel = buildEventFolderLabel(
-          typeof eventCode === 'string' ? eventCode : undefined,
-          typeof eventName === 'string' ? eventName : undefined
-        );
-        const eventFolder = await findOrCreateDriveFolder(req.googleAccessToken, folderLabel, photosFolder.id);
-        driveTargetFolderId = eventFolder.id;
+        drivePhotosFolderId = subfolders.photosFolder.id;
+        driveBillsFolderId = subfolders.billsFolder.id;
+        driveEventFolderLink = subfolders.eventFolder.webViewLink || null;
         driveOwnerEmail = email || null;
       } catch (driveErr: any) {
         driveWarnings.push(driveErr?.message || 'Google Drive folder initialization skipped.');
@@ -259,32 +273,44 @@ app.post('/api/media/upload', requireAuth, upload.array('files', 30), async (req
       const f = files[idx];
       const normalizedMime = normalizeUploadedMime(f.mimetype, f.originalname);
       const isVideo = normalizedMime.startsWith('video/');
+      const isDoc = normalizedMime === 'application/pdf';
       const key = String(idx);
-      const aiAnalysis = !isVideo ? analysesByKey.get(key) || null : null;
-      const errMsg = !isVideo ? errorsByKey.get(key) : undefined;
+      const aiAnalysis = !isVideo && !isDoc ? analysesByKey.get(key) || null : null;
+      const errMsg = !isVideo && !isDoc ? errorsByKey.get(key) : undefined;
       if (aiAnalysis) analyzedCount += 1;
       if (errMsg) {
         failedCount += 1;
         analysisWarnings.push(`${f.originalname}: ${errMsg}`);
       }
 
+      const itemCategory = String(category || (isVideo ? 'Event Video' : isDoc ? 'Payment Slip' : 'Event Photo'));
+      const isBill =
+        mediaSubfolder === 'bills' || isBillOrReceiptCategory(itemCategory, normalizedMime);
+      const targetFolderId = isBill ? driveBillsFolderId : drivePhotosFolderId;
+
       let driveFileId: string | null = null;
       let driveWebViewLink: string | null = null;
       let driveFolderId: string | null = null;
       let driveSyncedAt: string | null = null;
 
-      if (shouldSyncDrive && req.googleAccessToken && driveTargetFolderId) {
+      if (shouldSyncDrive && req.googleAccessToken && targetFolderId) {
         try {
           const buf = fs.readFileSync(f.path);
+          const driveFileName = buildEventPrefixedFileName(
+            typeof eventName === 'string' ? eventName : undefined,
+            itemCategory,
+            f.originalname || f.filename
+          );
           const driveFile = await uploadBufferToDrive(req.googleAccessToken, {
-            fileName: f.originalname || f.filename,
+            fileName: driveFileName,
             mimeType: normalizedMime || f.mimetype || 'image/jpeg',
             buffer: buf,
-            folderId: driveTargetFolderId,
-            description: `Sids Farm BTL Photo · ${eventName || 'Event'} · ${category || 'Photo'}`,
+            folderId: targetFolderId,
+            description: `Sids Farm BTL File · ${eventName || 'Event'} · ${itemCategory}`,
             appProperties: {
               eventCode: String(eventCode || '').slice(0, 64),
-              category: String(category || 'Photo').slice(0, 64),
+              eventName: String(eventName || '').slice(0, 64),
+              category: itemCategory.slice(0, 64),
             },
           });
           driveFileId = driveFile.id;
@@ -298,8 +324,8 @@ app.post('/api/media/upload', requireAuth, upload.array('files', 30), async (req
       }
 
       uploadedItems.push({
-        mediaType: isVideo ? 'video' : 'image',
-        category: String(category || (isVideo ? 'Event Video' : 'Event Photo')),
+        mediaType: isVideo ? 'video' : isDoc ? 'document' : 'image',
+        category: itemCategory,
         fileName: f.originalname,
         mimeType: normalizedMime || f.mimetype || 'image/jpeg',
         fileUrl: `/uploads/${f.filename}`,
@@ -318,6 +344,7 @@ app.post('/api/media/upload', requireAuth, upload.array('files', 30), async (req
       analyzedCount,
       failedCount,
       driveSyncedCount,
+      driveEventFolderLink,
       driveWarnings,
       analysisWarnings,
     });
@@ -581,7 +608,7 @@ app.post('/api/ai/event-report', requireAuth, async (req: AuthRequest, res) => {
     aiResult.missingDataFlags = missingFlags;
 
     const emailCfg = emailSettings || {
-      recipients: ['harshavardanreddy7730@gmail.com'],
+      recipients: [],
       ccRecipients: [],
       autoSendOnComplete: true,
       senderDisplayName: 'Sids Farm BTL Marketing Team',
@@ -646,7 +673,7 @@ Please find the detailed event report attached.
 ${emailCfg.customClosing || 'Regards,\nSids Farm BTL Marketing Team.'}`;
 
     let sendResult = null;
-    if (autoEmail) {
+    if (autoEmail && Array.isArray(emailCfg.recipients) && emailCfg.recipients.length > 0) {
       const pdfBuffer = generateEventReportPdfBuffer({
         event,
         sales,
@@ -667,6 +694,7 @@ ${emailCfg.customClosing || 'Regards,\nSids Farm BTL Marketing Team.'}`;
         pdfFilename: `${event.eventCode}_Intelligence_Report_v${nextVersion}.pdf`,
         gmailAccessToken: req.gmailAccessToken,
         senderName: emailCfg.senderDisplayName,
+        senderEmail: req.user?.email || null,
       });
     }
 
@@ -726,6 +754,47 @@ app.post('/api/ai/chat', requireAuth, async (req: AuthRequest, res) => {
     console.warn('AI chat warning:', formatted.message);
     res.status(formatted.status).json({
       error: formatted.message || 'AI assistant failed to answer.',
+    });
+  }
+});
+
+// Leadership Command "Founder's Weekly Briefing"
+app.post('/api/ai/founder-brief', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const payload = req.body?.payload;
+    if (!payload || typeof payload !== 'object') {
+      return res.status(400).json({ error: 'Filtered leadership analytics payload is required.' });
+    }
+    const brief = await generateFounderWeeklyBrief(payload);
+    res.json(brief);
+  } catch (err: any) {
+    const formatted = formatAiError(err);
+    console.warn('Founder brief AI warning:', formatted.message);
+    res.status(formatted.status).json({
+      error: formatted.message || 'Failed to generate Founder Weekly Briefing.',
+    });
+  }
+});
+
+// Competitive Dairy Social & Market Radar (strictly external web & social sources only — zero internal BTL data)
+app.post('/api/ai/market-pulse', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const brands = Array.isArray(req.body?.brands)
+      ? req.body.brands.map((b: unknown) => String(b || '').trim()).filter(Boolean).slice(0, 12)
+      : undefined;
+    const platforms = Array.isArray(req.body?.platforms)
+      ? req.body.platforms.map((p: unknown) => String(p || '').trim()).filter(Boolean).slice(0, 8)
+      : undefined;
+    const focusTopic = typeof req.body?.focusTopic === 'string' ? req.body.focusTopic.trim().slice(0, 160) : undefined;
+    const force = Boolean(req.body?.force);
+
+    const result = await scanDairyMarketSocialPulse({ brands, platforms, focusTopic, force });
+    res.json(result);
+  } catch (err: any) {
+    const formatted = formatAiError(err);
+    console.warn('Market pulse AI warning:', formatted.message);
+    res.status(formatted.status).json({
+      error: formatted.message || 'Failed to scan external social and web market updates.',
     });
   }
 });
@@ -804,6 +873,7 @@ app.post('/api/reports/send-email', requireAuth, async (req: AuthRequest, res) =
       pdfFilename: `${event?.eventCode || 'BTL'}_Intelligence_Report_v${reportVersion}.pdf`,
       gmailAccessToken: req.gmailAccessToken,
       senderName,
+      senderEmail: req.user?.email || null,
     });
 
     res.json({ sendResult });
@@ -890,12 +960,15 @@ app.post('/api/drive/sync-photos', requireAuth, async (req: AuthRequest, res) =>
       return res.status(400).json({ error: 'Please transfer at most 60 photos per batch.' });
     }
 
-    const [{ rootFolder, photosFolder }, ownerEmail] = await Promise.all([
+    const [{ rootFolder, eventsFolder }, ownerEmail] = await Promise.all([
       ensureBtlDriveHierarchy(req.googleAccessToken),
       getDriveUserEmail(req.googleAccessToken, req.user?.email),
     ]);
 
-    const subfolderCache = new Map<string, string>();
+    const eventFolderCache = new Map<
+      string,
+      { eventFolderId: string; photosFolderId: string; billsFolderId: string }
+    >();
     const results: {
       id?: string;
       fileUrl: string;
@@ -943,22 +1016,35 @@ app.post('/api/drive/sync-photos', requireAuth, async (req: AuthRequest, res) =>
         }
 
         const folderLabel = buildEventFolderLabel(item?.eventCode, item?.eventName);
-        let targetFolderId = subfolderCache.get(folderLabel);
-        if (!targetFolderId) {
-          const folderRef = await findOrCreateDriveFolder(req.googleAccessToken, folderLabel, photosFolder.id);
-          targetFolderId = folderRef.id;
-          subfolderCache.set(folderLabel, targetFolderId);
+        let cached = eventFolderCache.get(folderLabel);
+        if (!cached) {
+          const eventFolderRef = await findOrCreateDriveFolder(req.googleAccessToken, folderLabel, eventsFolder.id);
+          const [photosRef, billsRef] = await Promise.all([
+            findOrCreateDriveFolder(req.googleAccessToken, 'Photos', eventFolderRef.id),
+            findOrCreateDriveFolder(req.googleAccessToken, 'Bills & Receipts', eventFolderRef.id),
+          ]);
+          cached = {
+            eventFolderId: eventFolderRef.id,
+            photosFolderId: photosRef.id,
+            billsFolderId: billsRef.id,
+          };
+          eventFolderCache.set(folderLabel, cached);
         }
 
+        const isBill = isBillOrReceiptCategory(item?.category, mimeType);
+        const targetFolderId = isBill ? cached.billsFolderId : cached.photosFolderId;
+        const driveFileName = buildEventPrefixedFileName(item?.eventName, item?.category, fileName);
+
         const uploaded = await uploadBufferToDrive(req.googleAccessToken, {
-          fileName,
+          fileName: driveFileName,
           mimeType,
           buffer: fileBuffer,
           folderId: targetFolderId,
-          description: `Sids Farm BTL Event Photo · ${item?.eventName || 'Archive'} · ${item?.category || 'Photo'}`,
+          description: `Sids Farm BTL Event File · ${item?.eventName || 'Archive'} · ${item?.category || 'Photo'}`,
           appProperties: {
             mediaId: String(id || '').slice(0, 64),
             eventCode: String(item?.eventCode || '').slice(0, 64),
+            eventName: String(item?.eventName || '').slice(0, 64),
           },
         });
 
@@ -995,14 +1081,142 @@ app.post('/api/drive/sync-photos', requireAuth, async (req: AuthRequest, res) =>
       ownerEmail,
       rootFolderId: rootFolder.id,
       rootFolderLink: rootFolder.webViewLink,
-      photosFolderId: photosFolder.id,
-      photosFolderLink: photosFolder.webViewLink,
+      photosFolderId: eventsFolder.id,
+      photosFolderLink: eventsFolder.webViewLink,
       results,
     });
   } catch (err: any) {
     const status = err instanceof DriveServiceError ? err.status : 500;
     res.status(status).json({
       error: err?.message || 'Failed to sync photos to Google Drive.',
+      code: err instanceof DriveServiceError ? err.code : 'DRIVE_ERROR',
+    });
+  }
+});
+
+// Ensure per-event Drive folder hierarchy exists (used for filing Google Sheets & direct uploads)
+app.post('/api/drive/ensure-event-folder', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    if (!req.googleAccessToken) {
+      return res.status(401).json({
+        error: 'Google Drive authorization is not active.',
+        code: 'DRIVE_AUTH_REQUIRED',
+      });
+    }
+    const { eventName, eventCode } = req.body || {};
+    const folders = await ensureEventDriveSubfolders(req.googleAccessToken, eventCode, eventName);
+    res.json({
+      eventFolderId: folders.eventFolder.id,
+      eventFolderLink: folders.eventFolder.webViewLink,
+      photosFolderId: folders.photosFolder.id,
+      billsFolderId: folders.billsFolder.id,
+      dataFolderId: folders.dataFolder.id,
+      dataFolderLink: folders.dataFolder.webViewLink,
+    });
+  } catch (err: any) {
+    const status = err instanceof DriveServiceError ? err.status : 500;
+    res.status(status).json({
+      error: err?.message || 'Failed to prepare event Drive folder.',
+      code: err instanceof DriveServiceError ? err.code : 'DRIVE_ERROR',
+    });
+  }
+});
+
+// Move an app-created Drive file (such as a newly created Google Sheet) into its event folder
+app.post('/api/drive/move-file', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    if (!req.googleAccessToken) {
+      return res.status(401).json({
+        error: 'Google Drive authorization is not active.',
+        code: 'DRIVE_AUTH_REQUIRED',
+      });
+    }
+    const { fileId, targetFolderId } = req.body || {};
+    if (!isValidDriveId(String(fileId || '')) || !isValidDriveId(String(targetFolderId || ''))) {
+      return res.status(400).json({ error: 'Valid fileId and targetFolderId are required.' });
+    }
+    await moveDriveFileToFolder(req.googleAccessToken, String(fileId), String(targetFolderId));
+    res.json({ moved: true });
+  } catch (err: any) {
+    const status = err instanceof DriveServiceError ? err.status : 500;
+    res.status(status).json({ error: err?.message || 'Failed to move file to event folder.' });
+  }
+});
+
+// Upsert a single event's structured data (Excel workbook + JSON) into its named Google Drive folder
+app.post('/api/drive/sync-event-data', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    if (!req.googleAccessToken) {
+      return res.status(401).json({
+        error: 'Google Drive authorization is not active.',
+        code: 'DRIVE_AUTH_REQUIRED',
+      });
+    }
+    const { snapshot } = req.body || {};
+    if (!snapshot || !snapshot.event) {
+      return res.status(400).json({ error: 'Event snapshot payload is required.' });
+    }
+
+    const ev = snapshot.event;
+    const [folders, ownerEmail] = await Promise.all([
+      ensureEventDriveSubfolders(req.googleAccessToken, ev.eventCode, ev.name),
+      getDriveUserEmail(req.googleAccessToken, req.user?.email),
+    ]);
+
+    const cleanEventTitle = sanitizeFileOrFolderName(
+      ev.name || ev.eventCode || 'BTL_Event',
+      'BTL_Event'
+    );
+    const enrichedSnapshot = {
+      ...snapshot,
+      exportedAt: snapshot.exportedAt || new Date().toISOString(),
+      exportedByEmail: snapshot.exportedByEmail || ownerEmail || req.user?.email || '',
+      exportedByName: snapshot.exportedByName || req.user?.name || 'Marketing Executive',
+    };
+
+    const jsonBuffer = Buffer.from(JSON.stringify(enrichedSnapshot, null, 2), 'utf8');
+    const xlsxBuffer = await buildEventWorkbookBuffer(enrichedSnapshot);
+
+    const [jsonFile, xlsxFile] = await Promise.all([
+      upsertBufferToDrive(req.googleAccessToken, {
+        fileName: `${cleanEventTitle} - Event Data.json`,
+        mimeType: 'application/json',
+        buffer: jsonBuffer,
+        folderId: folders.dataFolder.id,
+        description: `Event JSON record for ${ev.name || ev.eventCode}`,
+        appProperties: {
+          eventCode: String(ev.eventCode || '').slice(0, 64),
+          eventName: String(ev.name || '').slice(0, 64),
+          backupType: 'event_json',
+        },
+      }),
+      upsertBufferToDrive(req.googleAccessToken, {
+        fileName: `${cleanEventTitle} - Event Data.xlsx`,
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        buffer: xlsxBuffer,
+        folderId: folders.dataFolder.id,
+        description: `Event Excel workbook for ${ev.name || ev.eventCode}`,
+        appProperties: {
+          eventCode: String(ev.eventCode || '').slice(0, 64),
+          eventName: String(ev.name || '').slice(0, 64),
+          backupType: 'event_xlsx',
+        },
+      }),
+    ]);
+
+    res.json({
+      ownerEmail,
+      eventFolderId: folders.eventFolder.id,
+      eventFolderLink: folders.eventFolder.webViewLink,
+      dataFolderId: folders.dataFolder.id,
+      dataFolderLink: folders.dataFolder.webViewLink,
+      jsonFile,
+      xlsxFile,
+    });
+  } catch (err: any) {
+    const status = err instanceof DriveServiceError ? err.status : 500;
+    res.status(status).json({
+      error: err?.message || 'Failed to sync event data to Google Drive.',
       code: err instanceof DriveServiceError ? err.code : 'DRIVE_ERROR',
     });
   }
@@ -1037,7 +1251,7 @@ app.post('/api/drive/backup-data', requireAuth, async (req: AuthRequest, res) =>
     };
 
     const jsonBuffer = Buffer.from(JSON.stringify(enrichedSnapshot, null, 2), 'utf8');
-    const xlsxBuffer = buildFullBackupWorkbookBuffer(enrichedSnapshot);
+    const xlsxBuffer = await buildFullBackupWorkbookBuffer(enrichedSnapshot);
 
     const [jsonFile, xlsxFile] = await Promise.all([
       uploadBufferToDrive(req.googleAccessToken, {

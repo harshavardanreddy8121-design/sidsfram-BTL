@@ -1,17 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { Camera, Cloud, ExternalLink, Sparkles, Upload } from 'lucide-react';
-import { apiFetch } from '../lib/api';
-import { compressImageFile } from '../lib/exportUtils';
-import { getGoogleWorkspaceAccessToken } from '../lib/firebase';
 import {
   analyzeMediaItemFs,
   analyzePendingMediaBatchFs,
-  isUserFullTimerOrLeader,
   listEventsFs,
   listMediaFs,
   saveUploadedMediaFs,
-  withExponentialBackoff,
 } from '../lib/firestoreStore';
+import { uploadMediaFilesWithAutoDrive } from '../lib/mediaUpload';
 import { DriveMediaImg } from './DriveMediaImg';
 import { GoogleDriveSyncPanel } from './GoogleDriveSyncPanel';
 import { BtlEvent, DbUser, MediaItem } from '../types';
@@ -48,7 +44,6 @@ export const MediaGalleryView: React.FC<{ currentUser: DbUser }> = ({ currentUse
   const [batchProgressText, setBatchProgressText] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const isFullTimer = isUserFullTimerOrLeader(currentUser);
 
   const loadData = async () => {
     try {
@@ -91,56 +86,19 @@ export const MediaGalleryView: React.FC<{ currentUser: DbUser }> = ({ currentUse
     setError(null);
     setStatusMsg(null);
     try {
-      const BATCH_SIZE = 6;
-      const allUploadedFiles: any[] = [];
-      const canAutoDrive = isFullTimer && syncToDriveOnUpload && Boolean(getGoogleWorkspaceAccessToken());
-      let driveSyncedTotal = 0;
+      const uploadRes = await uploadMediaFilesWithAutoDrive(selectedFiles, {
+        eventName: ev.name,
+        eventCode: ev.eventCode || '',
+        eventCategory: ev.category,
+        venueName: ev.venueName,
+        category: mediaCategory,
+        mediaSubfolder: 'photos',
+        runAiAnalysis: runAiOnUpload,
+        syncToDrive: syncToDriveOnUpload,
+        onProgress: (text) => setUploadProgressText(text),
+      });
 
-      for (let i = 0; i < selectedFiles.length; i += BATCH_SIZE) {
-        const chunk = selectedFiles.slice(i, i + BATCH_SIZE);
-        setUploadProgressText(
-          `Uploading ${Math.min(i + chunk.length, selectedFiles.length)} / ${selectedFiles.length}...`
-        );
-        const formData = new FormData();
-        formData.append('eventName', ev.name);
-        formData.append('eventCode', ev.eventCode || '');
-        formData.append('eventCategory', ev.category);
-        formData.append('venueName', ev.venueName);
-        formData.append('category', mediaCategory);
-        formData.append('runAiAnalysis', String(runAiOnUpload));
-        formData.append('syncToDrive', String(canAutoDrive));
-
-        for (const file of chunk) {
-          const compressed = await compressImageFile(file);
-          formData.append('files', compressed);
-        }
-
-        const uploaded = await withExponentialBackoff(
-          async () => {
-            return await apiFetch<{
-              files: any[];
-              analyzedCount?: number;
-              failedCount?: number;
-              driveSyncedCount?: number;
-              driveWarnings?: string[];
-              analysisWarnings?: string[];
-            }>('/api/media/upload', { method: 'POST', body: formData });
-          },
-          {
-            maxRetries: 3,
-            initialDelayMs: 800,
-            onRetry: (attempt, delayMs) => {
-              setUploadProgressText(
-                `Network delay. Retrying upload chunk in ${Math.round(delayMs / 1000)}s (attempt ${attempt}/3)...`
-              );
-            },
-          }
-        );
-        allUploadedFiles.push(...(uploaded.files || []));
-        driveSyncedTotal += Number(uploaded.driveSyncedCount || 0);
-      }
-
-      const enrichedFiles = allUploadedFiles.map((f: any) => ({
+      const enrichedFiles = uploadRes.files.map((f: any) => ({
         ...f,
         eventDay: eventDay || null,
       }));
@@ -176,7 +134,10 @@ export const MediaGalleryView: React.FC<{ currentUser: DbUser }> = ({ currentUse
       setPreviews([]);
       await loadData();
 
-      const driveNote = driveSyncedTotal > 0 ? ` Saved ${driveSyncedTotal} file(s) to Google Drive.` : '';
+      const driveNote =
+        uploadRes.driveSyncedCount > 0
+          ? ` Saved ${uploadRes.driveSyncedCount} file(s) directly to Google Drive (${ev.name}).`
+          : '';
       if (extraErrors.length > 0) {
         setError(`Uploaded ${savedItems.length} file(s),${driveNote} but ${extraErrors.length} photo(s) could not be analyzed by AI: ${extraErrors[0]}`);
       } else if (runAiOnUpload && totalImages > 0) {
@@ -333,17 +294,15 @@ export const MediaGalleryView: React.FC<{ currentUser: DbUser }> = ({ currentUse
               />
               Automatically run AI branding &amp; display quality analysis on all uploaded photos
             </label>
-            {isFullTimer && (
-              <label className="flex items-center gap-2 text-xs text-[#425B4B] dark:text-[#A6C0B0] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={syncToDriveOnUpload}
-                  onChange={(e) => setSyncToDriveOnUpload(e.target.checked)}
-                  className="accent-[#0D6E47] dark:accent-[#10B981]"
-                />
-                Save directly to my Google Drive ({currentUser.email})
-              </label>
-            )}
+            <label className="flex items-center gap-2 text-xs text-[#425B4B] dark:text-[#A6C0B0] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={syncToDriveOnUpload}
+                onChange={(e) => setSyncToDriveOnUpload(e.target.checked)}
+                className="accent-[#0D6E47] dark:accent-[#10B981]"
+              />
+              Auto-save directly into event folder in Google Drive ({currentUser.email})
+            </label>
           </div>
           <button
             type="submit"

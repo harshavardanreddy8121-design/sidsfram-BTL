@@ -24,6 +24,7 @@ import {
   RefreshCw,
   Route as RouteIcon,
   Settings,
+  ShieldCheck,
   Sparkles,
   Swords,
   Trophy,
@@ -41,17 +42,20 @@ import { CreateEventView, EventDetailsView, EventsListView } from './components/
 import { FeedbackView } from './components/FeedbackView';
 import { InternDashboardView } from './components/InternDashboardView';
 import { BoardTab, LeadershipBoardView } from './components/LeadershipBoardView';
+import { LeadershipDashboardView } from './components/LeadershipDashboardView';
 import { LoginView } from './components/LoginView';
 import { MediaGalleryView } from './components/MediaGalleryView';
 import { MilestoneToastContainer, ToastAlertItem } from './components/MilestoneToastContainer';
 import { BtlRecceWorkspace, RecceSectionTab } from './components/recce/BtlRecceWorkspace';
 import { EmailAutomationView, ReportsView } from './components/ReportsEmailView';
 import { SalesView } from './components/SalesView';
-import { SettingsView, TeamManagementView } from './components/TeamSettingsView';
+import { AccountOnboardingType, SettingsView, TeamManagementView } from './components/TeamSettingsView';
 import { TravelAllowanceView } from './components/TravelAllowanceView';
 import { logoutUser, SignInPortal, subscribeAuth } from './lib/firebase';
 import {
+  ensureOneMonthDemoBootstrapFs,
   isUserFullTimerOrLeader,
+  isUserLeadership,
   listNotificationsFs,
   markNotificationReadFs,
   purgeOrphanedEventRecordsFs,
@@ -59,29 +63,55 @@ import {
   subscribeUnreadNotificationsCount,
   syncCurrentUser,
 } from './lib/firestoreStore';
+import { seedDemoRecceDataFs } from './lib/recceStore';
 import { getTodayIsoLocal, getWeekBounds } from './lib/weekUtils';
 import { DbUser, MemberTier, NavPage, NotificationItem } from './types';
 
 interface NavSection {
   title: string;
-  items: { id: NavPage; label: string; icon: any; fullTimerOnly?: boolean; internOnly?: boolean }[];
+  items: {
+    id: NavPage;
+    label: string;
+    icon: any;
+    leadershipOnly?: boolean;
+    executiveOnly?: boolean;
+    fullTimerOnly?: boolean;
+    internOnly?: boolean;
+    nonLeadership?: boolean;
+  }[];
 }
+
+const OPERATIONAL_PAGES: NavPage[] = [
+  'dashboard',
+  'intern-dashboard',
+  'travel-allowance',
+  'attendance',
+  'events',
+  'create-event',
+  'event-details',
+  'recce',
+  'media',
+  'feedback',
+  'sales',
+  'competitors',
+];
 
 const NAV_SECTIONS: NavSection[] = [
   {
     title: 'Field Operations',
     items: [
-      { id: 'dashboard', label: 'Marketing Executives', icon: LayoutDashboard, fullTimerOnly: true },
+      { id: 'leadership-dashboard', label: 'Leadership Dashboard', icon: ShieldCheck, leadershipOnly: true },
+      { id: 'dashboard', label: 'Marketing Executives', icon: LayoutDashboard, executiveOnly: true },
       { id: 'intern-dashboard', label: 'Intern Data Entry', icon: ClipboardList, internOnly: true },
-      { id: 'travel-allowance', label: 'Travel Allowance', icon: RouteIcon },
-      { id: 'attendance', label: 'Attendance', icon: ClipboardCheck },
-      { id: 'events', label: 'Events', icon: CalendarDays },
-      { id: 'create-event', label: 'Schedule Event', icon: PlusCircle, fullTimerOnly: true },
-      { id: 'recce', label: 'BTL Recce', icon: Compass },
-      { id: 'media', label: 'Media Gallery', icon: Camera },
-      { id: 'feedback', label: 'Customer Feedback', icon: MessageSquare },
-      { id: 'sales', label: 'Sales, Coupons & App', icon: IndianRupee },
-      { id: 'competitors', label: 'Competitors', icon: Swords, fullTimerOnly: true },
+      { id: 'travel-allowance', label: 'Travel Allowance', icon: RouteIcon, nonLeadership: true },
+      { id: 'attendance', label: 'Attendance', icon: ClipboardCheck, nonLeadership: true },
+      { id: 'events', label: 'Events', icon: CalendarDays, nonLeadership: true },
+      { id: 'create-event', label: 'Schedule Event', icon: PlusCircle, executiveOnly: true },
+      { id: 'recce', label: 'BTL Recce', icon: Compass, nonLeadership: true },
+      { id: 'media', label: 'Media Gallery', icon: Camera, nonLeadership: true },
+      { id: 'feedback', label: 'Customer Feedback', icon: MessageSquare, nonLeadership: true },
+      { id: 'sales', label: 'Sales, Coupons & App', icon: IndianRupee, nonLeadership: true },
+      { id: 'competitors', label: 'Competitors', icon: Swords, executiveOnly: true },
       { id: 'leadership-board', label: 'Leader Board', icon: Trophy },
       { id: 'archive', label: 'Past Weeks Archive', icon: Archive },
     ],
@@ -99,7 +129,7 @@ const NAV_SECTIONS: NavSection[] = [
     title: 'Organization',
     items: [
       { id: 'brand-catalog', label: 'Company & Products', icon: BookOpen },
-      { id: 'team', label: 'Team & Executive Access', icon: Users, fullTimerOnly: true },
+      { id: 'team', label: 'Team & Access', icon: Users, fullTimerOnly: true },
       { id: 'settings', label: 'Settings', icon: Settings, fullTimerOnly: true },
     ],
   },
@@ -120,13 +150,15 @@ export default function App() {
   const [loginPortal, setLoginPortal] = useState<SignInPortal>(() => {
     try {
       const saved = sessionStorage.getItem('sidsfarm_login_portal');
-      return saved === 'intern' ? 'intern' : 'full-timer';
+      if (saved === 'intern' || saved === 'leadership' || saved === 'full-timer') return saved;
+      return 'full-timer';
     } catch {
       return 'full-timer';
     }
   });
   const pendingPortalRef = useRef<SignInPortal | null>(null);
   const loadInFlightRef = useRef<Promise<void> | null>(null);
+  const hasSetInitialRouteRef = useRef(false);
   const [portalError, setPortalError] = useState<string | null>(null);
 
   const [page, setPage] = useState<NavPage>('dashboard');
@@ -135,9 +167,10 @@ export default function App() {
   const [recceNavKey, setRecceNavKey] = useState(0);
   const [leaderboardInitialTab, setLeaderboardInitialTab] = useState<BoardTab>('rankings');
   const [leaderboardNavKey, setLeaderboardNavKey] = useState(0);
-  const [internEntryTab, setInternEntryTab] = useState<'feedback' | 'sales' | 'recharge' | 'coupon' | 'photos'>('feedback');
+  const [internEntryTab, setInternEntryTab] = useState<'feedback' | 'sales' | 'lead' | 'recharge' | 'coupon' | 'photos'>('feedback');
   const [internNavKey, setInternNavKey] = useState(0);
   const [teamOnboardingTier, setTeamOnboardingTier] = useState<MemberTier>('Full-Timer');
+  const [teamAccountType, setTeamAccountType] = useState<AccountOnboardingType>('Full-Timer');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
@@ -193,7 +226,7 @@ export default function App() {
     if (pendingPortalRef.current) return pendingPortalRef.current;
     try {
       const stored = sessionStorage.getItem('sidsfarm_login_portal');
-      if (stored === 'intern' || stored === 'full-timer') return stored;
+      if (stored === 'intern' || stored === 'full-timer' || stored === 'leadership') return stored;
     } catch {
       // ignore storage errors
     }
@@ -211,7 +244,17 @@ export default function App() {
       const activePortal = getActivePortal(explicitPortal);
       try {
         const me = await syncCurrentUser();
+        const leadershipAccess = isUserLeadership(me.user);
         const fullTimerAccess = isUserFullTimerOrLeader(me.user);
+
+        if (activePortal === 'leadership' && !leadershipAccess) {
+          await logoutUser();
+          setDbUser(null);
+          setPortalError(
+            `Access restricted for Leadership Login: ${me.user.email} does not hold Leadership Team access. Switch to "Executives" or "Interns", or ask a Leadership member to grant Leadership access in Team & Executive Access.`
+          );
+          return;
+        }
 
         if (activePortal === 'full-timer' && !fullTimerAccess) {
           await logoutUser();
@@ -222,15 +265,57 @@ export default function App() {
           return;
         }
 
+        setLoginPortal(activePortal);
         setDbUser(me.user);
         setHasDemoData(Boolean(me.hasDemoData));
         setUnreadCount(me.unreadNotifications || 0);
 
         if (!fullTimerAccess) {
+          hasSetInitialRouteRef.current = true;
           setPage('intern-dashboard');
-        } else {
-          setPage((prev) => (prev === 'intern-dashboard' ? 'dashboard' : prev));
+        } else if (activePortal === 'leadership' && leadershipAccess) {
+          setPage((prev) => {
+            if (!hasSetInitialRouteRef.current || OPERATIONAL_PAGES.includes(prev)) {
+              return 'leadership-dashboard';
+            }
+            return prev;
+          });
+          hasSetInitialRouteRef.current = true;
           purgeOrphanedEventRecordsFs().catch(() => {});
+          ensureOneMonthDemoBootstrapFs(me.user)
+            .then(async (boot) => {
+              if (boot?.seeded) {
+                await seedDemoRecceDataFs(me.user, { forceReplace: true }).catch(() => 0);
+                setHasDemoData(true);
+                setSelectedEventId((prev) => (prev.startsWith('demo_') ? '' : prev));
+                setRefreshTick((t) => t + 1);
+              }
+            })
+            .catch(() => {});
+        } else {
+          setPage((prev) => {
+            if (
+              !hasSetInitialRouteRef.current ||
+              prev === 'intern-dashboard' ||
+              prev === 'leadership-dashboard'
+            ) {
+              return 'dashboard';
+            }
+            return prev;
+          });
+          hasSetInitialRouteRef.current = true;
+          purgeOrphanedEventRecordsFs().catch(() => {});
+          ensureOneMonthDemoBootstrapFs(me.user)
+            .then(async (boot) => {
+              if (boot?.seeded) {
+                await seedDemoRecceDataFs(me.user, { forceReplace: true }).catch(() => 0);
+                setHasDemoData(true);
+                setSelectedEventId((prev) => (prev.startsWith('demo_') ? '' : prev));
+                setPage((prev) => (prev === 'event-details' ? 'events' : prev));
+                setRefreshTick((t) => t + 1);
+              }
+            })
+            .catch(() => {});
         }
       } catch (err: any) {
         console.error('Failed loading user profile:', err);
@@ -268,8 +353,11 @@ export default function App() {
       if (user) {
         loadMe();
       } else {
+        hasSetInitialRouteRef.current = false;
         setDbUser(null);
         setLoadError(null);
+        setSelectedEventId('');
+        setPage((prev) => (prev === 'event-details' ? 'events' : prev));
       }
     });
     return unsub;
@@ -311,7 +399,19 @@ export default function App() {
     return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
   }, []);
 
-  const navigate = (nextPage: NavPage, eventId?: string, teamTier?: MemberTier) => {
+  const navigate = (
+    nextPage: NavPage,
+    eventId?: string,
+    teamTier?: MemberTier,
+    accountType?: AccountOnboardingType
+  ) => {
+    const isLeaderSessionActive = Boolean(dbUser && isUserLeadership(dbUser) && loginPortal === 'leadership');
+    if (isLeaderSessionActive && OPERATIONAL_PAGES.includes(nextPage)) {
+      setPage('leadership-dashboard');
+      setMobileMenuOpen(false);
+      return;
+    }
+
     if (nextPage === 'recce') {
       const validSections: RecceSectionTab[] = [
         'dashboard',
@@ -336,7 +436,7 @@ export default function App() {
       );
       setLeaderboardNavKey((k) => k + 1);
     } else if (nextPage === 'intern-dashboard') {
-      const validInternTabs = ['feedback', 'sales', 'recharge', 'coupon', 'photos'] as const;
+      const validInternTabs = ['feedback', 'sales', 'lead', 'recharge', 'coupon', 'photos'] as const;
       if (eventId && (validInternTabs as readonly string[]).includes(eventId)) {
         setInternEntryTab(eventId as (typeof validInternTabs)[number]);
         setInternNavKey((k) => k + 1);
@@ -344,7 +444,24 @@ export default function App() {
     } else if (eventId) {
       setSelectedEventId(eventId);
     }
-    if (teamTier) setTeamOnboardingTier(teamTier);
+    if (nextPage === 'team') {
+      if (!isLeaderSessionActive) {
+        setTeamAccountType('Intern');
+        setTeamOnboardingTier('Intern');
+      } else if (accountType) {
+        setTeamAccountType(accountType);
+        setTeamOnboardingTier(accountType === 'Intern' ? 'Intern' : 'Full-Timer');
+      } else if (teamTier) {
+        setTeamOnboardingTier(teamTier);
+        setTeamAccountType(teamTier === 'Intern' ? 'Intern' : 'Full-Timer');
+      }
+    } else if (accountType) {
+      setTeamAccountType(accountType);
+      setTeamOnboardingTier(accountType === 'Intern' ? 'Intern' : 'Full-Timer');
+    } else if (teamTier) {
+      setTeamOnboardingTier(teamTier);
+      setTeamAccountType(teamTier === 'Intern' ? 'Intern' : 'Full-Timer');
+    }
     setPage(nextPage);
     setMobileMenuOpen(false);
   };
@@ -389,7 +506,12 @@ export default function App() {
 
   const handleToastOpenEvent = async (eventId: string, notifId: string, isPreview?: boolean) => {
     dismissToast(notifId);
-    navigate('event-details', eventId);
+    const isLeaderSessionActive = Boolean(dbUser && isUserLeadership(dbUser) && loginPortal === 'leadership');
+    if (isLeaderSessionActive) {
+      navigate('leadership-dashboard');
+    } else {
+      navigate('event-details', eventId);
+    }
     if (!isPreview) {
       try {
         await handleMarkRead(notifId);
@@ -454,19 +576,45 @@ export default function App() {
     );
   }
 
+  const isLeadershipSession = Boolean(isUserLeadership(dbUser) && loginPortal === 'leadership');
   const isFullTimer = isUserFullTimerOrLeader(dbUser);
-  const memberTierLabel =
-    (dbUser.memberTier || (isFullTimer ? 'Full-Timer' : 'Intern')) === 'Full-Timer'
-      ? 'Marketing Executive'
-      : 'Intern';
+  const isExecutiveSession = Boolean(isFullTimer && !isLeadershipSession);
+  const memberTierLabel = isLeadershipSession
+    ? 'Leadership Office'
+    : (dbUser.memberTier || (isFullTimer ? 'Full-Timer' : 'Intern')) === 'Full-Timer'
+    ? 'Marketing Executive'
+    : 'Intern';
   const visibleSections = NAV_SECTIONS.map((sec) => ({
     ...sec,
-    items: sec.items.filter((item) => (isFullTimer ? !item.internOnly : !item.fullTimerOnly)),
+    title: isLeadershipSession && sec.title === 'Field Operations' ? 'Performance & Intelligence' : sec.title,
+    items: sec.items
+      .filter((item) => {
+        if (item.leadershipOnly) return isLeadershipSession;
+        if (item.executiveOnly) return isExecutiveSession;
+        if (item.nonLeadership && isLeadershipSession) return false;
+        if (item.internOnly) return !isFullTimer;
+        if (item.fullTimerOnly) return isFullTimer;
+        return true;
+      })
+      .map((item) =>
+        item.id === 'team'
+          ? {
+              ...item,
+              label: isLeadershipSession ? 'Team, Leadership & Access' : 'Intern Access',
+            }
+          : item
+      ),
   })).filter((sec) => sec.items.length > 0);
 
   const pageTitle =
-    page === 'event-details'
+    isLeadershipSession && OPERATIONAL_PAGES.includes(page)
+      ? 'Leadership Dashboard'
+      : page === 'event-details'
       ? 'Event Intelligence Profile'
+      : page === 'team'
+      ? isLeadershipSession
+        ? 'Team, Leadership & Access'
+        : 'Intern Access'
       : ALL_NAV_ITEMS.find((n) => n.id === page)?.label || 'Dashboard';
 
   const appShell = (
@@ -618,7 +766,7 @@ export default function App() {
                   </span>
                 )}
               </button>
-              {isFullTimer && (
+              {isExecutiveSession && (
                 <button
                   onClick={() => navigate('create-event')}
                   className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 bg-[#166534] text-white rounded-lg text-xs font-medium hover:bg-[#14532D] cursor-pointer whitespace-nowrap"
@@ -654,21 +802,36 @@ export default function App() {
               </button>
               {isFullTimer && (
                 <>
+                  {isLeadershipSession && (
+                    <>
+                      <button
+                        onClick={() => navigate('team', undefined, 'Full-Timer', 'Leadership')}
+                        className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 min-h-[36px] sm:min-h-0 border rounded-lg text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                          page === 'team' && teamAccountType === 'Leadership'
+                            ? 'border-[#0F3D22] bg-[#0F3D22] text-[#FDE047]'
+                            : 'border-[#0F3D22] bg-[#F3F8F4] text-[#0F3D22] hover:bg-[#DCFCE7]'
+                        }`}
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                        <span>Add Leadership</span>
+                      </button>
+                      <button
+                        onClick={() => navigate('team', undefined, 'Full-Timer', 'Full-Timer')}
+                        className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 min-h-[36px] sm:min-h-0 border rounded-lg text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                          page === 'team' && teamAccountType === 'Full-Timer'
+                            ? 'border-[#166534] bg-[#DCFCE7] text-[#14532D]'
+                            : 'border-[#166534] bg-[#F0F7F2] text-[#166534] hover:bg-[#DCFCE7]'
+                        }`}
+                      >
+                        <Briefcase className="w-3.5 h-3.5 shrink-0" />
+                        <span>Add Executive</span>
+                      </button>
+                    </>
+                  )}
                   <button
-                    onClick={() => navigate('team', undefined, 'Full-Timer')}
+                    onClick={() => navigate('team', undefined, 'Intern', 'Intern')}
                     className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 min-h-[36px] sm:min-h-0 border rounded-lg text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
-                      page === 'team' && teamOnboardingTier === 'Full-Timer'
-                        ? 'border-[#166534] bg-[#DCFCE7] text-[#14532D]'
-                        : 'border-[#166534] bg-[#F0F7F2] text-[#166534] hover:bg-[#DCFCE7]'
-                    }`}
-                  >
-                    <Briefcase className="w-3.5 h-3.5 shrink-0" />
-                    <span>Add Executive</span>
-                  </button>
-                  <button
-                    onClick={() => navigate('team', undefined, 'Intern')}
-                    className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 min-h-[36px] sm:min-h-0 border rounded-lg text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
-                      page === 'team' && teamOnboardingTier === 'Intern'
+                      page === 'team' && teamAccountType === 'Intern'
                         ? 'border-[#166534] bg-[#F0F7F2] text-[#14532D]'
                         : 'border-[#166534] bg-white text-[#166534] hover:bg-[#F0F7F2]'
                     }`}
@@ -705,7 +868,10 @@ export default function App() {
                       key={n.id}
                       onClick={() => {
                         handleMarkRead(n.id);
-                        if (n.eventId) {
+                        if (isLeadershipSession) {
+                          setNotifOpen(false);
+                          navigate('leadership-dashboard');
+                        } else if (n.eventId) {
                           setNotifOpen(false);
                           navigate('event-details', n.eventId);
                         }
@@ -754,32 +920,94 @@ export default function App() {
               </button>
             </div>
           )}
-          {page === 'dashboard' && (
-            isFullTimer ? (
-              <DashboardView
+          {(isLeadershipSession || OPERATIONAL_PAGES.includes(page)) && isLeadershipSession ? (
+            page === 'leadership-dashboard' || OPERATIONAL_PAGES.includes(page) ? (
+              <LeadershipDashboardView
+                key={refreshTick}
                 currentUser={dbUser}
                 onNavigate={navigate}
                 hasDemoData={hasDemoData}
                 onDemoChanged={loadMe}
                 refreshSignal={refreshTick}
-                onScopeChange={handleScopeChange}
               />
-            ) : (
-              <InternDashboardView
-                key={`${refreshTick}-${internNavKey}`}
-                currentUser={dbUser}
-                onNavigate={navigate}
-                initialEntryTab={internEntryTab}
-              />
-            )
-          )}
-          {page === 'intern-dashboard' && (
-            <InternDashboardView
-              key={`${refreshTick}-${internNavKey}`}
-              currentUser={dbUser}
-              onNavigate={navigate}
-              initialEntryTab={internEntryTab}
-            />
+            ) : null
+          ) : (
+            <>
+              {page === 'leadership-dashboard' && (
+                <DashboardView
+                  currentUser={dbUser}
+                  onNavigate={navigate}
+                  hasDemoData={hasDemoData}
+                  onDemoChanged={loadMe}
+                  refreshSignal={refreshTick}
+                  onScopeChange={handleScopeChange}
+                />
+              )}
+              {page === 'dashboard' && (
+                isFullTimer ? (
+                  <DashboardView
+                    currentUser={dbUser}
+                    onNavigate={navigate}
+                    hasDemoData={hasDemoData}
+                    onDemoChanged={loadMe}
+                    refreshSignal={refreshTick}
+                    onScopeChange={handleScopeChange}
+                  />
+                ) : (
+                  <InternDashboardView
+                    key={`${refreshTick}-${internNavKey}`}
+                    currentUser={dbUser}
+                    onNavigate={navigate}
+                    initialEntryTab={internEntryTab}
+                  />
+                )
+              )}
+              {page === 'intern-dashboard' && (
+                <InternDashboardView
+                  key={`${refreshTick}-${internNavKey}`}
+                  currentUser={dbUser}
+                  onNavigate={navigate}
+                  initialEntryTab={internEntryTab}
+                />
+              )}
+              {page === 'travel-allowance' && (
+                <TravelAllowanceView key={refreshTick} currentUser={dbUser} onNavigate={navigate} />
+              )}
+              {page === 'attendance' && (
+                <AttendanceView key={refreshTick} currentUser={dbUser} onNavigate={navigate} />
+              )}
+              {page === 'events' && (
+                <EventsListView key={refreshTick} currentUser={dbUser} userRole={dbUser.roleName} onNavigate={navigate} />
+              )}
+              {page === 'create-event' && (
+                <CreateEventView
+                  currentUser={dbUser}
+                  defaultLeaderName={dbUser.name}
+                  onCreated={(id) => navigate('event-details', id)}
+                  onCancel={() => navigate('events')}
+                />
+              )}
+              {page === 'event-details' && selectedEventId && (
+                <EventDetailsView
+                  key={`${selectedEventId}-${refreshTick}`}
+                  currentUser={dbUser}
+                  eventId={selectedEventId}
+                  onBack={() => navigate('events')}
+                />
+              )}
+              {page === 'recce' && (
+                <BtlRecceWorkspace
+                  key={`${refreshTick}-${recceNavKey}`}
+                  currentUser={dbUser}
+                  onNavigate={navigate}
+                  initialSection={recceInitialSection}
+                />
+              )}
+              {page === 'media' && <MediaGalleryView key={refreshTick} currentUser={dbUser} />}
+              {page === 'feedback' && <FeedbackView key={refreshTick} currentUser={dbUser} />}
+              {page === 'sales' && <SalesView key={refreshTick} currentUser={dbUser} />}
+              {page === 'competitors' && <CompetitorsView key={refreshTick} currentUser={dbUser} />}
+            </>
           )}
           {page === 'leadership-board' && (
             <LeadershipBoardView
@@ -787,46 +1015,10 @@ export default function App() {
               currentUser={dbUser}
               onNavigate={navigate}
               initialTab={leaderboardInitialTab}
+              hideOperationalLinks={isLeadershipSession}
             />
-          )}
-          {page === 'travel-allowance' && (
-            <TravelAllowanceView key={refreshTick} currentUser={dbUser} onNavigate={navigate} />
-          )}
-          {page === 'attendance' && (
-            <AttendanceView key={refreshTick} currentUser={dbUser} onNavigate={navigate} />
           )}
           {page === 'archive' && <ArchiveView key={refreshTick} onNavigate={navigate} />}
-          {page === 'events' && (
-            <EventsListView key={refreshTick} currentUser={dbUser} userRole={dbUser.roleName} onNavigate={navigate} />
-          )}
-          {page === 'create-event' && (
-            <CreateEventView
-              currentUser={dbUser}
-              defaultLeaderName={dbUser.name}
-              onCreated={(id) => navigate('event-details', id)}
-              onCancel={() => navigate('events')}
-            />
-          )}
-          {page === 'event-details' && selectedEventId && (
-            <EventDetailsView
-              key={`${selectedEventId}-${refreshTick}`}
-              currentUser={dbUser}
-              eventId={selectedEventId}
-              onBack={() => navigate('events')}
-            />
-          )}
-          {page === 'recce' && (
-            <BtlRecceWorkspace
-              key={`${refreshTick}-${recceNavKey}`}
-              currentUser={dbUser}
-              onNavigate={navigate}
-              initialSection={recceInitialSection}
-            />
-          )}
-          {page === 'media' && <MediaGalleryView key={refreshTick} currentUser={dbUser} />}
-          {page === 'feedback' && <FeedbackView key={refreshTick} currentUser={dbUser} />}
-          {page === 'sales' && <SalesView key={refreshTick} currentUser={dbUser} />}
-          {page === 'competitors' && <CompetitorsView key={refreshTick} currentUser={dbUser} />}
           {page === 'ai-insights' && <AiInsightsView currentUser={dbUser} />}
           {page === 'ai-chat' && <AiChatView />}
           {page === 'reports' && <ReportsView key={refreshTick} currentUser={dbUser} />}
@@ -836,6 +1028,8 @@ export default function App() {
               key={refreshTick}
               currentUser={dbUser}
               initialOnboardingTier={teamOnboardingTier}
+              initialAccountType={teamAccountType}
+              allowLeadershipManagement={isLeadershipSession}
             />
           )}
           {page === 'brand-catalog' && <BrandCatalogView />}
@@ -857,7 +1051,14 @@ export default function App() {
         className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#E2EAE3] pb-safe no-print"
       >
         <div className="grid grid-cols-5 h-14">
-          {(isFullTimer
+          {(isLeadershipSession
+            ? [
+                { id: 'leadership-dashboard' as NavPage, label: 'Leadership', icon: ShieldCheck },
+                { id: 'ai-insights' as NavPage, label: 'Insights', icon: Sparkles },
+                { id: 'leadership-board' as NavPage, label: 'Leader', icon: Trophy },
+                { id: 'reports' as NavPage, label: 'Reports', icon: FileSpreadsheet },
+              ]
+            : isFullTimer
             ? [
                 { id: 'dashboard' as NavPage, label: 'Execs', icon: LayoutDashboard },
                 { id: 'travel-allowance' as NavPage, label: 'Travel', icon: RouteIcon },

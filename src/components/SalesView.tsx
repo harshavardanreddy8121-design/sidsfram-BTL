@@ -7,6 +7,7 @@ import {
   createLeadFs,
   createSaleFs,
   createTrialFs,
+  getPrivateContactsMapFs,
   getSalesAnalyticsFs,
   listAppRechargesFs,
   listEventsFs,
@@ -52,14 +53,18 @@ export const SalesView: React.FC<{ currentUser: DbUser }> = ({ currentUser }) =>
     trialDate: getTodayIsoLocal(),
   });
 
+  const [leadContacts, setLeadContacts] = useState<Map<string, string>>(() => new Map());
+  const [notice, setNotice] = useState<string | null>(null);
+
   const [leadForm, setLeadForm] = useState({
     eventId: '',
     leadName: '',
     leadType: 'Consumer Subscription',
-    contactConsent: false,
+    contactConsent: true,
     contactInfo: '',
     location: '',
     interestedProducts: 'A2 Cow Milk (500ml)',
+    notes: '',
   });
 
   const [couponForm, setCouponForm] = useState({
@@ -95,6 +100,14 @@ export const SalesView: React.FC<{ currentUser: DbUser }> = ({ currentUser }) =>
       setEvents(evList);
       setCoupons(cpnList);
       setRecharges(rchList);
+      if ((sRes?.leads || []).length > 0) {
+        const contactsMap = await getPrivateContactsMapFs('leads', sRes.leads, currentUser).catch(
+          () => new Map<string, string>()
+        );
+        setLeadContacts(contactsMap);
+      } else {
+        setLeadContacts(new Map());
+      }
       if (evList.length > 0 && !saleForm.eventId) {
         const first = evList[0];
         setSaleForm((p) => ({ ...p, eventId: first.id, salesLocation: first.location }));
@@ -145,9 +158,22 @@ export const SalesView: React.FC<{ currentUser: DbUser }> = ({ currentUser }) =>
     e.preventDefault();
     setSubmitting(true);
     setError(null);
+    setNotice(null);
     try {
-      await createLeadFs(currentUser, leadForm);
-      setLeadForm((p) => ({ ...p, leadName: '', contactInfo: '', contactConsent: false }));
+      const cleanPhone = leadForm.contactInfo.trim();
+      await createLeadFs(currentUser, {
+        ...leadForm,
+        mobileNumber: cleanPhone,
+        contactConsent: Boolean(cleanPhone || leadForm.contactConsent),
+      });
+      setNotice(`Lead captured for ${leadForm.leadName.trim() || 'walk-in visitor'}.`);
+      setLeadForm((p) => ({
+        ...p,
+        leadName: '',
+        contactInfo: '',
+        contactConsent: true,
+        notes: '',
+      }));
       await loadData();
     } catch (err: any) {
       setError(err.message);
@@ -205,9 +231,9 @@ export const SalesView: React.FC<{ currentUser: DbUser }> = ({ currentUser }) =>
   return (
     <div className="space-y-6">
       {/* Auto-calculated Conversion & Revenue KPIs */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
         <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-4">
-          <div className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">Total Revenue</div>
+          <div className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">Combined Revenue</div>
           <div className="text-lg font-bold font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4] mt-1">
             INR {m.totalRevenue.toLocaleString('en-IN')}
           </div>
@@ -222,6 +248,12 @@ export const SalesView: React.FC<{ currentUser: DbUser }> = ({ currentUser }) =>
           <div className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">Confirmed Orders</div>
           <div className="text-lg font-bold font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4] mt-1">
             INR {confirmedOrdersRev.toLocaleString('en-IN')}
+          </div>
+        </div>
+        <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-4">
+          <div className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">App Recharges</div>
+          <div className="text-lg font-bold font-mono tabular-nums text-[#0D6E47] dark:text-[#34D399] mt-1">
+            INR {(m.appRechargeRevenue || 0).toLocaleString('en-IN')}
           </div>
         </div>
         <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-4">
@@ -243,7 +275,7 @@ export const SalesView: React.FC<{ currentUser: DbUser }> = ({ currentUser }) =>
           </div>
         </div>
         <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-4">
-          <div className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">Event ROI</div>
+          <div className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">Direct Event ROI</div>
           <div className="text-lg font-bold font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4] mt-1">
             {m.eventRoi !== null ? `${m.eventRoi}%` : '—'}
           </div>
@@ -276,7 +308,7 @@ export const SalesView: React.FC<{ currentUser: DbUser }> = ({ currentUser }) =>
               { id: 'coupon', label: 'Coupons' },
               { id: 'recharge', label: 'App Recharge' },
               { id: 'trial', label: 'Trials' },
-              { id: 'lead', label: 'Lead' },
+              { id: 'lead', label: 'Collecting Lead' },
             ].map((t) => (
               <button
                 key={t.id}
@@ -292,6 +324,11 @@ export const SalesView: React.FC<{ currentUser: DbUser }> = ({ currentUser }) =>
             ))}
           </div>
 
+          {notice && (
+            <div className="p-2.5 bg-[#F0F7F2] dark:bg-[#13291E] border border-[#BBF7D0] dark:border-[#1F3D2C] rounded-xl text-[#0D6E47] dark:text-[#34D399]">
+              {notice}
+            </div>
+          )}
           {error && (
             <div className="p-2.5 bg-[#FEF2F2] dark:bg-[#2A1215] border border-[#FECACA] dark:border-[#7F1D1D] rounded-xl text-[#991B1B] dark:text-[#FCA5A5]">
               {error}
@@ -384,7 +421,11 @@ export const SalesView: React.FC<{ currentUser: DbUser }> = ({ currentUser }) =>
                 disabled={submitting}
                 className="w-full py-2.5 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl font-semibold cursor-pointer transition-colors"
               >
-                {submitting ? 'Saving...' : `Save Sale (INR ${(saleForm.unitsSold * saleForm.unitPrice).toLocaleString('en-IN')})`}
+                {submitting
+                  ? 'Saving...'
+                  : saleForm.recordType === 'sampling'
+                  ? `Save Sampling Entry (${saleForm.unitsSold} units · INR 0)`
+                  : `Save Sale (INR ${(saleForm.unitsSold * saleForm.unitPrice).toLocaleString('en-IN')})`}
               </button>
             </form>
           )}
@@ -440,58 +481,66 @@ export const SalesView: React.FC<{ currentUser: DbUser }> = ({ currentUser }) =>
 
           {activeForm === 'lead' && (
             <form onSubmit={handleSaveLead} className="space-y-3">
+              <div className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">
+                Quickly log any stall visitor with their name &amp; phone number—even without an immediate purchase or formal feedback.
+              </div>
               <select
                 required
                 value={leadForm.eventId}
-                onChange={(e) => setLeadForm({ ...leadForm, eventId: e.target.value })}
+                onChange={(e) => {
+                  const ev = events.find((x) => x.id === e.target.value);
+                  setLeadForm({ ...leadForm, eventId: e.target.value, location: ev?.location || '' });
+                }}
                 className={inputCls}
               >
                 {events.map((ev) => (
                   <option key={ev.id} value={ev.id}>{ev.eventCode} — {ev.name}</option>
                 ))}
               </select>
-              <input
-                required
-                value={leadForm.leadName}
-                onChange={(e) => setLeadForm({ ...leadForm, leadName: e.target.value })}
-                placeholder="Lead / Retailer / Society Name *"
-                className={inputCls}
-              />
-              <select
-                value={leadForm.leadType}
-                onChange={(e) => setLeadForm({ ...leadForm, leadType: e.target.value })}
-                className={inputCls}
-              >
-                <option value="Consumer Subscription">Consumer Subscription</option>
-                <option value="Retailer Inquiry">Retailer Inquiry</option>
-                <option value="Society Bulk">Society Bulk</option>
-                <option value="Gym Partnership">Gym Partnership</option>
-              </select>
-              <input
-                value={leadForm.interestedProducts}
-                onChange={(e) => setLeadForm({ ...leadForm, interestedProducts: e.target.value })}
-                placeholder="Interested Products"
-                className={inputCls}
-              />
-              <label className="flex items-center gap-2 text-[#0C1C12] dark:text-[#ECFDF4] cursor-pointer">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <input
-                  type="checkbox"
-                  checked={leadForm.contactConsent}
-                  onChange={(e) => setLeadForm({ ...leadForm, contactConsent: e.target.checked })}
-                  className="accent-[#0D6E47] dark:accent-[#10B981]"
-                />
-                Contact consent provided
-              </label>
-              {leadForm.contactConsent && (
-                <input
-                  value={leadForm.contactInfo}
-                  onChange={(e) => setLeadForm({ ...leadForm, contactInfo: e.target.value })}
-                  placeholder="Phone or email"
+                  required
+                  value={leadForm.leadName}
+                  onChange={(e) => setLeadForm({ ...leadForm, leadName: e.target.value })}
+                  placeholder="Customer / Visitor Name *"
                   className={inputCls}
                 />
-              )}
+                <input
+                  required
+                  type="tel"
+                  value={leadForm.contactInfo}
+                  onChange={(e) => setLeadForm({ ...leadForm, contactInfo: e.target.value })}
+                  placeholder="Phone Number *"
+                  className={`${inputCls} font-mono`}
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <select
+                  value={leadForm.leadType}
+                  onChange={(e) => setLeadForm({ ...leadForm, leadType: e.target.value })}
+                  className={inputCls}
+                >
+                  <option value="Consumer Subscription">Consumer Subscription</option>
+                  <option value="Walk-in Prospect">Walk-in Prospect</option>
+                  <option value="Retailer Inquiry">Retailer Inquiry</option>
+                  <option value="Society Bulk">Society Bulk</option>
+                  <option value="Gym Partnership">Gym Partnership</option>
+                </select>
+                <input
+                  value={leadForm.interestedProducts}
+                  onChange={(e) => setLeadForm({ ...leadForm, interestedProducts: e.target.value })}
+                  placeholder="Interested Products"
+                  className={inputCls}
+                />
+              </div>
+              <input
+                value={leadForm.notes}
+                onChange={(e) => setLeadForm({ ...leadForm, notes: e.target.value })}
+                placeholder="Conversation notes / follow-up timing (optional)"
+                className={inputCls}
+              />
               <button type="submit" disabled={submitting} className="w-full py-2.5 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl font-semibold cursor-pointer transition-colors">
-                Save Lead
+                {submitting ? 'Saving...' : 'Save Collecting Lead'}
               </button>
             </form>
           )}
@@ -749,6 +798,67 @@ export const SalesView: React.FC<{ currentUser: DbUser }> = ({ currentUser }) =>
             </table>
           </div>
         </div>
+      </div>
+
+      {/* Collected Leads Ledger */}
+      <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl overflow-hidden text-xs">
+        <div className="px-5 py-3.5 border-b border-[#D7E2D8] dark:border-[#1F3528] flex items-center justify-between gap-2">
+          <span className="text-sm font-display font-bold text-[#0C1C12] dark:text-[#ECFDF4]">
+            Collected Stall Leads ({(data.leads || []).length})
+          </span>
+          <span className="text-[11px] text-[#617869] dark:text-[#7C9887]">
+            Walk-in numbers &amp; prospect inquiries across events
+          </span>
+        </div>
+        {(data.leads || []).length === 0 ? (
+          <div className="p-6 text-[#425B4B] dark:text-[#A6C0B0]">
+            No walk-in leads collected yet. Use &ldquo;Collecting Lead&rdquo; above to capture customer name &amp; number.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left">
+              <thead className="bg-[#FAFDFB] dark:bg-[#122219] text-[#425B4B] dark:text-[#A6C0B0] border-b border-[#D7E2D8] dark:border-[#1F3528]">
+                <tr>
+                  <th className="py-2.5 px-4">Date</th>
+                  <th className="py-2.5 px-4">Lead / Visitor</th>
+                  <th className="py-2.5 px-3">Phone</th>
+                  <th className="py-2.5 px-3">Event</th>
+                  <th className="py-2.5 px-3">Interest &amp; Type</th>
+                  <th className="py-2.5 px-4">Logged By</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#D7E2D8] dark:divide-[#1F3528] text-[#0C1C12] dark:text-[#ECFDF4]">
+                {(data.leads || []).slice(0, 40).map((l: any) => {
+                  const ev = events.find((x) => x.id === l.eventId);
+                  const phone = leadContacts.get(l.id) || l.mobileMasked || l.contactInfo || '-';
+                  return (
+                    <tr key={l.id}>
+                      <td className="py-2.5 px-4 font-mono tabular-nums text-[#425B4B] dark:text-[#A6C0B0]">
+                        {String(l.leadDate || l.createdAt || '').slice(0, 10) || '-'}
+                      </td>
+                      <td className="py-2.5 px-4 font-medium text-[#0C1C12] dark:text-[#ECFDF4]">
+                        {l.leadName || 'Walk-in Visitor'}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono font-semibold text-[#0D6E47] dark:text-[#34D399]">
+                        {phone}
+                      </td>
+                      <td className="py-2.5 px-3 text-[#425B4B] dark:text-[#A6C0B0]">
+                        {ev ? `${ev.eventCode} · ${ev.name}` : l.location || '-'}
+                      </td>
+                      <td className="py-2.5 px-3 text-[#425B4B] dark:text-[#A6C0B0]">
+                        <span>{l.leadType || 'Consumer Subscription'}</span>
+                        {l.interestedProducts ? ` · ${l.interestedProducts}` : ''}
+                      </td>
+                      <td className="py-2.5 px-4 text-[#425B4B] dark:text-[#A6C0B0]">
+                        {l.recordedByName || 'Field Team'}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
     </div>
   );
