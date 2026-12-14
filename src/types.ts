@@ -570,3 +570,54 @@ export interface MarketRadarFeedSnapshot {
   webSources: MarketRadarWebSource[];
   updates: MarketRadarUpdateItem[];
 }
+
+export type LaunchPurchaseIntent = 'Will Buy' | 'Maybe' | 'Not Interested';
+export type LaunchPriceFeedback = 'Value Deal' | 'Worth It' | 'Slightly Expensive';
+
+export interface LaunchProductCatalogItem {
+  id: string;
+  name: string;
+  category: string;
+  targetLaunchWindow?: string;
+  targetPriceInr?: number | null;
+  isActive: boolean;
+}
+
+export interface LaunchCatalogConfig {
+  products: LaunchProductCatalogItem[];
+  updatedBy?: string;
+  updatedByName?: string;
+  updatedAt?: string;
+}
+
+export interface LaunchProductReviewItem {
+  id: string;
+  reviewCode: string;
+  eventId: string;
+  eventName?: string;
+  eventCode?: string;
+  weekKey: string;
+  productName: string;
+  productCategory?: string | null;
+  batchCode?: string | null;
+  samplesGiven: number;
+  tasteRating: number;
+  aromaTextureRating?: number | null;
+  packagingRating?: number | null;
+  purchaseIntent: LaunchPurchaseIntent;
+  priceFeedback?: LaunchPriceFeedback | null;
+  expectedPriceInr?: number | null;
+  sentiment: 'Positive' | 'Neutral' | 'Negative';
+  customerName?: string | null;
+  mobileMasked?: string | null;
+  contactConsent?: boolean;
+  reviewText: string;
+  location: string;
+  reviewDate: string;
+  recordedBy: string;
+  recordedByName: string;
+  recordedByRole: MemberTier;
+  isDemo?: boolean;
+  createdAt: string;
+}
+

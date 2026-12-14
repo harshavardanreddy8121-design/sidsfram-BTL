@@ -36,6 +36,7 @@ import {
   FileText,
   Filter,
   Flame,
+  FlaskConical,
   MapPin,
   Plus,
   Radio,
@@ -86,7 +87,13 @@ import {
   MemberActivityInspectorModal,
   MemberActivityRecord,
 } from './MemberActivityInspectorModal';
+import { LaunchProductReviewsTracker } from './LaunchProductReviewsTracker';
 import { MarketRadarView } from './MarketRadarView';
+import {
+  RegionalMetricKind,
+  RegionalMetricModal,
+  RegionalMetricTabOption,
+} from './RegionalMetricModal';
 
 interface LeadershipDashboardViewProps {
   currentUser: DbUser;
@@ -260,7 +267,7 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [sheetResultUrl, setSheetResultUrl] = useState<string | null>(null);
-  const [workspaceMode, setWorkspaceMode] = useState<'btl' | 'target-leaderboard' | 'team-targets' | 'market-radar'>('btl');
+  const [workspaceMode, setWorkspaceMode] = useState<'btl' | 'target-leaderboard' | 'team-targets' | 'product-reviews' | 'market-radar'>('btl');
 
   // Field Force & Intern Target Clearance Leaderboard filter state
   const [targetClearanceFilter, setTargetClearanceFilter] = useState<'all' | 'cleared' | 'on_track' | 'at_risk'>('all');
@@ -321,7 +328,7 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
   const [datePreset, setDatePreset] = useState<DateRangePreset>('This Month');
   const [customStartDate, setCustomStartDate] = useState<string>(() => addDaysIso(todayIso, -29));
   const [customEndDate, setCustomEndDate] = useState<string>(todayIso);
-  const [activityScope, setActivityScope] = useState<ActivityScopeFilter>('COMPLETED');
+  const [activityScope, setActivityScope] = useState<ActivityScopeFilter>('ALL');
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('All');
   const [localityFilter, setLocalityFilter] = useState<string>('ALL');
   const [trendGranularity, setTrendGranularity] = useState<TrendGranularity>('weekly');
@@ -358,9 +365,24 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
 
   // Interactive KPI Drilldown Tab & Ground Intelligence visual lens
   const [activeKpiTab, setActiveKpiTab] = useState<LeadershipKpiTab | null>(null);
+  const [regionalModalMetric, setRegionalModalMetric] = useState<RegionalMetricKind | null>(null);
   const [intelligenceLens, setIntelligenceLens] = useState<IntelligenceLens>('customer');
   const [selectedEventInsightId, setSelectedEventInsightId] = useState<string | null>(null);
   const [inspectedTeamMember, setInspectedTeamMember] = useState<MemberActivityRecord | null>(null);
+
+  const leadershipRegionalMetrics: RegionalMetricTabOption[] = useMemo(
+    () => [
+      { id: 'cac', label: 'True BTL CAC' },
+      { id: 'sampling', label: 'Sampling → Sub' },
+      { id: 'budget', label: 'Budget Utilization' },
+      { id: 'roi', label: 'Aggregated ROI' },
+      { id: 'installations', label: 'Installations' },
+      { id: 'recharges', label: 'Recharges' },
+      { id: 'leads', label: 'Total Leads' },
+      { id: 'footfall', label: 'Total Footfall' },
+    ],
+    []
+  );
 
   // AI Founder Brief state
   const [aiBrief, setAiBrief] = useState<FounderBriefResponse | null>(null);
@@ -416,12 +438,13 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
   const activeWindow = useMemo(() => {
     let startDate = currentWeek.startDate;
     let endDate = currentWeek.endDate;
+    const latestEnd = currentWeek.endDate > todayIso ? currentWeek.endDate : todayIso;
     if (datePreset === 'This Month') {
       startDate = addDaysIso(todayIso, -29);
-      endDate = todayIso;
+      endDate = latestEnd;
     } else if (datePreset === 'Last Quarter') {
       startDate = addDaysIso(todayIso, -89);
-      endDate = todayIso;
+      endDate = latestEnd;
     } else if (datePreset === 'Custom') {
       startDate = customStartDate <= customEndDate ? customStartDate : customEndDate;
       endDate = customEndDate >= customStartDate ? customEndDate : customStartDate;
@@ -486,12 +509,20 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
       const filteredEvents = windowEventsAllScopes.filter(matchesScope);
       const filteredEventIds = new Set(filteredEvents.map((e) => e.id));
 
-      const isScopeRestricted = effectiveScope !== 'ALL';
-      const hasCategoryOrLocality = categoryFilter !== 'All' || localityFilter !== 'ALL';
       const belongsToFilteredEvent = (evId: string | undefined, recDate: string) => {
         if (!evId) return false;
         if (filteredEventIds.has(evId)) return true;
-        if (hasCategoryOrLocality || isScopeRestricted) return false;
+        const parentEv = evMap.get(evId);
+        if (!parentEv || !matchesScope(parentEv)) return false;
+        if (categoryFilter !== 'All' && mapEventCategoryBucket(parentEv.category) !== categoryFilter) {
+          return false;
+        }
+        if (
+          localityFilter !== 'ALL' &&
+          parentEv.location.trim().toLowerCase() !== localityFilter.trim().toLowerCase()
+        ) {
+          return false;
+        }
         return inRange(recDate);
       };
 
@@ -502,7 +533,7 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
         belongsToFilteredEvent(t.eventId, getRecordDate(evMap, t.trialDate, t.eventId, t.createdAt))
       );
       const leads = dataset.leads.filter((l) =>
-        belongsToFilteredEvent(l.eventId, getRecordDate(evMap, undefined, l.eventId, l.createdAt))
+        belongsToFilteredEvent(l.eventId, getRecordDate(evMap, (l as any).leadDate, l.eventId, l.createdAt))
       );
       const feedback = dataset.feedback.filter((f) =>
         belongsToFilteredEvent(f.eventId, getRecordDate(evMap, f.feedbackDate, f.eventId, f.createdAt))
@@ -647,7 +678,7 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
 
       const totalBtlSpendInr = eventSpendInr + travelSpendInr + sampleCostInr;
 
-      const totalVerifiedConversions = Array.from(eventConversionStats.values()).reduce(
+      const eventConversionsSum = Array.from(eventConversionStats.values()).reduce(
         (sum, x) => sum + x.conversions,
         0
       );
@@ -656,6 +687,7 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
         totalPaidRecharges + convertedLeadsCount,
         trialConversions > 0 ? trialConversions : salesPurchasers
       );
+      const totalVerifiedConversions = Math.max(eventConversionsSum, totalSubscriptions);
       const tastingBase = Math.max(totalSamples, trialTastings);
       const samplingConversionDenominator = tastingBase > 0 ? tastingBase : totalFootfall;
 
@@ -963,8 +995,11 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
     allocatedPeriodBudgetInr > 0 && currentStats
       ? Math.round((currentStats.totalBtlSpendInr / allocatedPeriodBudgetInr) * 100)
       : 0;
+  const remainingPeriodBudgetInr = currentStats
+    ? Math.round(allocatedPeriodBudgetInr - currentStats.totalBtlSpendInr)
+    : allocatedPeriodBudgetInr;
 
-  const primaryBudgetPct = scheduledBudgetUtilizationPct ?? periodBudgetUtilizationPct;
+  const primaryBudgetPct = periodBudgetUtilizationPct;
 
   const burnStatus: { label: 'On Track' | 'Watch' | 'Over Budget'; tone: 'green' | 'amber' | 'red' } =
     primaryBudgetPct > 100
@@ -1325,6 +1360,7 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
   const memberActivityRoster = useMemo<MemberActivityRecord[]>(() => {
     if (!currentStats || !dataset) return [];
     const evMap = new Map<string, BtlEvent>(currentStats.filteredEvents.map((e) => [e.id, e]));
+    const allEventsMap = new Map<string, BtlEvent>(dataset.events.map((e) => [e.id, e]));
     const memberMap = new Map<
       string,
       { name: string; uid: string | null; memberTier: 'Full-Timer' | 'Intern'; region: string }
@@ -1399,19 +1435,19 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
       }
 
       const belongs = (item: any, explicitName?: string | null): boolean => {
+        const uid = item.recordedBy || item.createdBy || item.actorUid;
+        if (prof.uid && uid && uid === prof.uid) return true;
+        if (uid && uidToName.get(uid) === key) return true;
         const exp = String(explicitName || '').trim().toLowerCase();
         if (exp) return exp === key;
         const recByName = String(item.recordedByName || '').trim().toLowerCase();
         if (recByName) return recByName === key;
-        const uid = item.recordedBy || item.createdBy;
-        if (prof.uid && uid === prof.uid) return true;
-        if (uid && uidToName.get(uid) === key) return true;
         return false;
       };
 
       const mSales = currentStats.sales.filter((s: any) => {
         if (belongs(s)) return true;
-        const ev = evMap.get(s.eventId);
+        const ev = evMap.get(s.eventId) || allEventsMap.get(s.eventId);
         return String(ev?.pocName || ev?.teamLeaderName || '').trim().toLowerCase() === key;
       });
       const mFeedback = currentStats.feedback.filter((f) => belongs(f, f.assignedMemberName));
@@ -1419,15 +1455,15 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
       const mCoupons = currentStats.coupons.filter((c) => belongs(c, c.recordedByName));
       const mRecharges = currentStats.recharges.filter((r) => belongs(r, r.recordedByName));
       const mMedia = (dataset.media || []).filter(
-        (m: any) => evMap.has(m.eventId) && belongs(m, m.uploadedByName)
+        (m: any) => (evMap.has(m.eventId) || allEventsMap.has(m.eventId)) && belongs(m, m.uploadedByName)
       );
 
       for (const rec of [...mSales, ...mFeedback, ...mLeads, ...mCoupons, ...mRecharges, ...mMedia]) {
-        if (rec.eventId && evMap.has(rec.eventId)) evIds.add(rec.eventId);
+        if (rec.eventId && (evMap.has(rec.eventId) || allEventsMap.has(rec.eventId))) evIds.add(rec.eventId);
       }
 
       const participatedEvents = Array.from(evIds)
-        .map((id) => evMap.get(id))
+        .map((id) => evMap.get(id) || allEventsMap.get(id))
         .filter((ev): ev is BtlEvent => Boolean(ev))
         .sort((a, b) => String(b.eventDate || '').localeCompare(String(a.eventDate || '')))
         .map((ev) => ({
@@ -1477,7 +1513,7 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
         mediaCount: mMedia.length,
         participatedEvents,
         recentRecharges: mRecharges.map((r) => {
-          const ev = evMap.get(r.eventId);
+          const ev = evMap.get(r.eventId) || allEventsMap.get(r.eventId);
           return {
             id: r.id,
             eventCode: ev?.eventCode,
@@ -1491,7 +1527,7 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
           };
         }),
         recentLeads: mLeads.map((l: any) => {
-          const ev = evMap.get(l.eventId);
+          const ev = evMap.get(l.eventId) || allEventsMap.get(l.eventId);
           return {
             id: l.id,
             eventCode: ev?.eventCode,
@@ -1505,7 +1541,7 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
           };
         }),
         recentFeedbacks: mFeedback.map((f) => {
-          const ev = evMap.get(f.eventId);
+          const ev = evMap.get(f.eventId) || allEventsMap.get(f.eventId);
           return {
             id: f.id,
             eventCode: ev?.eventCode,
@@ -2961,7 +2997,7 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
 
         {/* Leadership Workspace Mode Switcher */}
         <div className="pt-3 border-t border-[#D7E2D8] dark:border-[#1F3528] flex flex-wrap items-center justify-between gap-3">
-          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#F3F6F3] dark:bg-[#15261D] border border-[#D7E2D8] dark:border-[#1F3528]">
+          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#F3F6F3] dark:bg-[#15261D] border border-[#D7E2D8] dark:border-[#1F3528] overflow-x-auto max-w-full">
             <button
               type="button"
               onClick={() => setWorkspaceMode('btl')}
@@ -3000,6 +3036,21 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
             </button>
             <button
               type="button"
+              onClick={() => setWorkspaceMode('product-reviews')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                workspaceMode === 'product-reviews'
+                  ? 'bg-[#0D6E47] dark:bg-[#10B981] text-white dark:text-[#04120B]'
+                  : 'text-[#425B4B] dark:text-[#A6C0B0] hover:text-[#0C1C12] dark:hover:text-[#ECFDF4]'
+              }`}
+            >
+              <FlaskConical className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                Product Launch Reviews
+                {dataset?.launchReviews?.length ? ` (${dataset.launchReviews.length})` : ''}
+              </span>
+            </button>
+            <button
+              type="button"
               onClick={() => setWorkspaceMode('market-radar')}
               className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
                 workspaceMode === 'market-radar'
@@ -3014,6 +3065,8 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
           <span className="text-[11px] text-[#617869] dark:text-[#86A392]">
             {workspaceMode === 'market-radar'
               ? 'External web & social intelligence · Akshayakalpa, Amul & dairy market'
+              : workspaceMode === 'product-reviews'
+              ? 'New product pre-launch taste sampling counts, ratings & consumer reviews'
               : workspaceMode === 'team-targets'
               ? 'Global team targets, lead quotas, recharge goals & single-click apply'
               : workspaceMode === 'target-leaderboard'
@@ -3480,6 +3533,16 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
             </button>
           </div>
         </div>
+      ) : workspaceMode === 'product-reviews' ? (
+        <LaunchProductReviewsTracker
+          currentUser={currentUser}
+          reviews={dataset?.launchReviews || []}
+          launchCatalogConfig={
+            dataset?.launchCatalogConfig || { products: [] }
+          }
+          events={dataset?.events || []}
+          onCatalogSaved={loadData}
+        />
       ) : workspaceMode === 'target-leaderboard' ? (
         renderTargetClearanceLeaderboard(true)
       ) : (
@@ -3542,10 +3605,17 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
       {/* 1. Primary Executive KPI Strip (Interactive Tabs: True CAC, Sampling Conv, Budget Utilization, Event ROI) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         {/* KPI Tab 1: True BTL CAC */}
-        <button
-          type="button"
+        <div
+          role="button"
+          tabIndex={0}
           aria-pressed={activeKpiTab === 'cac'}
           onClick={() => setActiveKpiTab((prev) => (prev === 'cac' ? null : 'cac'))}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              setActiveKpiTab((prev) => (prev === 'cac' ? null : 'cac'));
+            }
+          }}
           className={`text-left rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-3 border transition-colors cursor-pointer ${
             activeKpiTab === 'cac'
               ? 'bg-[#F3FAF5] dark:bg-[#13291E] border-[#0D6E47] dark:border-[#34D399] ring-1 ring-[#0D6E47] dark:ring-[#34D399]'
@@ -3590,21 +3660,42 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
               <div className="bg-[#D97706]" style={{ width: `${travelSpendSharePct}%` }} title={`Travel: ${travelSpendSharePct}%`} />
               <div className="bg-[#2563EB]" style={{ width: `${sampleSpendSharePct}%` }} title={`Samples: ${sampleSpendSharePct}%`} />
             </div>
-            <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-[#425B4B] dark:text-[#A6C0B0]">
+            <div className="flex items-center justify-between gap-2 text-[10px] font-mono tabular-nums text-[#425B4B] dark:text-[#A6C0B0]">
               <span>Evt {eventSpendSharePct}% · Trv {travelSpendSharePct}% · Smp {sampleSpendSharePct}%</span>
-              <span className="inline-flex items-center gap-0.5 font-sans font-semibold text-[#0D6E47] dark:text-[#34D399]">
-                {activeKpiTab === 'cac' ? 'Hide CAC breakdown' : `${currentStats?.totalVerifiedConversions || 0} conv`}
-                <ChevronRight className={`w-3 h-3 transition-transform ${activeKpiTab === 'cac' ? 'rotate-90' : ''}`} />
-              </span>
+              <div className="inline-flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setRegionalModalMetric('cac');
+                  }}
+                  aria-haspopup="dialog"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219] text-[#0D6E47] dark:text-[#34D399] font-sans font-semibold hover:border-[#0D6E47] cursor-pointer"
+                >
+                  <MapPin className="w-2.5 h-2.5" />
+                  Regional
+                </button>
+                <span className="inline-flex items-center gap-0.5 font-sans font-semibold text-[#0D6E47] dark:text-[#34D399]">
+                  {activeKpiTab === 'cac' ? 'Hide' : `${currentStats?.totalVerifiedConversions || 0} conv`}
+                  <ChevronRight className={`w-3 h-3 transition-transform ${activeKpiTab === 'cac' ? 'rotate-90' : ''}`} />
+                </span>
+              </div>
             </div>
           </div>
-        </button>
+        </div>
 
         {/* KPI Tab 2: Sampling-to-Subscription Conversion */}
-        <button
-          type="button"
+        <div
+          role="button"
+          tabIndex={0}
           aria-pressed={activeKpiTab === 'sampling'}
           onClick={() => setActiveKpiTab((prev) => (prev === 'sampling' ? null : 'sampling'))}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              setActiveKpiTab((prev) => (prev === 'sampling' ? null : 'sampling'));
+            }
+          }}
           className={`text-left rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-3 border transition-colors cursor-pointer ${
             activeKpiTab === 'sampling'
               ? 'bg-[#F3FAF5] dark:bg-[#13291E] border-[#0D6E47] dark:border-[#34D399] ring-1 ring-[#0D6E47] dark:ring-[#34D399]'
@@ -3642,20 +3733,41 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
             />
           </div>
 
-          <div className="flex items-center justify-between text-[11px] text-[#425B4B] dark:text-[#A6C0B0] font-mono tabular-nums pt-1 border-t border-[#E2EAE3] dark:border-[#1B3124] w-full">
-            <span>{currentStats?.totalSubscriptions ?? 0} subs / {(currentStats?.tastingBase || currentStats?.totalFootfall || 0).toLocaleString('en-IN')} {currentStats?.tastingBase ? 'smp' : 'ff'}</span>
-            <span className="inline-flex items-center gap-0.5 font-sans font-semibold text-[#0D6E47] dark:text-[#34D399]">
-              {activeKpiTab === 'sampling' ? 'Hide' : 'Funnel'}
-              <ChevronRight className={`w-3 h-3 transition-transform ${activeKpiTab === 'sampling' ? 'rotate-90' : ''}`} />
-            </span>
+          <div className="flex items-center justify-between gap-2 text-[11px] text-[#425B4B] dark:text-[#A6C0B0] font-mono tabular-nums pt-1 border-t border-[#E2EAE3] dark:border-[#1B3124] w-full">
+            <span className="truncate">{currentStats?.totalSubscriptions ?? 0} subs / {(currentStats?.tastingBase || currentStats?.totalFootfall || 0).toLocaleString('en-IN')} {currentStats?.tastingBase ? 'smp' : 'ff'}</span>
+            <div className="inline-flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setRegionalModalMetric('sampling');
+                }}
+                aria-haspopup="dialog"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219] text-[#0D6E47] dark:text-[#34D399] font-sans text-[10px] font-semibold hover:border-[#0D6E47] cursor-pointer"
+              >
+                <MapPin className="w-2.5 h-2.5" />
+                Regional
+              </button>
+              <span className="inline-flex items-center gap-0.5 font-sans font-semibold text-[#0D6E47] dark:text-[#34D399]">
+                {activeKpiTab === 'sampling' ? 'Hide' : 'Funnel'}
+                <ChevronRight className={`w-3 h-3 transition-transform ${activeKpiTab === 'sampling' ? 'rotate-90' : ''}`} />
+              </span>
+            </div>
           </div>
-        </button>
+        </div>
 
         {/* KPI Tab 3: Budget Utilization */}
-        <button
-          type="button"
+        <div
+          role="button"
+          tabIndex={0}
           aria-pressed={activeKpiTab === 'budget'}
           onClick={() => setActiveKpiTab((prev) => (prev === 'budget' ? null : 'budget'))}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              setActiveKpiTab((prev) => (prev === 'budget' ? null : 'budget'));
+            }
+          }}
           className={`text-left rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-3 border transition-colors cursor-pointer ${
             activeKpiTab === 'budget'
               ? 'bg-[#F3FAF5] dark:bg-[#13291E] border-[#0D6E47] dark:border-[#34D399] ring-1 ring-[#0D6E47] dark:ring-[#34D399]'
@@ -3664,7 +3776,7 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
         >
           <div className="flex items-center justify-between gap-2 w-full">
             <span className="text-[11px] font-semibold text-[#425B4B] dark:text-[#A6C0B0]">
-              {scheduledBudgetUtilizationPct !== null ? 'Event Budget Utilization' : 'Period Budget Utilization'}
+              Period Budget Utilization
             </span>
             <span
               className={`font-mono text-[11px] font-semibold tabular-nums ${
@@ -3680,11 +3792,9 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
           </div>
 
           <div className="font-display text-2xl sm:text-3xl font-bold font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4] w-full">
-            {scheduledBudgetUtilizationPct !== null
-              ? formatShortInr(scheduledBudgetSpendInr)
-              : formatShortInr(currentStats?.totalBtlSpendInr || 0)}
+            {formatShortInr(currentStats?.totalBtlSpendInr || 0)}
             <span className="text-xs font-normal text-[#425B4B] dark:text-[#A6C0B0]">
-              {' '}/ {formatShortInr(scheduledBudgetUtilizationPct !== null ? scheduledBudgetSumInr : allocatedPeriodBudgetInr)}
+              {' '}/ {formatShortInr(allocatedPeriodBudgetInr)}
             </span>
           </div>
 
@@ -3701,27 +3811,47 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
                 style={{ width: `${Math.min(100, primaryBudgetPct)}%` }}
               />
             </div>
-            <div className="flex items-center justify-between text-[11px] text-[#425B4B] dark:text-[#A6C0B0] font-mono tabular-nums">
-              <span>
-                {scheduledBudgetUtilizationPct !== null
-                  ? scheduledBudgetSumInr - scheduledBudgetSpendInr >= 0
-                    ? `Under ${formatShortInr(scheduledBudgetSumInr - scheduledBudgetSpendInr)}`
-                    : `Over ${formatShortInr(scheduledBudgetSpendInr - scheduledBudgetSumInr)}`
-                  : `All-In ${formatShortInr(currentStats?.totalBtlSpendInr || 0)}`}
+            <div className="flex items-center justify-between gap-2 text-[11px] text-[#425B4B] dark:text-[#A6C0B0] font-mono tabular-nums">
+              <span className="truncate">
+                {remainingPeriodBudgetInr >= 0
+                  ? `Rem ${formatShortInr(remainingPeriodBudgetInr)}`
+                  : `Over ${formatShortInr(Math.abs(remainingPeriodBudgetInr))}`}
+                {scheduledBudgetUtilizationPct !== null ? ` · Evt ${scheduledBudgetUtilizationPct}%` : ''}
               </span>
-              <span className="inline-flex items-center gap-0.5 font-sans font-semibold text-[#0D6E47] dark:text-[#34D399]">
-                {activeKpiTab === 'budget' ? 'Hide' : 'Breakdown'}
-                <ChevronRight className={`w-3 h-3 transition-transform ${activeKpiTab === 'budget' ? 'rotate-90' : ''}`} />
-              </span>
+              <div className="inline-flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setRegionalModalMetric('budget');
+                  }}
+                  aria-haspopup="dialog"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219] text-[#0D6E47] dark:text-[#34D399] font-sans text-[10px] font-semibold hover:border-[#0D6E47] cursor-pointer"
+                >
+                  <MapPin className="w-2.5 h-2.5" />
+                  Regional
+                </button>
+                <span className="inline-flex items-center gap-0.5 font-sans font-semibold text-[#0D6E47] dark:text-[#34D399]">
+                  {activeKpiTab === 'budget' ? 'Hide' : 'Breakdown'}
+                  <ChevronRight className={`w-3 h-3 transition-transform ${activeKpiTab === 'budget' ? 'rotate-90' : ''}`} />
+                </span>
+              </div>
             </div>
           </div>
-        </button>
+        </div>
 
         {/* KPI Tab 4: Aggregated Event ROI */}
-        <button
-          type="button"
+        <div
+          role="button"
+          tabIndex={0}
           aria-pressed={activeKpiTab === 'roi'}
           onClick={() => setActiveKpiTab((prev) => (prev === 'roi' ? null : 'roi'))}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              setActiveKpiTab((prev) => (prev === 'roi' ? null : 'roi'));
+            }
+          }}
           className={`text-left rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-3 border transition-colors cursor-pointer ${
             activeKpiTab === 'roi'
               ? 'bg-[#F3FAF5] dark:bg-[#13291E] border-[#0D6E47] dark:border-[#34D399] ring-1 ring-[#0D6E47] dark:ring-[#34D399]'
@@ -3765,23 +3895,44 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
             </span>
           </div>
 
-          <div className="flex items-center justify-between text-[11px] font-mono tabular-nums pt-1 border-t border-[#E2EAE3] dark:border-[#1B3124] text-[#425B4B] dark:text-[#A6C0B0] w-full">
-            <span>Rev {formatShortInr(currentStats?.totalCombinedRevenue || 0)} · Direct {directRoiOverallPct >= 0 ? `+${directRoiOverallPct}%` : `${directRoiOverallPct}%`}</span>
-            <span className="inline-flex items-center gap-0.5 font-sans font-semibold text-[#0D6E47] dark:text-[#34D399]">
-              {activeKpiTab === 'roi' ? 'Hide' : 'P&L'}
-              <ChevronRight className={`w-3 h-3 transition-transform ${activeKpiTab === 'roi' ? 'rotate-90' : ''}`} />
-            </span>
+          <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums pt-1 border-t border-[#E2EAE3] dark:border-[#1B3124] text-[#425B4B] dark:text-[#A6C0B0] w-full">
+            <span className="truncate">Rev {formatShortInr(currentStats?.totalCombinedRevenue || 0)} · Dir {directRoiOverallPct >= 0 ? `+${directRoiOverallPct}%` : `${directRoiOverallPct}%`}</span>
+            <div className="inline-flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setRegionalModalMetric('roi');
+                }}
+                aria-haspopup="dialog"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219] text-[#0D6E47] dark:text-[#34D399] font-sans text-[10px] font-semibold hover:border-[#0D6E47] cursor-pointer"
+              >
+                <MapPin className="w-2.5 h-2.5" />
+                Regional
+              </button>
+              <span className="inline-flex items-center gap-0.5 font-sans font-semibold text-[#0D6E47] dark:text-[#34D399]">
+                {activeKpiTab === 'roi' ? 'Hide' : 'P&L'}
+                <ChevronRight className={`w-3 h-3 transition-transform ${activeKpiTab === 'roi' ? 'rotate-90' : ''}`} />
+              </span>
+            </div>
           </div>
-        </button>
+        </div>
       </div>
 
       {/* 1A. Small KPI Metric Tabs (Total Installations, Total Recharges, Total Leads, Total Footfall) */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         {/* Small Tab 1: Total Installations */}
-        <button
-          type="button"
+        <div
+          role="button"
+          tabIndex={0}
           aria-pressed={activeKpiTab === 'installations'}
           onClick={() => setActiveKpiTab((prev) => (prev === 'installations' ? null : 'installations'))}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              setActiveKpiTab((prev) => (prev === 'installations' ? null : 'installations'));
+            }
+          }}
           className={`text-left rounded-xl p-3 sm:p-3.5 flex flex-col justify-between gap-2 border transition-all cursor-pointer relative overflow-hidden ${
             activeKpiTab === 'installations'
               ? 'bg-[#F3FAF5] dark:bg-[#13291E] border-[#0D6E47] dark:border-[#34D399] ring-2 ring-[#0D6E47] dark:ring-[#34D399] shadow-xs'
@@ -3817,20 +3968,41 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
             />
           </div>
 
-          <div className="flex items-center justify-between text-[10px] font-mono tabular-nums pt-1 border-t border-[#E2EAE3] dark:border-[#1B3124] text-[#425B4B] dark:text-[#A6C0B0] w-full">
-            <span>{installToRechargeConvPct}% recharged</span>
-            <span className="inline-flex items-center gap-0.5 font-sans font-semibold text-[#0D6E47] dark:text-[#34D399]">
-              {activeKpiTab === 'installations' ? 'Hide' : 'Details'}
-              <ChevronRight className={`w-3 h-3 transition-transform ${activeKpiTab === 'installations' ? 'rotate-90' : ''}`} />
-            </span>
+          <div className="flex items-center justify-between gap-1.5 text-[10px] font-mono tabular-nums pt-1 border-t border-[#E2EAE3] dark:border-[#1B3124] text-[#425B4B] dark:text-[#A6C0B0] w-full">
+            <span className="truncate">{installToRechargeConvPct}% recharged</span>
+            <div className="inline-flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setRegionalModalMetric('installations');
+                }}
+                aria-haspopup="dialog"
+                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219] text-[#0D6E47] dark:text-[#34D399] font-sans font-semibold hover:border-[#0D6E47] cursor-pointer"
+              >
+                <MapPin className="w-2.5 h-2.5" />
+                Regional
+              </button>
+              <span className="inline-flex items-center gap-0.5 font-sans font-semibold text-[#0D6E47] dark:text-[#34D399]">
+                {activeKpiTab === 'installations' ? 'Hide' : 'Details'}
+                <ChevronRight className={`w-3 h-3 transition-transform ${activeKpiTab === 'installations' ? 'rotate-90' : ''}`} />
+              </span>
+            </div>
           </div>
-        </button>
+        </div>
 
         {/* Small Tab 2: Total Recharges */}
-        <button
-          type="button"
+        <div
+          role="button"
+          tabIndex={0}
           aria-pressed={activeKpiTab === 'recharges'}
           onClick={() => setActiveKpiTab((prev) => (prev === 'recharges' ? null : 'recharges'))}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              setActiveKpiTab((prev) => (prev === 'recharges' ? null : 'recharges'));
+            }
+          }}
           className={`text-left rounded-xl p-3 sm:p-3.5 flex flex-col justify-between gap-2 border transition-all cursor-pointer relative overflow-hidden ${
             activeKpiTab === 'recharges'
               ? 'bg-[#F3FAF5] dark:bg-[#13291E] border-[#0D6E47] dark:border-[#34D399] ring-2 ring-[#0D6E47] dark:ring-[#34D399] shadow-xs'
@@ -3871,20 +4043,41 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
             />
           </div>
 
-          <div className="flex items-center justify-between text-[10px] font-mono tabular-nums pt-1 border-t border-[#E2EAE3] dark:border-[#1B3124] text-[#425B4B] dark:text-[#A6C0B0] w-full">
-            <span>Avg {formatInrCompact(avgRechargeTicketInr)}</span>
-            <span className="inline-flex items-center gap-0.5 font-sans font-semibold text-[#0D6E47] dark:text-[#34D399]">
-              {activeKpiTab === 'recharges' ? 'Hide' : 'Details'}
-              <ChevronRight className={`w-3 h-3 transition-transform ${activeKpiTab === 'recharges' ? 'rotate-90' : ''}`} />
-            </span>
+          <div className="flex items-center justify-between gap-1.5 text-[10px] font-mono tabular-nums pt-1 border-t border-[#E2EAE3] dark:border-[#1B3124] text-[#425B4B] dark:text-[#A6C0B0] w-full">
+            <span className="truncate">Avg {formatInrCompact(avgRechargeTicketInr)}</span>
+            <div className="inline-flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setRegionalModalMetric('recharges');
+                }}
+                aria-haspopup="dialog"
+                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219] text-[#0D6E47] dark:text-[#34D399] font-sans font-semibold hover:border-[#0D6E47] cursor-pointer"
+              >
+                <MapPin className="w-2.5 h-2.5" />
+                Regional
+              </button>
+              <span className="inline-flex items-center gap-0.5 font-sans font-semibold text-[#0D6E47] dark:text-[#34D399]">
+                {activeKpiTab === 'recharges' ? 'Hide' : 'Details'}
+                <ChevronRight className={`w-3 h-3 transition-transform ${activeKpiTab === 'recharges' ? 'rotate-90' : ''}`} />
+              </span>
+            </div>
           </div>
-        </button>
+        </div>
 
         {/* Small Tab 3: Total Leads */}
-        <button
-          type="button"
+        <div
+          role="button"
+          tabIndex={0}
           aria-pressed={activeKpiTab === 'leads'}
           onClick={() => setActiveKpiTab((prev) => (prev === 'leads' ? null : 'leads'))}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              setActiveKpiTab((prev) => (prev === 'leads' ? null : 'leads'));
+            }
+          }}
           className={`text-left rounded-xl p-3 sm:p-3.5 flex flex-col justify-between gap-2 border transition-all cursor-pointer relative overflow-hidden ${
             activeKpiTab === 'leads'
               ? 'bg-[#F3FAF5] dark:bg-[#13291E] border-[#0D6E47] dark:border-[#34D399] ring-2 ring-[#0D6E47] dark:ring-[#34D399] shadow-xs'
@@ -3925,20 +4118,41 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
             />
           </div>
 
-          <div className="flex items-center justify-between text-[10px] font-mono tabular-nums pt-1 border-t border-[#E2EAE3] dark:border-[#1B3124] text-[#425B4B] dark:text-[#A6C0B0] w-full">
-            <span>CPL {currentStats && currentStats.costPerLeadInr !== null ? formatInrCompact(currentStats.costPerLeadInr) : '—'}</span>
-            <span className="inline-flex items-center gap-0.5 font-sans font-semibold text-[#0D6E47] dark:text-[#34D399]">
-              {activeKpiTab === 'leads' ? 'Hide' : 'Details'}
-              <ChevronRight className={`w-3 h-3 transition-transform ${activeKpiTab === 'leads' ? 'rotate-90' : ''}`} />
-            </span>
+          <div className="flex items-center justify-between gap-1.5 text-[10px] font-mono tabular-nums pt-1 border-t border-[#E2EAE3] dark:border-[#1B3124] text-[#425B4B] dark:text-[#A6C0B0] w-full">
+            <span className="truncate">CPL {currentStats && currentStats.costPerLeadInr !== null ? formatInrCompact(currentStats.costPerLeadInr) : '—'}</span>
+            <div className="inline-flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setRegionalModalMetric('leads');
+                }}
+                aria-haspopup="dialog"
+                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219] text-[#0D6E47] dark:text-[#34D399] font-sans font-semibold hover:border-[#0D6E47] cursor-pointer"
+              >
+                <MapPin className="w-2.5 h-2.5" />
+                Regional
+              </button>
+              <span className="inline-flex items-center gap-0.5 font-sans font-semibold text-[#0D6E47] dark:text-[#34D399]">
+                {activeKpiTab === 'leads' ? 'Hide' : 'Details'}
+                <ChevronRight className={`w-3 h-3 transition-transform ${activeKpiTab === 'leads' ? 'rotate-90' : ''}`} />
+              </span>
+            </div>
           </div>
-        </button>
+        </div>
 
         {/* Small Tab 4: Total Footfall */}
-        <button
-          type="button"
+        <div
+          role="button"
+          tabIndex={0}
           aria-pressed={activeKpiTab === 'footfall'}
           onClick={() => setActiveKpiTab((prev) => (prev === 'footfall' ? null : 'footfall'))}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              setActiveKpiTab((prev) => (prev === 'footfall' ? null : 'footfall'));
+            }
+          }}
           className={`text-left rounded-xl p-3 sm:p-3.5 flex flex-col justify-between gap-2 border transition-all cursor-pointer relative overflow-hidden ${
             activeKpiTab === 'footfall'
               ? 'bg-[#F3FAF5] dark:bg-[#13291E] border-[#0D6E47] dark:border-[#34D399] ring-2 ring-[#0D6E47] dark:ring-[#34D399] shadow-xs'
@@ -3979,14 +4193,28 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
             />
           </div>
 
-          <div className="flex items-center justify-between text-[10px] font-mono tabular-nums pt-1 border-t border-[#E2EAE3] dark:border-[#1B3124] text-[#425B4B] dark:text-[#A6C0B0] w-full">
-            <span>{footfallToSamplingPct}% sampled</span>
-            <span className="inline-flex items-center gap-0.5 font-sans font-semibold text-[#0D6E47] dark:text-[#34D399]">
-              {activeKpiTab === 'footfall' ? 'Hide' : 'Details'}
-              <ChevronRight className={`w-3 h-3 transition-transform ${activeKpiTab === 'footfall' ? 'rotate-90' : ''}`} />
-            </span>
+          <div className="flex items-center justify-between gap-1.5 text-[10px] font-mono tabular-nums pt-1 border-t border-[#E2EAE3] dark:border-[#1B3124] text-[#425B4B] dark:text-[#A6C0B0] w-full">
+            <span className="truncate">{footfallToSamplingPct}% sampled</span>
+            <div className="inline-flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setRegionalModalMetric('footfall');
+                }}
+                aria-haspopup="dialog"
+                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219] text-[#0D6E47] dark:text-[#34D399] font-sans font-semibold hover:border-[#0D6E47] cursor-pointer"
+              >
+                <MapPin className="w-2.5 h-2.5" />
+                Regional
+              </button>
+              <span className="inline-flex items-center gap-0.5 font-sans font-semibold text-[#0D6E47] dark:text-[#34D399]">
+                {activeKpiTab === 'footfall' ? 'Hide' : 'Details'}
+                <ChevronRight className={`w-3 h-3 transition-transform ${activeKpiTab === 'footfall' ? 'rotate-90' : ''}`} />
+              </span>
+            </div>
           </div>
-        </button>
+        </div>
       </div>
 
       {/* Interactive KPI Deep-Dive Panel */}
@@ -4060,6 +4288,14 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
                   {tab.label}
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={() => setRegionalModalMetric(activeKpiTab)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#0D6E47] dark:border-[#34D399] bg-white dark:bg-[#0F1C15] text-[#0D6E47] dark:text-[#34D399] text-[11px] font-semibold hover:bg-[#F3FAF5] dark:hover:bg-[#13291E] cursor-pointer"
+              >
+                <MapPin className="w-3 h-3" />
+                Regional Modal
+              </button>
               <button
                 type="button"
                 onClick={() => setActiveKpiTab(null)}
@@ -4370,7 +4606,7 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
                     {formatInrCompact(scheduledBudgetSumInr)}
                   </div>
                   <div className="text-[10px] text-[#617869] dark:text-[#7C9887]">
-                    Direct spend: {formatInrCompact(scheduledBudgetSpendInr)} ({scheduledBudgetUtilizationPct ?? 0}%)
+                    All event bills: {formatInrCompact(currentStats.eventSpendInr)} · Budgeted: {formatInrCompact(scheduledBudgetSpendInr)} ({scheduledBudgetUtilizationPct ?? 0}%)
                   </div>
                 </div>
                 <div className="p-3.5 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219]">
@@ -4379,7 +4615,7 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
                     {formatInrCompact(allocatedPeriodBudgetInr)}
                   </div>
                   <div className="text-[10px] text-[#617869] dark:text-[#7C9887]">
-                    All-in spend: {formatInrCompact(currentStats.totalBtlSpendInr)} ({periodBudgetUtilizationPct}%)
+                    All-in spend: {formatInrCompact(currentStats.totalBtlSpendInr)} ({periodBudgetUtilizationPct}%) · Trv {formatInrCompact(currentStats.travelSpendInr)} + Smp {formatInrCompact(currentStats.sampleCostInr)}
                   </div>
                 </div>
                 <div className="p-3.5 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219]">
@@ -6599,9 +6835,20 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
                 </p>
               </div>
             </div>
-            <span className="text-[11px] font-mono font-semibold text-[#0D6E47] dark:text-[#34D399] tabular-nums">
-              {localityRows.reduce((s, l) => s + l.recceApproved, 0)} Ready · {localityRows.reduce((s, l) => s + l.recceActivated, 0)} Active
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-mono font-semibold text-[#0D6E47] dark:text-[#34D399] tabular-nums">
+                {localityRows.reduce((s, l) => s + l.recceApproved, 0)} Ready · {localityRows.reduce((s, l) => s + l.recceActivated, 0)} Active
+              </span>
+              <button
+                type="button"
+                onClick={() => setRegionalModalMetric('roi')}
+                aria-haspopup="dialog"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#0D6E47] dark:border-[#34D399] bg-[#FAFDFB] dark:bg-[#122219] text-[#0D6E47] dark:text-[#34D399] text-[11px] font-semibold hover:bg-[#F3FAF5] dark:hover:bg-[#13291E] cursor-pointer"
+              >
+                <MapPin className="w-3 h-3" />
+                Regional Modal
+              </button>
+            </div>
           </div>
           <div className="overflow-x-auto flex-1">
             <table className="w-full text-left">
@@ -7030,6 +7277,55 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
         onClose={() => setInspectedTeamMember(null)}
         hideOperationalLinks={true}
       />
+
+      {currentStats && (
+        <RegionalMetricModal
+          isOpen={regionalModalMetric !== null}
+          metricKind={regionalModalMetric || 'cac'}
+          availableMetrics={leadershipRegionalMetrics}
+          scopeLabel={`${activeWindow.label}${categoryFilter !== 'All' ? ` · ${categoryFilter}` : ''}${
+            localityFilter !== 'ALL' ? ` · ${localityFilter}` : ''
+          }`}
+          dataset={{
+            events: currentStats.filteredEvents,
+            sales: currentStats.sales,
+            recharges: currentStats.recharges,
+            leads: currentStats.leads,
+            coupons: currentStats.coupons,
+            feedback: currentStats.feedback,
+            trials: currentStats.trials,
+            launchReviews: (dataset?.launchReviews || []).filter((rev) => {
+              const evIds = new Set(currentStats.filteredEvents.map((ev) => ev.id));
+              if (rev.eventId) return evIds.has(rev.eventId);
+              const d = String(rev.reviewDate || rev.createdAt || '').slice(0, 10);
+              return d >= activeWindow.startDate && d <= activeWindow.endDate;
+            }),
+            travelTrips: currentStats.travelTrips,
+            sampleUnitCostInr: Number(dataset?.budgetConfig?.sampleUnitCostInr ?? 25),
+          }}
+          onSelectMetric={(kind) => setRegionalModalMetric(kind)}
+          onClose={() => setRegionalModalMetric(null)}
+          onOpenEvent={(eventId) => {
+            setRegionalModalMetric(null);
+            setSelectedEventInsightId(eventId);
+          }}
+          onOpenInlineWorkspace={(kind) => {
+            const validLeadershipTabs: LeadershipKpiTab[] = [
+              'cac',
+              'sampling',
+              'budget',
+              'roi',
+              'installations',
+              'recharges',
+              'leads',
+              'footfall',
+            ];
+            if (validLeadershipTabs.includes(kind as LeadershipKpiTab)) {
+              setActiveKpiTab(kind as LeadershipKpiTab);
+            }
+          }}
+        />
+      )}
         </>
       )}
     </div>

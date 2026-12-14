@@ -765,6 +765,58 @@
       "title": "EmailSettings",
       "description": "Platform settings placeholder reference.",
       "type": "object"
+    },
+    "LaunchProductReview": {
+      "title": "LaunchProductReview",
+      "description": "Taste sampling counts and customer reviews for upcoming pre-launch Sid's Farm products.",
+      "type": "object",
+      "properties": {
+        "reviewCode": { "type": "string", "maxLength": 40 },
+        "eventId": { "type": "string", "maxLength": 128 },
+        "weekKey": { "type": "string", "maxLength": 20 },
+        "productName": { "type": "string", "maxLength": 160 },
+        "productCategory": { "type": "string", "maxLength": 80 },
+        "batchCode": { "type": "string", "maxLength": 60 },
+        "samplesGiven": { "type": "number" },
+        "tasteRating": { "type": "number" },
+        "aromaTextureRating": { "type": "number" },
+        "packagingRating": { "type": "number" },
+        "purchaseIntent": { "type": "string", "enum": ["Will Buy", "Maybe", "Not Interested"] },
+        "priceFeedback": { "type": "string", "enum": ["Value Deal", "Worth It", "Slightly Expensive"] },
+        "expectedPriceInr": { "type": "number" },
+        "sentiment": { "type": "string", "enum": ["Positive", "Neutral", "Negative"] },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "mobileMasked": { "type": "string", "maxLength": 24 },
+        "contactConsent": { "type": "boolean" },
+        "reviewText": { "type": "string", "maxLength": 2000 },
+        "location": { "type": "string", "maxLength": 160 },
+        "reviewDate": { "type": "string", "format": "date" },
+        "recordedBy": { "type": "string", "maxLength": 128 },
+        "recordedByName": { "type": "string", "maxLength": 120 },
+        "recordedByRole": { "type": "string", "enum": ["Full-Timer", "Intern"] },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "authorizedUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "reviewCode",
+        "eventId",
+        "weekKey",
+        "productName",
+        "samplesGiven",
+        "tasteRating",
+        "purchaseIntent",
+        "sentiment",
+        "reviewText",
+        "reviewDate",
+        "recordedBy",
+        "recordedByName",
+        "recordedByRole",
+        "createdBy",
+        "authorizedUids"
+      ]
     }
   },
   "firestore": {
@@ -899,6 +951,14 @@
     "/market_radar_feeds/{feedId}": {
       "schema": { "$ref": "#/entities/MarketRadarFeed" },
       "description": "Persisted external competitive dairy social & web intelligence radar snapshot."
+    },
+    "/launch_product_reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/LaunchProductReview" },
+      "description": "Pre-launch product taste sample distribution counts and consumer reviews logged by interns and executives."
+    },
+    "/launch_product_reviews/{reviewId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/PrivateContact" },
+      "description": "Isolated consumer contact PII for launch tasting follow-up when consent is granted."
     }
   }
 }

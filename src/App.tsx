@@ -135,7 +135,6 @@ const NAV_SECTIONS: NavSection[] = [
   },
 ];
 
-const ALL_NAV_ITEMS = NAV_SECTIONS.flatMap((s) => s.items);
 const GOOGLE_MAPS_API_KEY = String(import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
 const HAS_VALID_MAPS_KEY = Boolean(GOOGLE_MAPS_API_KEY && !GOOGLE_MAPS_API_KEY.startsWith('MY_'));
 
@@ -167,7 +166,7 @@ export default function App() {
   const [recceNavKey, setRecceNavKey] = useState(0);
   const [leaderboardInitialTab, setLeaderboardInitialTab] = useState<BoardTab>('rankings');
   const [leaderboardNavKey, setLeaderboardNavKey] = useState(0);
-  const [internEntryTab, setInternEntryTab] = useState<'feedback' | 'sales' | 'lead' | 'recharge' | 'coupon' | 'photos'>('feedback');
+  const [internEntryTab, setInternEntryTab] = useState<'feedback' | 'sales' | 'lead' | 'recharge' | 'coupon' | 'photos' | 'launch-tasting'>('feedback');
   const [internNavKey, setInternNavKey] = useState(0);
   const [teamOnboardingTier, setTeamOnboardingTier] = useState<MemberTier>('Full-Timer');
   const [teamAccountType, setTeamAccountType] = useState<AccountOnboardingType>('Full-Timer');
@@ -436,7 +435,7 @@ export default function App() {
       );
       setLeaderboardNavKey((k) => k + 1);
     } else if (nextPage === 'intern-dashboard') {
-      const validInternTabs = ['feedback', 'sales', 'lead', 'recharge', 'coupon', 'photos'] as const;
+      const validInternTabs = ['feedback', 'sales', 'lead', 'recharge', 'coupon', 'photos', 'launch-tasting'] as const;
       if (eventId && (validInternTabs as readonly string[]).includes(eventId)) {
         setInternEntryTab(eventId as (typeof validInternTabs)[number]);
         setInternNavKey((k) => k + 1);
@@ -606,17 +605,6 @@ export default function App() {
       ),
   })).filter((sec) => sec.items.length > 0);
 
-  const pageTitle =
-    isLeadershipSession && OPERATIONAL_PAGES.includes(page)
-      ? 'Leadership Dashboard'
-      : page === 'event-details'
-      ? 'Event Intelligence Profile'
-      : page === 'team'
-      ? isLeadershipSession
-        ? 'Team, Leadership & Access'
-        : 'Intern Access'
-      : ALL_NAV_ITEMS.find((n) => n.id === page)?.label || 'Dashboard';
-
   const appShell = (
     <div className="min-h-screen bg-[#FAF9F4] text-[#111C14] flex">
       {/* Desktop Sidebar */}
@@ -742,7 +730,7 @@ export default function App() {
               </button>
               <div className="min-w-0">
                 <div className="text-xs text-[#526658] flex items-center gap-2 truncate">
-                  <span className="font-semibold text-[#111C14] text-sm truncate">{pageTitle}</span>
+                  <span className="font-semibold text-[#111C14] text-sm truncate">{dbUser.name || dbUser.email}</span>
                   <span className="hidden sm:inline shrink-0" aria-hidden="true">·</span>
                   <span className="hidden sm:inline shrink-0">{memberTierLabel}</span>
                 </div>

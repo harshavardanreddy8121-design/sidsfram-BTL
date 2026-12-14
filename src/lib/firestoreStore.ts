@@ -37,6 +37,11 @@ import {
   FarmVisitCouponItem,
   FeedbackItem,
   KprMetricKey,
+  LaunchCatalogConfig,
+  LaunchPriceFeedback,
+  LaunchProductCatalogItem,
+  LaunchProductReviewItem,
+  LaunchPurchaseIntent,
   LeadershipBudgetConfig,
   LeadershipKprTarget,
   MarketRadarBrandInsight,
@@ -896,6 +901,75 @@ interface DashboardMemberProfile {
   region: string;
 }
 
+export const DEFAULT_LAUNCH_PRODUCTS: LaunchProductCatalogItem[] = [
+  {
+    id: 'launch_a2_bilona_ghee',
+    name: 'A2 Bilona Cultured Ghee (Test Batch)',
+    category: 'Cultured Ghee',
+    targetLaunchWindow: 'Launching Next Month',
+    targetPriceInr: 950,
+    isActive: true,
+  },
+  {
+    id: 'launch_probiotic_lassi',
+    name: 'Probiotic High-Protein Lassi',
+    category: 'Probiotic Beverages',
+    targetLaunchWindow: 'Pilot Tasting',
+    targetPriceInr: 60,
+    isActive: true,
+  },
+  {
+    id: 'launch_ragi_cocoa_shake',
+    name: 'Ragi Cocoa A2 Milk Shake',
+    category: 'Flavoured A2 Milk',
+    targetLaunchWindow: 'Pre-Launch Trial',
+    targetPriceInr: 45,
+    isActive: true,
+  },
+  {
+    id: 'launch_clay_pot_malai_dahi',
+    name: 'A2 Malai Dahi (Clay Pot)',
+    category: 'Cultured Dairy',
+    targetLaunchWindow: 'Upcoming SKU',
+    targetPriceInr: 75,
+    isActive: true,
+  },
+  {
+    id: 'launch_cold_brew_milk',
+    name: 'Farm-Fresh Cold Brew Coffee Milk',
+    category: 'Dairy Beverages',
+    targetLaunchWindow: 'Pilot Tasting',
+    targetPriceInr: 70,
+    isActive: true,
+  },
+];
+
+export function normalizeLaunchCatalogConfig(raw?: Partial<LaunchCatalogConfig> | null): LaunchCatalogConfig {
+  const list = Array.isArray(raw?.products) && raw.products.length > 0
+    ? raw.products
+        .map((p, idx) => ({
+          id: trunc(p?.id || `launch_sku_${idx}`, 80) || `launch_sku_${idx}`,
+          name: trunc(p?.name || '', 160),
+          category: trunc(p?.category || 'Upcoming Launch', 80) || 'Upcoming Launch',
+          targetLaunchWindow: trunc(p?.targetLaunchWindow || 'Pre-Launch Trial', 60) || 'Pre-Launch Trial',
+          targetPriceInr:
+            p?.targetPriceInr !== undefined && p?.targetPriceInr !== null && Number(p.targetPriceInr) > 0
+              ? Math.round(Number(p.targetPriceInr))
+              : null,
+          isActive: p?.isActive !== false,
+        }))
+        .filter((p) => Boolean(p.name))
+        .slice(0, 30)
+    : DEFAULT_LAUNCH_PRODUCTS.map((p) => ({ ...p }));
+
+  return {
+    products: list.length > 0 ? list : DEFAULT_LAUNCH_PRODUCTS.map((p) => ({ ...p })),
+    updatedBy: raw?.updatedBy ? String(raw.updatedBy) : undefined,
+    updatedByName: raw?.updatedByName ? String(raw.updatedByName) : undefined,
+    updatedAt: raw?.updatedAt ? String(raw.updatedAt) : undefined,
+  };
+}
+
 interface DashboardRawInputs {
   allEventsRaw: any[];
   allFeedback: any[];
@@ -906,11 +980,14 @@ interface DashboardRawInputs {
   allReports: any[];
   allCoupons: any[];
   allRecharges: any[];
+  allLaunchReviews?: any[];
   allMedia?: any[];
   allTravelTrips?: any[];
   memberNameByUid?: Map<string, string>;
   memberDirectory?: DashboardMemberProfile[];
   teamTargets?: TeamTargetsConfig;
+  budgetConfig?: LeadershipBudgetConfig;
+  launchCatalogConfig?: LaunchCatalogConfig;
 }
 
 export function computeEventEffectiveFootfall(
@@ -1008,11 +1085,14 @@ export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?:
     allReports,
     allCoupons,
     allRecharges,
+    allLaunchReviews = [],
     allMedia = [],
     allTravelTrips = [],
     memberNameByUid = new Map<string, string>(),
     memberDirectory = [],
     teamTargets = normalizeTeamTargetsConfig(DEFAULT_TEAM_TARGETS),
+    budgetConfig = { allocatedBudgetInr: 250000, sampleUnitCostInr: 25, periodLabel: 'Monthly BTL Allocation' },
+    launchCatalogConfig = normalizeLaunchCatalogConfig(null),
   } = raw;
 
   const todayIso = getTodayIsoLocal();
@@ -1033,6 +1113,7 @@ export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?:
   const liveReports = allReports.filter(hasLiveEvent);
   const liveCoupons = allCoupons.filter(hasLiveEvent);
   const liveRecharges = allRecharges.filter(hasLiveEvent);
+  const liveLaunchReviews = allLaunchReviews.filter(hasLiveEvent);
   const liveMedia = allMedia.filter(hasLiveEvent);
   const liveTravelTrips = allTravelTrips.filter(hasLiveEvent);
 
@@ -1096,6 +1177,11 @@ export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?:
   const weekMedia = liveMedia.filter((m) =>
     (m.eventId && weekEventIds.has(m.eventId)) || isDateInWeek(toIso(m.uploadedAt).slice(0, 10), activeWeek)
   );
+  const weekLaunchReviews = liveLaunchReviews.filter(
+    (r) =>
+      r.weekKey === activeWeek.weekKey ||
+      isDateInWeek(resolveRecordDate(r.reviewDate, r.eventId, r.createdAt), activeWeek)
+  );
   const normalizedTravelTrips: TravelTripItem[] = liveTravelTrips
     .map((t) => ({
       ...t,
@@ -1140,7 +1226,36 @@ export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?:
   const totalRechargesCount = weekRecharges.filter((r) => Boolean(r.recharged) || Number(r.rechargeAmount || 0) > 0).length;
   const totalRechargeAmount = weekRecharges.reduce((s, r) => s + Number(r.rechargeAmount || 0), 0);
 
+  const totalLaunchReviews = weekLaunchReviews.length;
+  const totalLaunchSamplesGiven = weekLaunchReviews.reduce(
+    (s, r) => s + Math.max(1, Number(r.samplesGiven || 1)),
+    0
+  );
+  const avgLaunchTasteRating =
+    totalLaunchReviews > 0
+      ? Number(
+          (
+            weekLaunchReviews.reduce((s, r) => s + Math.max(1, Math.min(5, Number(r.tasteRating || 4))), 0) /
+            totalLaunchReviews
+          ).toFixed(1)
+        )
+      : 0;
+  const launchWillBuyPct =
+    totalLaunchReviews > 0
+      ? Math.round(
+          (weekLaunchReviews.filter((r) => r.purchaseIntent === 'Will Buy').length / totalLaunchReviews) * 100
+        )
+      : 0;
+
   const totalWeekExpenses = allEvents.reduce((s, e) => s + Number(e.eventExpenses || 0), 0);
+  const sampleUnitCostInr = Math.max(0, Number(budgetConfig?.sampleUnitCostInr ?? 25));
+  const totalSamplesCostInr = Math.round(totalSamplesDistributed * sampleUnitCostInr);
+  const totalAllInWeekSpend = Math.round((totalWeekExpenses + totalTravelAllowanceInr + totalSamplesCostInr) * 100) / 100;
+  const allocatedMonthlyBudgetInr = Math.max(0, Number(budgetConfig?.allocatedBudgetInr ?? 250000));
+  const allocatedWeeklyBudgetInr = Math.round(allocatedMonthlyBudgetInr * 0.25);
+  const remainingWeeklyBudgetInr = Math.round((allocatedWeeklyBudgetInr - totalAllInWeekSpend) * 100) / 100;
+  const allocatedScheduledEventBudget = allEvents.reduce((s, e) => s + Number(e.eventBudget || 0), 0);
+  const remainingScheduledEventBudget = allocatedScheduledEventBudget - totalWeekExpenses;
   const weekCombinedValue = totalSalesGenerated + totalRechargeAmount;
   const weekRoi = totalWeekExpenses > 0 ? Number((((weekCombinedValue - totalWeekExpenses) / totalWeekExpenses) * 100).toFixed(1)) : null;
 
@@ -1410,6 +1525,15 @@ export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?:
       summary: `${Number(t.trackedDistanceKm || 0).toFixed(2)} km @ INR ${TRAVEL_RATE_PER_KM}/km · INR ${Number(t.allowanceAmountInr || 0).toFixed(2)}`,
       timestamp: t.endedAtIso || t.startedAtIso,
     })),
+    ...weekLaunchReviews.map((r) => ({
+      id: `npr-${r.id}`,
+      type: 'Launch Tasting' as const,
+      eventId: r.eventId,
+      eventName: allEventById.get(r.eventId)?.name || 'Event',
+      actorName: r.recordedByName || memberNameByUid.get(r.recordedBy || r.createdBy) || 'Field Team',
+      summary: `${r.productName} · ${r.samplesGiven || 1} sample(s) · ${r.tasteRating}/5★ (${r.purchaseIntent})`,
+      timestamp: toIso(r.createdAt),
+    })),
   ]
     .sort((a, b) => b.timestamp.localeCompare(a.timestamp))
     .slice(0, 15);
@@ -1546,10 +1670,22 @@ export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?:
       totalRechargesCount,
       totalRechargeAmount,
       totalWeekExpenses,
+      sampleUnitCostInr,
+      totalSamplesCostInr,
+      totalAllInWeekSpend,
+      allocatedMonthlyBudgetInr,
+      allocatedWeeklyBudgetInr,
+      remainingWeeklyBudgetInr,
+      allocatedScheduledEventBudget,
+      remainingScheduledEventBudget,
       weekRoi,
       totalTravelKm,
       totalTravelAllowanceInr,
       completedTravelTrips: completedWeekTrips.length,
+      totalLaunchReviews,
+      totalLaunchSamplesGiven,
+      avgLaunchTasteRating,
+      launchWillBuyPct,
     },
     todayMetrics: {
       todayIso,
@@ -1583,22 +1719,28 @@ export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?:
     recentEvents: allEvents.slice(0, 6),
     weekEvents: allEvents,
     weekSalesList: weekSales
-      .map((s) => ({
-        id: s.id,
-        eventId: s.eventId,
-        eventName: allEventById.get(s.eventId)?.name || '',
-        eventCode: allEventById.get(s.eventId)?.eventCode || '',
-        productName: s.productName,
-        productCategory: s.productCategory,
-        recordType: s.recordType,
-        unitsSold: Number(s.unitsSold || 0),
-        unitPrice: Number(s.unitPrice || 0),
-        totalRevenue: Number(s.totalRevenue || 0),
-        purchasersCount: Number(s.purchasersCount || 0),
-        salesDate: resolveRecordDate(s.salesDate, s.eventId, s.createdAt),
-        salesLocation: s.salesLocation || allEventById.get(s.eventId)?.location || '',
-        actorName: (s.createdBy ? memberNameByUid.get(s.createdBy) : null) || 'Field Team',
-      }))
+      .map((s) => {
+        const actorUid = s.createdBy || null;
+        const actorName = (actorUid ? memberNameByUid.get(actorUid) : null) || 'Field Team';
+        return {
+          id: s.id,
+          eventId: s.eventId,
+          eventName: allEventById.get(s.eventId)?.name || '',
+          eventCode: allEventById.get(s.eventId)?.eventCode || '',
+          productName: s.productName,
+          productCategory: s.productCategory,
+          recordType: s.recordType,
+          unitsSold: Number(s.unitsSold || 0),
+          unitPrice: Number(s.unitPrice || 0),
+          totalRevenue: Number(s.totalRevenue || 0),
+          purchasersCount: Number(s.purchasersCount || 0),
+          salesDate: resolveRecordDate(s.salesDate, s.eventId, s.createdAt),
+          salesLocation: s.salesLocation || allEventById.get(s.eventId)?.location || '',
+          createdBy: actorUid,
+          actorUid,
+          actorName,
+        };
+      })
       .sort((a, b) => b.salesDate.localeCompare(a.salesDate)),
     weekFeedbackList: weekFeedback
       .map((f) => ({
@@ -1620,42 +1762,59 @@ export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?:
         resolutionStatus: f.resolutionStatus || 'Open',
         resolutionNotes: f.resolutionNotes || null,
         createdBy: f.createdBy || null,
+        actorUid: f.createdBy || null,
         actorName: f.assignedMemberName || (f.createdBy ? memberNameByUid.get(f.createdBy) : null) || 'Field Team',
       }))
       .sort((a, b) => b.feedbackDate.localeCompare(a.feedbackDate)),
     weekCouponsList: weekCoupons
-      .map((c) => ({
-        id: c.id,
-        eventId: c.eventId,
-        eventName: allEventById.get(c.eventId)?.name || '',
-        eventCode: allEventById.get(c.eventId)?.eventCode || '',
-        customerName: c.customerName || null,
-        mobileMasked: c.mobileMasked || '••••',
-        couponsCount: Number(c.couponsCount || 0),
-        preferredVisitDate: c.preferredVisitDate || '',
-        issuedDate: resolveRecordDate(c.issuedDate, c.eventId, c.createdAt),
-        notes: c.notes || null,
-        recordedByName: c.recordedByName || (c.recordedBy ? memberNameByUid.get(c.recordedBy) : null) || 'Field Team',
-        createdAt: toIso(c.createdAt),
-      }))
+      .map((c) => {
+        const actorUid = c.recordedBy || c.createdBy || null;
+        const resolvedName = c.recordedByName || (actorUid ? memberNameByUid.get(actorUid) : null) || 'Field Team';
+        return {
+          id: c.id,
+          eventId: c.eventId,
+          eventName: allEventById.get(c.eventId)?.name || '',
+          eventCode: allEventById.get(c.eventId)?.eventCode || '',
+          customerName: c.customerName || null,
+          mobileMasked: c.mobileMasked || '••••',
+          couponsCount: Number(c.couponsCount || 0),
+          preferredVisitDate: c.preferredVisitDate || '',
+          issuedDate: resolveRecordDate(c.issuedDate, c.eventId, c.createdAt),
+          notes: c.notes || null,
+          createdBy: c.createdBy || actorUid,
+          recordedBy: c.recordedBy || actorUid,
+          actorUid,
+          actorName: resolvedName,
+          recordedByName: resolvedName,
+          createdAt: toIso(c.createdAt),
+        };
+      })
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
     weekRechargesList: weekRecharges
-      .map((r) => ({
-        id: r.id,
-        eventId: r.eventId,
-        eventName: allEventById.get(r.eventId)?.name || '',
-        eventCode: allEventById.get(r.eventId)?.eventCode || '',
-        customerName: r.customerName || null,
-        mobileMasked: r.mobileMasked || null,
-        contactConsent: Boolean(r.contactConsent),
-        appInstalled: Boolean(r.appInstalled),
-        recharged: Boolean(r.recharged),
-        rechargeAmount: Number(r.rechargeAmount || 0),
-        planType: r.planType || null,
-        rechargeDate: resolveRecordDate(r.rechargeDate, r.eventId, r.createdAt),
-        recordedByName: r.recordedByName || (r.recordedBy ? memberNameByUid.get(r.recordedBy) : null) || 'Field Team',
-        createdAt: toIso(r.createdAt),
-      }))
+      .map((r) => {
+        const actorUid = r.recordedBy || r.createdBy || null;
+        const resolvedName = r.recordedByName || (actorUid ? memberNameByUid.get(actorUid) : null) || 'Field Team';
+        return {
+          id: r.id,
+          eventId: r.eventId,
+          eventName: allEventById.get(r.eventId)?.name || '',
+          eventCode: allEventById.get(r.eventId)?.eventCode || '',
+          customerName: r.customerName || null,
+          mobileMasked: r.mobileMasked || null,
+          contactConsent: Boolean(r.contactConsent),
+          appInstalled: Boolean(r.appInstalled),
+          recharged: Boolean(r.recharged),
+          rechargeAmount: Number(r.rechargeAmount || 0),
+          planType: r.planType || null,
+          rechargeDate: resolveRecordDate(r.rechargeDate, r.eventId, r.createdAt),
+          createdBy: r.createdBy || actorUid,
+          recordedBy: r.recordedBy || actorUid,
+          actorUid,
+          actorName: resolvedName,
+          recordedByName: resolvedName,
+          createdAt: toIso(r.createdAt),
+        };
+      })
       .sort((a, b) => b.rechargeDate.localeCompare(a.rechargeDate)),
     weekLeadsList: weekLeads
       .map((l) => ({
@@ -1692,6 +1851,43 @@ export function computeDashboardPayload(raw: DashboardRawInputs, targetWeekKey?:
         trialDate: resolveRecordDate(t.trialDate, t.eventId, t.createdAt),
       }))
       .sort((a, b) => b.trialDate.localeCompare(a.trialDate)),
+    weekLaunchReviewsList: weekLaunchReviews
+      .map((r) => {
+        const actorUid = r.recordedBy || r.createdBy || null;
+        const resolvedName = r.recordedByName || (actorUid ? memberNameByUid.get(actorUid) : null) || 'Field Team';
+        return {
+          id: r.id,
+          reviewCode: r.reviewCode || 'NPR',
+          eventId: r.eventId,
+          eventName: allEventById.get(r.eventId)?.name || '',
+          eventCode: allEventById.get(r.eventId)?.eventCode || '',
+          weekKey: r.weekKey || activeWeek.weekKey,
+          productName: r.productName || 'New Launch Product',
+          productCategory: r.productCategory || 'Upcoming Launch',
+          batchCode: r.batchCode || null,
+          samplesGiven: Math.max(1, Number(r.samplesGiven || 1)),
+          tasteRating: Math.max(1, Math.min(5, Number(r.tasteRating || 4))),
+          aromaTextureRating: r.aromaTextureRating ? Number(r.aromaTextureRating) : null,
+          packagingRating: r.packagingRating ? Number(r.packagingRating) : null,
+          purchaseIntent: (r.purchaseIntent || 'Maybe') as LaunchPurchaseIntent,
+          priceFeedback: (r.priceFeedback || null) as LaunchPriceFeedback | null,
+          expectedPriceInr: r.expectedPriceInr !== undefined && r.expectedPriceInr !== null ? Number(r.expectedPriceInr) : null,
+          sentiment: (r.sentiment || 'Positive') as 'Positive' | 'Neutral' | 'Negative',
+          customerName: r.customerName || null,
+          mobileMasked: r.mobileMasked || null,
+          contactConsent: Boolean(r.contactConsent),
+          reviewText: r.reviewText || '',
+          location: r.location || allEventById.get(r.eventId)?.location || '',
+          reviewDate: resolveRecordDate(r.reviewDate, r.eventId, r.createdAt),
+          recordedBy: actorUid || '',
+          recordedByName: resolvedName,
+          recordedByRole: (r.recordedByRole === 'Full-Timer' ? 'Full-Timer' : 'Intern') as MemberTier,
+          isDemo: Boolean(r.isDemo),
+          createdAt: toIso(r.createdAt),
+        } as LaunchProductReviewItem;
+      })
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    launchCatalog: launchCatalogConfig,
     scheduledEvents: allEventsAllTime.filter((e) => e.status !== 'CANCELLED'),
     travelTrips: weekTravelTrips,
     allTravelTrips: normalizedTravelTrips,
@@ -1881,10 +2077,13 @@ export async function getDashboardData(targetWeekKey?: string) {
     allReports,
     allCoupons,
     allRecharges,
+    allLaunchReviews,
     allMedia,
     allTravelTrips,
     dirSnap,
     teamTargets,
+    budgetConfig,
+    launchCatalogConfig,
   ] = await Promise.all([
     queryScoped<any>('events'),
     queryScoped<any>('customer_feedback'),
@@ -1895,10 +2094,13 @@ export async function getDashboardData(targetWeekKey?: string) {
     queryScoped<any>('event_reports'),
     queryScoped<any>('farm_visit_coupons'),
     queryScoped<any>('app_recharges'),
+    queryScoped<any>('launch_product_reviews').catch(() => [] as any[]),
     queryScoped<any>('event_media'),
     queryScoped<any>('travel_trips').catch(() => [] as any[]),
     getDocs(query(collection(db, 'team_directory'), where('isActive', '==', true))).catch(() => ({ docs: [] as any[] })),
     getTeamTargetsConfigFs(),
+    getLeadershipBudgetConfigFs(),
+    getLaunchCatalogConfigFs(),
   ]);
 
   const memberNameByUid = new Map<string, string>(
@@ -1917,11 +2119,14 @@ export async function getDashboardData(targetWeekKey?: string) {
       allReports,
       allCoupons,
       allRecharges,
+      allLaunchReviews,
       allMedia,
       allTravelTrips,
       memberNameByUid,
       memberDirectory,
       teamTargets,
+      budgetConfig,
+      launchCatalogConfig,
     },
     targetWeekKey
   );
@@ -1945,11 +2150,14 @@ export function subscribeDashboardData(
     event_reports: any[];
     farm_visit_coupons: any[];
     app_recharges: any[];
+    launch_product_reviews: any[];
     event_media: any[];
     travel_trips: any[];
     memberNameByUid: Map<string, string>;
     memberDirectory: DashboardMemberProfile[];
     teamTargets: TeamTargetsConfig;
+    budgetConfig: LeadershipBudgetConfig;
+    launchCatalogConfig: LaunchCatalogConfig;
   } = {
     events: [],
     customer_feedback: [],
@@ -1960,11 +2168,14 @@ export function subscribeDashboardData(
     event_reports: [],
     farm_visit_coupons: [],
     app_recharges: [],
+    launch_product_reviews: [],
     event_media: [],
     travel_trips: [],
     memberNameByUid: new Map(),
     memberDirectory: [],
     teamTargets: normalizeTeamTargetsConfig(DEFAULT_TEAM_TARGETS),
+    budgetConfig: { allocatedBudgetInr: 250000, sampleUnitCostInr: 25, periodLabel: 'Monthly BTL Allocation' },
+    launchCatalogConfig: normalizeLaunchCatalogConfig(null),
   };
 
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -1983,11 +2194,14 @@ export function subscribeDashboardData(
             allReports: state.event_reports,
             allCoupons: state.farm_visit_coupons,
             allRecharges: state.app_recharges,
+            allLaunchReviews: state.launch_product_reviews,
             allMedia: state.event_media,
             allTravelTrips: state.travel_trips,
             memberNameByUid: state.memberNameByUid,
             memberDirectory: state.memberDirectory,
             teamTargets: state.teamTargets,
+            budgetConfig: state.budgetConfig,
+            launchCatalogConfig: state.launchCatalogConfig,
           },
           targetWeekKey
         )
@@ -2006,6 +2220,7 @@ export function subscribeDashboardData(
     'event_reports',
     'farm_visit_coupons',
     'app_recharges',
+    'launch_product_reviews',
     'event_media',
     'travel_trips',
   ] as const;
@@ -2089,6 +2304,53 @@ export function subscribeDashboardData(
           });
         } else {
           state.teamTargets = normalizeTeamTargetsConfig(DEFAULT_TEAM_TARGETS);
+        }
+        emit();
+      },
+      () => {
+        // non-fatal
+      }
+    )
+  );
+
+  unsubs.push(
+    onSnapshot(
+      doc(db, 'settings', 'leadership_budget'),
+      (snap) => {
+        if (snap.exists()) {
+          const d = snap.data() as any;
+          state.budgetConfig = {
+            allocatedBudgetInr: Math.max(0, Number(d.allocatedBudgetInr ?? 250000)),
+            sampleUnitCostInr: Math.max(0, Number(d.sampleUnitCostInr ?? 25)),
+            periodLabel: String(d.periodLabel || 'Monthly BTL Allocation'),
+          };
+        } else {
+          state.budgetConfig = {
+            allocatedBudgetInr: 250000,
+            sampleUnitCostInr: 25,
+            periodLabel: 'Monthly BTL Allocation',
+          };
+        }
+        emit();
+      },
+      () => {
+        // non-fatal
+      }
+    )
+  );
+
+  unsubs.push(
+    onSnapshot(
+      doc(db, 'settings', 'launch_products'),
+      (snap) => {
+        if (snap.exists()) {
+          const d = snap.data() as any;
+          state.launchCatalogConfig = normalizeLaunchCatalogConfig({
+            ...d,
+            updatedAt: d.updatedAt ? toIso(d.updatedAt) : undefined,
+          });
+        } else {
+          state.launchCatalogConfig = normalizeLaunchCatalogConfig(null);
         }
         emit();
       },
@@ -4622,6 +4884,232 @@ export async function createAppRechargeFs(
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `app_recharges/${id}`);
+  }
+}
+
+export async function getLaunchCatalogConfigFs(): Promise<LaunchCatalogConfig> {
+  requireCurrentUser();
+  try {
+    const snap = await getDoc(doc(db, 'settings', 'launch_products'));
+    if (!snap.exists()) return normalizeLaunchCatalogConfig(null);
+    const d = snap.data() as any;
+    return normalizeLaunchCatalogConfig({
+      ...d,
+      updatedAt: d.updatedAt ? toIso(d.updatedAt) : undefined,
+    });
+  } catch {
+    return normalizeLaunchCatalogConfig(null);
+  }
+}
+
+export async function saveLaunchCatalogConfigFs(
+  currentUser: DbUser,
+  products: LaunchProductCatalogItem[]
+): Promise<LaunchCatalogConfig> {
+  const u = requireCurrentUser();
+  if (!isUserFullTimerOrLeader(currentUser)) {
+    throw new Error('Only Executives or Leadership can update upcoming launch products.');
+  }
+  const normalized = normalizeLaunchCatalogConfig({ products });
+  const ref = doc(db, 'settings', 'launch_products');
+  const payload = {
+    products: normalized.products,
+    updatedBy: u.uid,
+    updatedByName: trunc(currentUser.name || currentUser.email || 'Team', 120) || 'Team',
+    updatedAt: serverTimestamp(),
+  };
+  try {
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      await updateDoc(ref, payload);
+    } else {
+      await setDoc(ref, payload);
+    }
+    await logAuditFs(currentUser, 'UPDATE_LAUNCH_CATALOG', 'settings', 'launch_products', {
+      count: normalized.products.length,
+    });
+    return {
+      ...normalized,
+      updatedBy: u.uid,
+      updatedByName: payload.updatedByName,
+      updatedAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'settings/launch_products');
+  }
+}
+
+export async function createLaunchProductReviewFs(
+  currentUser: DbUser,
+  b: {
+    eventId: string;
+    productName: string;
+    productCategory?: string;
+    batchCode?: string;
+    samplesGiven: number;
+    tasteRating: number;
+    aromaTextureRating?: number;
+    packagingRating?: number;
+    purchaseIntent: LaunchPurchaseIntent;
+    priceFeedback?: LaunchPriceFeedback;
+    expectedPriceInr?: number | null;
+    sentiment?: 'Positive' | 'Neutral' | 'Negative';
+    customerName?: string;
+    mobileNumber?: string;
+    reviewText: string;
+    location?: string;
+    reviewDate?: string;
+  }
+): Promise<LaunchProductReviewItem> {
+  const u = requireCurrentUser();
+  const id = makeId('npr');
+  const authorizedUids = await getTeamAuthorizedUids(u.uid);
+  const reviewDate = trunc(b.reviewDate || getTodayIsoLocal(), 20);
+  const weekKey = getWeekBounds(reviewDate).weekKey;
+  const year = reviewDate.slice(0, 4) || '2026';
+  const rand = Math.floor(100 + Math.random() * 899);
+  const reviewCode = `NPR-${year}-${rand}-${id.slice(-3).toUpperCase()}`;
+  const samplesGiven = Math.max(1, Math.min(500, Math.round(Number(b.samplesGiven || 1))));
+  const tasteRating = Math.max(1, Math.min(5, Math.round(Number(b.tasteRating || 4))));
+  const aromaTextureRating = b.aromaTextureRating
+    ? Math.max(1, Math.min(5, Math.round(Number(b.aromaTextureRating))))
+    : null;
+  const packagingRating = b.packagingRating
+    ? Math.max(1, Math.min(5, Math.round(Number(b.packagingRating))))
+    : null;
+  const purchaseIntent: LaunchPurchaseIntent = ['Will Buy', 'Maybe', 'Not Interested'].includes(b.purchaseIntent)
+    ? b.purchaseIntent
+    : 'Maybe';
+  const priceFeedback: LaunchPriceFeedback | null =
+    b.priceFeedback && ['Value Deal', 'Worth It', 'Slightly Expensive'].includes(b.priceFeedback)
+      ? b.priceFeedback
+      : null;
+  const derivedSentiment: 'Positive' | 'Neutral' | 'Negative' =
+    b.sentiment && ['Positive', 'Neutral', 'Negative'].includes(b.sentiment)
+      ? b.sentiment
+      : tasteRating >= 4
+        ? 'Positive'
+        : tasteRating === 3
+          ? 'Neutral'
+          : 'Negative';
+  const cleanMobile = String(b.mobileNumber || '').trim();
+  const hasMobile = cleanMobile.length >= 6;
+  const mobileMasked = hasMobile ? maskMobileNumber(cleanMobile) : null;
+  const recordedByRole: MemberTier =
+    currentUser.memberTier || (isUserFullTimerOrLeader(currentUser) ? 'Full-Timer' : 'Intern');
+  const recordedByName = trunc(currentUser.name || currentUser.email || 'Field Member', 120) || 'Field Member';
+  const productName = trunc(b.productName, 160);
+  const reviewText = trunc(b.reviewText, 2000);
+  const expectedPriceInr =
+    b.expectedPriceInr !== undefined && b.expectedPriceInr !== null && Number(b.expectedPriceInr) > 0
+      ? Math.round(Number(b.expectedPriceInr))
+      : null;
+
+  try {
+    await setDoc(doc(db, 'launch_product_reviews', id), {
+      reviewCode,
+      eventId: b.eventId,
+      weekKey,
+      productName,
+      productCategory: trunc(b.productCategory || 'Upcoming Launch', 80) || 'Upcoming Launch',
+      batchCode: b.batchCode?.trim() ? trunc(b.batchCode, 60) : null,
+      samplesGiven,
+      tasteRating,
+      aromaTextureRating,
+      packagingRating,
+      purchaseIntent,
+      priceFeedback,
+      expectedPriceInr,
+      sentiment: derivedSentiment,
+      customerName: b.customerName?.trim() ? trunc(b.customerName, 120) : null,
+      mobileMasked,
+      contactConsent: hasMobile,
+      reviewText,
+      location: trunc(b.location || '', 160),
+      reviewDate,
+      recordedBy: u.uid,
+      recordedByName,
+      recordedByRole,
+      isDemo: false,
+      createdBy: u.uid,
+      authorizedUids,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    if (hasMobile) {
+      await setDoc(doc(db, 'launch_product_reviews', id, 'private', 'contact'), {
+        ownerUid: u.uid,
+        contactValue: trunc(cleanMobile, 160),
+        contactConsent: true,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    await logAuditFs(currentUser, 'CREATE_LAUNCH_PRODUCT_REVIEW', 'launch_product_reviews', id, {
+      reviewCode,
+      productName,
+      tasteRating,
+      samplesGiven,
+      purchaseIntent,
+    });
+
+    try {
+      const nid = makeId('notif');
+      await setDoc(doc(db, 'notifications', nid), {
+        targetRole: 'Leadership Team',
+        eventId: b.eventId,
+        type: tasteRating <= 2 ? 'LAUNCH_TASTING_LOW_RATING' : 'LAUNCH_TASTING_REVIEW',
+        title: trunc(
+          `New Launch Tasting (${tasteRating}★ · ${purchaseIntent}) — ${productName}`,
+          200
+        ),
+        message: trunc(
+          `${recordedByName} (${recordedByRole}) gave ${samplesGiven} taste sample(s): "${reviewText.slice(0, 140)}"`,
+          1000
+        ),
+        severity: tasteRating <= 2 ? 'warning' : 'info',
+        isRead: false,
+        isDemo: false,
+        createdBy: u.uid,
+        authorizedUids,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // Non-blocking notification
+    }
+
+    return {
+      id,
+      reviewCode,
+      eventId: b.eventId,
+      weekKey,
+      productName,
+      productCategory: b.productCategory || 'Upcoming Launch',
+      batchCode: b.batchCode?.trim() || null,
+      samplesGiven,
+      tasteRating,
+      aromaTextureRating,
+      packagingRating,
+      purchaseIntent,
+      priceFeedback,
+      expectedPriceInr,
+      sentiment: derivedSentiment,
+      customerName: b.customerName?.trim() || null,
+      mobileMasked,
+      contactConsent: hasMobile,
+      reviewText,
+      location: trunc(b.location || '', 160),
+      reviewDate,
+      recordedBy: u.uid,
+      recordedByName,
+      recordedByRole,
+      isDemo: false,
+      createdAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `launch_product_reviews/${id}`);
   }
 }
 
@@ -7407,6 +7895,8 @@ export interface LeadershipCommandDataset {
   travelTrips: TravelTripItem[];
   attendance: (EventAttendanceItem & { eventName?: string; eventCode?: string })[];
   recces: any[];
+  launchReviews: LaunchProductReviewItem[];
+  launchCatalogConfig: LaunchCatalogConfig;
   teamDirectory: { uid: string; name: string; roleName: UserRole; memberTier: MemberTier; region: string; isActive: boolean }[];
   kprTargets: LeadershipKprTarget[];
   budgetConfig: LeadershipBudgetConfig;
@@ -7625,11 +8115,13 @@ export async function getLeadershipCommandDataFs(): Promise<LeadershipCommandDat
       competitorsRaw,
       mediaRaw,
       travelTripsRaw,
+      launchReviewsRaw,
       reccesSnap,
       dirSnap,
       kprTargets,
       budgetConfig,
       teamTargets,
+      launchCatalogConfig,
     ] = await Promise.all([
       queryScoped<any>('events'),
       queryScoped<any>('sales_records'),
@@ -7641,11 +8133,13 @@ export async function getLeadershipCommandDataFs(): Promise<LeadershipCommandDat
       queryScoped<any>('competitor_observations'),
       queryScoped<any>('event_media'),
       queryScoped<any>('travel_trips'),
+      queryScoped<any>('launch_product_reviews').catch(() => [] as any[]),
       getDocs(collection(db, 'btl_recces')).catch(() => ({ docs: [] as any[] })),
       getDocs(query(collection(db, 'team_directory'), where('isActive', '==', true))).catch(() => ({ docs: [] as any[] })),
       listLeadershipKprTargetsFs(),
       getLeadershipBudgetConfigFs(),
       getTeamTargetsConfigFs(),
+      getLaunchCatalogConfigFs(),
     ]);
 
     const baseEvents: BtlEvent[] = eventsRaw
@@ -7757,6 +8251,44 @@ export async function getLeadershipCommandDataFs(): Promise<LeadershipCommandDat
       };
     });
 
+    const launchReviews: LaunchProductReviewItem[] = launchReviewsRaw
+      .filter(hasLiveEvent)
+      .map((r) => {
+        const ev = evMap.get(r.eventId);
+        return {
+          id: r.id,
+          reviewCode: r.reviewCode || 'NPR',
+          eventId: r.eventId,
+          eventName: ev?.name || '',
+          eventCode: ev?.eventCode || '',
+          weekKey: r.weekKey || '',
+          productName: r.productName || 'New Launch Product',
+          productCategory: r.productCategory || 'Upcoming Launch',
+          batchCode: r.batchCode || null,
+          samplesGiven: Math.max(1, Number(r.samplesGiven || 1)),
+          tasteRating: Math.max(1, Math.min(5, Number(r.tasteRating || 4))),
+          aromaTextureRating: r.aromaTextureRating ? Number(r.aromaTextureRating) : null,
+          packagingRating: r.packagingRating ? Number(r.packagingRating) : null,
+          purchaseIntent: (r.purchaseIntent || 'Maybe') as LaunchPurchaseIntent,
+          priceFeedback: (r.priceFeedback || null) as LaunchPriceFeedback | null,
+          expectedPriceInr:
+            r.expectedPriceInr !== undefined && r.expectedPriceInr !== null ? Number(r.expectedPriceInr) : null,
+          sentiment: (r.sentiment || 'Positive') as 'Positive' | 'Neutral' | 'Negative',
+          customerName: r.customerName || null,
+          mobileMasked: r.mobileMasked || null,
+          contactConsent: Boolean(r.contactConsent),
+          reviewText: r.reviewText || '',
+          location: r.location || ev?.location || '',
+          reviewDate: String(r.reviewDate || ev?.eventDate || '').slice(0, 10),
+          recordedBy: r.recordedBy || r.createdBy || '',
+          recordedByName: r.recordedByName || 'Field Team',
+          recordedByRole: (r.recordedByRole === 'Full-Timer' ? 'Full-Timer' : 'Intern') as MemberTier,
+          isDemo: Boolean(r.isDemo),
+          createdAt: toIso(r.createdAt),
+        };
+      })
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
     return {
       events,
       sales,
@@ -7770,6 +8302,8 @@ export async function getLeadershipCommandDataFs(): Promise<LeadershipCommandDat
       travelTrips,
       attendance,
       recces,
+      launchReviews,
+      launchCatalogConfig,
       teamDirectory,
       kprTargets,
       budgetConfig,
@@ -7833,37 +8367,57 @@ export function subscribeLeadershipCommandDataFs(
     'customer_feedback',
     'farm_visit_coupons',
     'app_recharges',
+    'launch_product_reviews',
     'competitor_observations',
     'event_media',
     'travel_trips',
   ] as const;
 
-  let initialSnapshots = 0;
-  const totalExpectedInitial = watchedCols.length;
-
-  const scheduleFromSnap = () => {
-    initialSnapshots += 1;
-    if (initialSnapshots <= totalExpectedInitial) return;
-    void triggerSync(false);
-  };
-
   for (const colName of watchedCols) {
     const readFull = canReadAllTeamDocs || (colName === 'events' && cachedUserIsActive);
     if (readFull) {
+      let initialized = false;
       unsubs.push(
         onSnapshot(
           collection(db, colName),
-          () => scheduleFromSnap(),
+          () => {
+            if (!initialized) {
+              initialized = true;
+              return;
+            }
+            void triggerSync(false);
+          },
           () => {
             // Keep existing live stream healthy if an optional sub-listener fails
           }
         )
       );
     } else {
+      let ownInit = false;
+      let demoInit = false;
       unsubs.push(
         onSnapshot(
           query(collection(db, colName), where('authorizedUids', 'array-contains', u.uid)),
-          () => void triggerSync(false),
+          () => {
+            if (!ownInit) {
+              ownInit = true;
+              return;
+            }
+            void triggerSync(false);
+          },
+          () => {}
+        )
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, colName), where('isDemo', '==', true)),
+          () => {
+            if (!demoInit) {
+              demoInit = true;
+              return;
+            }
+            void triggerSync(false);
+          },
           () => {}
         )
       );
@@ -7871,27 +8425,78 @@ export function subscribeLeadershipCommandDataFs(
   }
 
   for (const metaCol of ['btl_recces', 'kpr_targets'] as const) {
+    let metaInit = false;
     unsubs.push(
       onSnapshot(
         collection(db, metaCol),
-        () => void triggerSync(false),
+        () => {
+          if (!metaInit) {
+            metaInit = true;
+            return;
+          }
+          void triggerSync(false);
+        },
         () => {}
       )
     );
   }
 
+  let dirInit = false;
   unsubs.push(
     onSnapshot(
-      doc(db, 'settings', 'leadership_budget'),
-      () => void triggerSync(false),
+      query(collection(db, 'team_directory'), where('isActive', '==', true)),
+      () => {
+        if (!dirInit) {
+          dirInit = true;
+          return;
+        }
+        void triggerSync(false);
+      },
       () => {}
     )
   );
 
+  let budgetDocInit = false;
+  unsubs.push(
+    onSnapshot(
+      doc(db, 'settings', 'leadership_budget'),
+      () => {
+        if (!budgetDocInit) {
+          budgetDocInit = true;
+          return;
+        }
+        void triggerSync(false);
+      },
+      () => {}
+    )
+  );
+
+  let targetsDocInit = false;
   unsubs.push(
     onSnapshot(
       doc(db, 'settings', 'team_targets'),
-      () => void triggerSync(false),
+      () => {
+        if (!targetsDocInit) {
+          targetsDocInit = true;
+          return;
+        }
+        void triggerSync(false);
+      },
+      () => {}
+    )
+  );
+
+  let launchDocInit = false;
+  unsubs.push(
+    onSnapshot(
+      doc(db, 'settings', 'launch_products'),
+      () => {
+        if (!launchDocInit) {
+          launchDocInit = true;
+          return;
+        }
+        void triggerSync(false);
+      },
       () => {}
     )
   );

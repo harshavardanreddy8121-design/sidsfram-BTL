@@ -7,12 +7,14 @@ import {
   Camera,
   CheckCircle2,
   Compass,
+  FlaskConical,
   IndianRupee,
   MapPin,
   MessageSquare,
   RefreshCw,
   Smartphone,
   Sparkles,
+  Star,
   Target,
   Ticket,
   TrendingUp,
@@ -29,8 +31,10 @@ import {
   createAppRechargeFs,
   createFarmVisitCouponFs,
   createFeedbackFs,
+  createLaunchProductReviewFs,
   createLeadFs,
   createSaleFs,
+  DEFAULT_LAUNCH_PRODUCTS,
   getDashboardData,
   listEventParticipationSnapshotFs,
   saveUploadedMediaFs,
@@ -39,14 +43,24 @@ import {
 import { evaluateMemberPerformanceCoaching } from '../lib/performanceCoach';
 import { getTodayIsoLocal } from '../lib/weekUtils';
 import { computeMemberTargetProgress } from '../lib/targetUtils';
-import { BtlEvent, DbUser, EventAttendanceItem, NavPage, TargetCadence, TravelTripItem } from '../types';
+import {
+  BtlEvent,
+  DbUser,
+  EventAttendanceItem,
+  LaunchPriceFeedback,
+  LaunchProductReviewItem,
+  LaunchPurchaseIntent,
+  NavPage,
+  TargetCadence,
+  TravelTripItem,
+} from '../types';
 import { TravelAllowanceLedger, TravelEventLauncherPanel } from './TravelRideTracker';
 import canopyBannerImg from '../assets/images/dashboard_canopy_banner_1796401181384.jpg';
 
 interface InternDashboardViewProps {
   currentUser: DbUser;
   onNavigate: (page: NavPage, eventId?: string) => void;
-  initialEntryTab?: 'feedback' | 'sales' | 'lead' | 'recharge' | 'coupon' | 'photos';
+  initialEntryTab?: 'feedback' | 'sales' | 'lead' | 'recharge' | 'coupon' | 'photos' | 'launch-tasting';
 }
 
 const FEEDBACK_CATEGORIES = [
@@ -114,7 +128,7 @@ export const InternDashboardView: React.FC<InternDashboardViewProps> = ({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'feedback' | 'sales' | 'lead' | 'recharge' | 'coupon' | 'photos'>(initialEntryTab);
+  const [activeTab, setActiveTab] = useState<'feedback' | 'sales' | 'lead' | 'recharge' | 'coupon' | 'photos' | 'launch-tasting'>(initialEntryTab);
   const [submitting, setSubmitting] = useState(false);
   const [participationSnapshot, setParticipationSnapshot] = useState<{
     attendance: EventAttendanceItem[];
@@ -197,6 +211,24 @@ export const InternDashboardView: React.FC<InternDashboardViewProps> = ({
   });
   const [photoFiles, setPhotoFiles] = useState<File[]>([]);
 
+  // 6. New Launch Product Tasting & Review Form
+  const [launchForm, setLaunchForm] = useState({
+    eventId: '',
+    selectedProductName: DEFAULT_LAUNCH_PRODUCTS[0].name,
+    customProductName: '',
+    productCategory: DEFAULT_LAUNCH_PRODUCTS[0].category,
+    batchCode: '',
+    samplesGiven: 1,
+    tasteRating: 5,
+    purchaseIntent: 'Will Buy' as LaunchPurchaseIntent,
+    priceFeedback: 'Worth It' as LaunchPriceFeedback,
+    expectedPriceInr: '',
+    sentiment: 'Positive' as 'Positive' | 'Neutral' | 'Negative',
+    customerName: '',
+    mobileNumber: '',
+    reviewText: '',
+  });
+
   const assignedEvents = useMemo(() => {
     const allScheduled: BtlEvent[] = data?.scheduledEvents || data?.weekEvents || data?.recentEvents || [];
     return allScheduled.filter((ev) => isEventAssignedToUser(ev, currentUser));
@@ -209,6 +241,7 @@ export const InternDashboardView: React.FC<InternDashboardViewProps> = ({
     setRechargeForm((p) => ({ ...p, eventId }));
     setCouponForm((p) => ({ ...p, eventId }));
     setPhotoForm((p) => ({ ...p, eventId }));
+    setLaunchForm((p) => ({ ...p, eventId }));
     entrySectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
@@ -235,6 +268,7 @@ export const InternDashboardView: React.FC<InternDashboardViewProps> = ({
       setRechargeForm((p) => (p.eventId && validIds.has(p.eventId) ? p : { ...p, eventId: defaultId }));
       setCouponForm((p) => (p.eventId && validIds.has(p.eventId) ? p : { ...p, eventId: defaultId }));
       setPhotoForm((p) => (p.eventId && validIds.has(p.eventId) ? p : { ...p, eventId: defaultId }));
+      setLaunchForm((p) => (p.eventId && validIds.has(p.eventId) ? p : { ...p, eventId: defaultId }));
     }
     setLoading(false);
   };
@@ -464,6 +498,57 @@ export const InternDashboardView: React.FC<InternDashboardViewProps> = ({
     }
   };
 
+  const handleSubmitLaunchTasting = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const finalProductName =
+      launchForm.selectedProductName === '__CUSTOM__'
+        ? launchForm.customProductName.trim()
+        : launchForm.selectedProductName.trim();
+    if (!launchForm.eventId || !finalProductName || !launchForm.reviewText.trim()) return;
+    setSubmitting(true);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const ev = weekEvents.find((x) => x.id === launchForm.eventId);
+      await createLaunchProductReviewFs(currentUser, {
+        eventId: launchForm.eventId,
+        productName: finalProductName,
+        productCategory: launchForm.productCategory || 'Upcoming Launch',
+        batchCode: launchForm.batchCode.trim() || undefined,
+        samplesGiven: Math.max(1, Number(launchForm.samplesGiven || 1)),
+        tasteRating: launchForm.tasteRating,
+        purchaseIntent: launchForm.purchaseIntent,
+        priceFeedback: launchForm.priceFeedback,
+        expectedPriceInr: launchForm.expectedPriceInr ? Number(launchForm.expectedPriceInr) : null,
+        sentiment: launchForm.sentiment,
+        customerName: launchForm.customerName.trim() || undefined,
+        mobileNumber: launchForm.mobileNumber.trim() || undefined,
+        reviewText: launchForm.reviewText.trim(),
+        location: ev?.location || 'Hyderabad',
+        reviewDate: todayIso,
+      });
+      setLaunchForm((p) => ({
+        ...p,
+        customProductName: '',
+        samplesGiven: 1,
+        tasteRating: 5,
+        purchaseIntent: 'Will Buy',
+        priceFeedback: 'Worth It',
+        expectedPriceInr: '',
+        sentiment: 'Positive',
+        customerName: '',
+        mobileNumber: '',
+        reviewText: '',
+      }));
+      setSuccessMsg(`Saved taste sample & product review for ${finalProductName} — synced to Leadership Dashboard.`);
+      await loadWorkspace();
+    } catch (err: any) {
+      setError(err.message || 'Failed to save new launch tasting review.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleUploadPhotos = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!photoForm.eventId || photoFiles.length === 0) return;
@@ -573,8 +658,21 @@ export const InternDashboardView: React.FC<InternDashboardViewProps> = ({
     },
   ];
 
+  const launchCatalogProducts = useMemo(() => {
+    const rawList = data?.launchCatalog?.products;
+    const active = Array.isArray(rawList) ? rawList.filter((p: any) => p.isActive !== false) : [];
+    return active.length > 0 ? active : DEFAULT_LAUNCH_PRODUCTS;
+  }, [data?.launchCatalog]);
+
+  const weekLaunchReviews = ((data?.weekLaunchReviewsList || []) as LaunchProductReviewItem[]);
+  const myLaunchReviewsCount = weekLaunchReviews.filter((r) => matchesMe(r.recordedBy, r.recordedByName)).length;
+  const myLaunchSamplesCount = weekLaunchReviews
+    .filter((r) => matchesMe(r.recordedBy, r.recordedByName))
+    .reduce((sum, r) => sum + Number(r.samplesGiven || 1), 0);
+
   const tabs = [
     { id: 'feedback', label: 'Customer Feedback', icon: MessageSquare },
+    { id: 'launch-tasting', label: 'New Launch Tasting', icon: FlaskConical },
     { id: 'sales', label: 'Sales Entry', icon: IndianRupee },
     { id: 'lead', label: 'Collecting Lead', icon: UserPlus },
     { id: 'recharge', label: 'App Install & Recharge', icon: Smartphone },
@@ -852,9 +950,9 @@ export const InternDashboardView: React.FC<InternDashboardViewProps> = ({
                       if (
                         item.targetPage === 'intern-dashboard' &&
                         item.targetSection &&
-                        ['feedback', 'sales', 'lead', 'recharge', 'coupon', 'photos'].includes(item.targetSection)
+                        ['feedback', 'launch-tasting', 'sales', 'lead', 'recharge', 'coupon', 'photos'].includes(item.targetSection)
                       ) {
-                        setActiveTab(item.targetSection as 'feedback' | 'sales' | 'lead' | 'recharge' | 'coupon' | 'photos');
+                        setActiveTab(item.targetSection as 'feedback' | 'launch-tasting' | 'sales' | 'lead' | 'recharge' | 'coupon' | 'photos');
                         entrySectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                       } else {
                         onNavigate(item.targetPage, item.targetSection);
@@ -1623,6 +1721,279 @@ export const InternDashboardView: React.FC<InternDashboardViewProps> = ({
                   </button>
                 </div>
               </form>
+            )}
+
+            {/* 6. New Launch Product Tasting & Reviews */}
+            {activeTab === 'launch-tasting' && (
+              <div className="space-y-5">
+                <form onSubmit={handleSubmitLaunchTasting} className="space-y-4">
+                  <div className="p-3 rounded-xl bg-[#F0FDF4] dark:bg-[#10261A] border border-[#BBF7D0] dark:border-[#1F3D2C] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#166534] dark:text-[#34D399]">
+                    <span>
+                      Distribute taste samples for upcoming Sid&apos;s Farm launches and capture honest customer taste, pricing &amp; purchase-intent reviews.
+                    </span>
+                    <span className="font-mono font-semibold">
+                      Your logs this week: {myLaunchSamplesCount} samples · {myLaunchReviewsCount} reviews
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Event *</label>
+                      <select
+                        required
+                        value={launchForm.eventId}
+                        onChange={(e) => setLaunchForm({ ...launchForm, eventId: e.target.value })}
+                        className={inputCls}
+                      >
+                        {weekEvents.map((ev) => (
+                          <option key={ev.id} value={ev.id}>
+                            {isEventAssignedToUser(ev, currentUser) ? '[Assigned] ' : ''}
+                            {formatEventLabel(ev)} — {ev.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Upcoming Launch Product *</label>
+                      <select
+                        value={launchForm.selectedProductName}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          const matched = launchCatalogProducts.find((p: any) => p.name === val);
+                          setLaunchForm({
+                            ...launchForm,
+                            selectedProductName: val,
+                            productCategory: matched?.category || 'Upcoming Launch',
+                          });
+                        }}
+                        className={inputCls}
+                      >
+                        {launchCatalogProducts.map((p: any) => (
+                          <option key={p.id || p.name} value={p.name}>
+                            {p.name}{p.targetLaunchWindow ? ` (${p.targetLaunchWindow})` : ''}
+                          </option>
+                        ))}
+                        <option value="__CUSTOM__">+ Other / Custom Upcoming Product</option>
+                      </select>
+                    </div>
+                    {launchForm.selectedProductName === '__CUSTOM__' ? (
+                      <div>
+                        <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Custom Product Name *</label>
+                        <input
+                          required
+                          value={launchForm.customProductName}
+                          onChange={(e) => setLaunchForm({ ...launchForm, customProductName: e.target.value })}
+                          placeholder="e.g., A2 Spiced Buttermilk Bottle"
+                          className={inputCls}
+                        />
+                      </div>
+                    ) : (
+                      <div>
+                        <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Trial Batch / Variant (optional)</label>
+                        <input
+                          value={launchForm.batchCode}
+                          onChange={(e) => setLaunchForm({ ...launchForm, batchCode: e.target.value })}
+                          placeholder="e.g., Batch B2 · Low Sugar"
+                          className={inputCls}
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div>
+                      <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Taste Samples Given *</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={500}
+                        required
+                        value={launchForm.samplesGiven}
+                        onChange={(e) =>
+                          setLaunchForm({ ...launchForm, samplesGiven: Math.max(1, Number(e.target.value)) })
+                        }
+                        className={`${inputCls} font-mono`}
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Taste Rating (1–5 ★) *</label>
+                      <div className="flex items-center gap-1 min-h-[42px] px-2.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219]">
+                        {[1, 2, 3, 4, 5].map((star) => (
+                          <button
+                            key={star}
+                            type="button"
+                            onClick={() =>
+                              setLaunchForm({
+                                ...launchForm,
+                                tasteRating: star,
+                                sentiment: star >= 4 ? 'Positive' : star === 3 ? 'Neutral' : 'Negative',
+                              })
+                            }
+                            aria-label={`Rate ${star} stars`}
+                            className="p-1 cursor-pointer"
+                          >
+                            <Star
+                              className={`w-5 h-5 ${
+                                star <= launchForm.tasteRating
+                                  ? 'fill-[#F59E0B] text-[#F59E0B]'
+                                  : 'text-[#CBD5E1] dark:text-[#334155]'
+                              }`}
+                            />
+                          </button>
+                        ))}
+                        <span className="ml-auto font-mono font-bold text-[#0C1C12] dark:text-[#ECFDF4]">
+                          {launchForm.tasteRating}/5
+                        </span>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Will Customer Buy on Launch?</label>
+                      <select
+                        value={launchForm.purchaseIntent}
+                        onChange={(e) =>
+                          setLaunchForm({ ...launchForm, purchaseIntent: e.target.value as LaunchPurchaseIntent })
+                        }
+                        className={inputCls}
+                      >
+                        <option value="Will Buy">Will Buy</option>
+                        <option value="Maybe">Maybe</option>
+                        <option value="Not Interested">Not Interested</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Price Feedback</label>
+                      <select
+                        value={launchForm.priceFeedback}
+                        onChange={(e) =>
+                          setLaunchForm({ ...launchForm, priceFeedback: e.target.value as LaunchPriceFeedback })
+                        }
+                        className={inputCls}
+                      >
+                        <option value="Value Deal">Value Deal</option>
+                        <option value="Worth It">Worth It</option>
+                        <option value="Slightly Expensive">Slightly Expensive</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                    <div>
+                      <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Customer Name (optional)</label>
+                      <input
+                        value={launchForm.customerName}
+                        onChange={(e) => setLaunchForm({ ...launchForm, customerName: e.target.value })}
+                        placeholder="e.g., Kavya Reddy"
+                        className={inputCls}
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Customer Mobile (optional)</label>
+                      <input
+                        type="tel"
+                        value={launchForm.mobileNumber}
+                        onChange={(e) => setLaunchForm({ ...launchForm, mobileNumber: e.target.value })}
+                        placeholder="For launch alert"
+                        className={`${inputCls} font-mono`}
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Expected Fair Price (INR, optional)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={launchForm.expectedPriceInr}
+                        onChange={(e) => setLaunchForm({ ...launchForm, expectedPriceInr: e.target.value })}
+                        placeholder="e.g., 65"
+                        className={`${inputCls} font-mono`}
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Overall Sentiment</label>
+                      <select
+                        value={launchForm.sentiment}
+                        onChange={(e) =>
+                          setLaunchForm({
+                            ...launchForm,
+                            sentiment: e.target.value as 'Positive' | 'Neutral' | 'Negative',
+                          })
+                        }
+                        className={inputCls}
+                      >
+                        <option value="Positive">Positive</option>
+                        <option value="Neutral">Neutral</option>
+                        <option value="Negative">Negative</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">
+                      Tasting Review &amp; Product Feedback *
+                    </label>
+                    <textarea
+                      required
+                      rows={3}
+                      value={launchForm.reviewText}
+                      onChange={(e) => setLaunchForm({ ...launchForm, reviewText: e.target.value })}
+                      placeholder="What did the taster say about flavor, sweetness/thickness, aroma, packaging size, or improvements needed before launch?"
+                      className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
+                    />
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+                    <span className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0]">
+                      Syncs immediately to the Executive &amp; Leadership Product Launch Reviews tracker.
+                    </span>
+                    <button
+                      type="submit"
+                      disabled={
+                        submitting ||
+                        !launchForm.reviewText.trim() ||
+                        (launchForm.selectedProductName === '__CUSTOM__' && !launchForm.customProductName.trim())
+                      }
+                      className="w-full sm:w-auto px-5 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl font-semibold disabled:opacity-50 cursor-pointer whitespace-nowrap transition-colors"
+                    >
+                      {submitting ? 'Saving...' : 'Save Taste Sample & Review'}
+                    </button>
+                  </div>
+                </form>
+
+                {weekLaunchReviews.length > 0 && (
+                  <div className="pt-4 border-t border-[#D7E2D8] dark:border-[#1F3528] space-y-2.5">
+                    <div className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
+                      Recent New-Launch Taste Reviews This Week ({weekLaunchReviews.length})
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                      {weekLaunchReviews.slice(0, 6).map((rev) => (
+                        <div
+                          key={rev.id}
+                          className="p-3 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219] space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4] truncate">
+                              {rev.productName}
+                            </span>
+                            <span className="font-mono font-bold text-[#D97706] shrink-0">
+                              {rev.tasteRating}/5★
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0] line-clamp-2">
+                            &ldquo;{rev.reviewText}&rdquo;
+                          </p>
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-[#617869] dark:text-[#7C9887] font-mono">
+                            <span>
+                              {rev.samplesGiven} sample(s) · {rev.purchaseIntent}
+                            </span>
+                            <span>
+                              {rev.recordedByName} · {rev.reviewDate}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
           </>
         )}

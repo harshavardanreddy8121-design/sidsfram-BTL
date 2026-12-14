@@ -24,11 +24,14 @@ import {
   Compass,
   Copy,
   Database,
+  FlaskConical,
   IndianRupee,
   MapPin,
   MessageSquare,
   Phone,
+  Plus,
   ShieldAlert,
+  Star,
   Target,
   Ticket,
   UserPlus,
@@ -37,18 +40,37 @@ import {
 } from 'lucide-react';
 import { SIDS_FARM_PRODUCTS } from '../data/sidsFarmCatalog';
 import {
+  createAppRechargeFs,
+  createLaunchProductReviewFs,
   createLeadFs,
+  DEFAULT_LAUNCH_PRODUCTS,
   getDashboardData,
   getFeedbackContactFs,
   getFeedbackContactsMapFs,
   getPrivateContactsMapFs,
   isUserFullTimerOrLeader,
+  saveLaunchCatalogConfigFs,
   seedDemoDatasetFs,
   subscribeDashboardData,
 } from '../lib/firestoreStore';
 import { seedDemoRecceDataFs } from '../lib/recceStore';
 import { computeMemberTargetProgress } from '../lib/targetUtils';
-import { BtlEvent, DbUser, MemberTier, NavPage, TargetCadence } from '../types';
+import {
+  BtlEvent,
+  DbUser,
+  LaunchPriceFeedback,
+  LaunchProductCatalogItem,
+  LaunchProductReviewItem,
+  LaunchPurchaseIntent,
+  MemberTier,
+  NavPage,
+  TargetCadence,
+} from '../types';
+import {
+  RegionalMetricKind,
+  RegionalMetricModal,
+  RegionalMetricTabOption,
+} from './RegionalMetricModal';
 
 interface DashboardViewProps {
   currentUser: DbUser;
@@ -59,7 +81,7 @@ interface DashboardViewProps {
   onScopeChange?: (scope: { weekKey: string; label: string; pastWeeksCount: number }) => void;
 }
 
-type KpiDrilldownTab = 'events' | 'reach' | 'sales' | 'feedback' | 'leads' | 'coupons';
+type KpiDrilldownTab = 'events' | 'reach' | 'sales' | 'feedback' | 'leads' | 'coupons' | 'launch-reviews';
 
 const CHART_GREENS = ['#166534', '#EAB308', '#16A34A', '#0F766E', '#D97706', '#64748B'];
 const SENTIMENT_COLORS: Record<string, string> = {
@@ -82,6 +104,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [demoBusy, setDemoBusy] = useState(false);
   const [demoNotice, setDemoNotice] = useState<string | null>(null);
   const [activeKpiTab, setActiveKpiTab] = useState<KpiDrilldownTab | null>(null);
+  const [regionalModalMetric, setRegionalModalMetric] = useState<RegionalMetricKind | null>(null);
   const [analyticsTab, setAnalyticsTab] = useState<'daily' | 'products' | 'complaints' | 'locations'>('daily');
   const [feedbackFilter, setFeedbackFilter] = useState<'ALL' | 'Positive' | 'Neutral' | 'Negative'>('ALL');
   const [feedbackContacts, setFeedbackContacts] = useState<Record<string, string>>({});
@@ -98,6 +121,41 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   });
   const [savingLead, setSavingLead] = useState(false);
   const [leadSuccessMsg, setLeadSuccessMsg] = useState<string | null>(null);
+  const [rechargeForm, setRechargeForm] = useState({
+    eventId: '',
+    customerName: '',
+    mobileNumber: '',
+    appInstalled: true,
+    recharged: true,
+    rechargeAmount: 1000,
+    planType: '30-Day A2 Subscription',
+    notes: '',
+  });
+  const [savingRecharge, setSavingRecharge] = useState(false);
+  const [rechargeSuccessMsg, setRechargeSuccessMsg] = useState<string | null>(null);
+  const [launchForm, setLaunchForm] = useState({
+    eventId: '',
+    selectedProductName: DEFAULT_LAUNCH_PRODUCTS[0].name,
+    customProductName: '',
+    productCategory: DEFAULT_LAUNCH_PRODUCTS[0].category,
+    batchCode: '',
+    samplesGiven: 1,
+    tasteRating: 5,
+    purchaseIntent: 'Will Buy' as LaunchPurchaseIntent,
+    priceFeedback: 'Worth It' as LaunchPriceFeedback,
+    expectedPriceInr: '',
+    sentiment: 'Positive' as 'Positive' | 'Neutral' | 'Negative',
+    customerName: '',
+    mobileNumber: '',
+    reviewText: '',
+  });
+  const [savingLaunchReview, setSavingLaunchReview] = useState(false);
+  const [launchSuccessMsg, setLaunchSuccessMsg] = useState<string | null>(null);
+  const [launchFilterProduct, setLaunchFilterProduct] = useState<string>('ALL');
+  const [newSkuName, setNewSkuName] = useState('');
+  const [newSkuCategory, setNewSkuCategory] = useState('Upcoming Launch');
+  const [showAddLaunchSku, setShowAddLaunchSku] = useState(false);
+  const [savingLaunchSku, setSavingLaunchSku] = useState(false);
 
   const isFullTimer = isUserFullTimerOrLeader(currentUser);
 
@@ -172,6 +230,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const weekLeadsList: any[] = data?.weekLeadsList || [];
   const weekCouponsList: any[] = data?.weekCouponsList || [];
   const weekTrialsList: any[] = data?.weekTrialsList || [];
+  const weekLaunchReviewsList: LaunchProductReviewItem[] = data?.weekLaunchReviewsList || [];
+  const launchCatalogProducts: LaunchProductCatalogItem[] = useMemo(() => {
+    const rawList = data?.launchCatalog?.products;
+    const active = Array.isArray(rawList) ? rawList.filter((p: any) => p.isActive !== false) : [];
+    return active.length > 0 ? active : DEFAULT_LAUNCH_PRODUCTS;
+  }, [data?.launchCatalog]);
   const productComplaints = data?.productComplaints || {
     totalComplaints: 0,
     openComplaints: 0,
@@ -244,7 +308,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     if (weekEvents.length > 0 && (!leadForm.eventId || !weekEvents.some((e) => e.id === leadForm.eventId))) {
       setLeadForm((p) => ({ ...p, eventId: weekEvents[0].id }));
     }
-  }, [weekEvents, leadForm.eventId]);
+    if (weekEvents.length > 0 && (!rechargeForm.eventId || !weekEvents.some((e) => e.id === rechargeForm.eventId))) {
+      setRechargeForm((p) => ({ ...p, eventId: weekEvents[0].id }));
+    }
+    if (weekEvents.length > 0 && (!launchForm.eventId || !weekEvents.some((e) => e.id === launchForm.eventId))) {
+      setLaunchForm((p) => ({ ...p, eventId: weekEvents[0].id }));
+    }
+  }, [weekEvents, leadForm.eventId, rechargeForm.eventId, launchForm.eventId]);
 
   const handleQuickCreateLead = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -272,6 +342,122 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       setError(err?.message || 'Failed to save collected lead.');
     } finally {
       setSavingLead(false);
+    }
+  };
+
+  const handleQuickCreateRecharge = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rechargeForm.eventId) return;
+    setSavingRecharge(true);
+    setRechargeSuccessMsg(null);
+    setError(null);
+    try {
+      await createAppRechargeFs(currentUser, {
+        eventId: rechargeForm.eventId,
+        customerName: rechargeForm.customerName.trim() || undefined,
+        mobileNumber: rechargeForm.mobileNumber.trim() || undefined,
+        appInstalled: rechargeForm.appInstalled,
+        recharged: rechargeForm.recharged,
+        rechargeAmount: Math.max(0, Number(rechargeForm.rechargeAmount || 0)),
+        planType: rechargeForm.planType.trim() || undefined,
+        notes: rechargeForm.notes.trim() || undefined,
+      });
+      setRechargeForm((p) => ({
+        ...p,
+        customerName: '',
+        mobileNumber: '',
+        rechargeAmount: 1000,
+        notes: '',
+      }));
+      setRechargeSuccessMsg('App installation & wallet recharge recorded and synced across all dashboards.');
+      await loadDashboard();
+    } catch (err: any) {
+      setError(err?.message || 'Failed to save app install & recharge.');
+    } finally {
+      setSavingRecharge(false);
+    }
+  };
+
+  const handleQuickCreateLaunchReview = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const finalName =
+      launchForm.selectedProductName === '__CUSTOM__'
+        ? launchForm.customProductName.trim()
+        : launchForm.selectedProductName.trim();
+    if (!launchForm.eventId || !finalName || !launchForm.reviewText.trim()) return;
+    setSavingLaunchReview(true);
+    setLaunchSuccessMsg(null);
+    setError(null);
+    try {
+      const ev = weekEvents.find((x) => x.id === launchForm.eventId);
+      await createLaunchProductReviewFs(currentUser, {
+        eventId: launchForm.eventId,
+        productName: finalName,
+        productCategory: launchForm.productCategory || 'Upcoming Launch',
+        batchCode: launchForm.batchCode.trim() || undefined,
+        samplesGiven: Math.max(1, Number(launchForm.samplesGiven || 1)),
+        tasteRating: launchForm.tasteRating,
+        purchaseIntent: launchForm.purchaseIntent,
+        priceFeedback: launchForm.priceFeedback,
+        expectedPriceInr: launchForm.expectedPriceInr ? Number(launchForm.expectedPriceInr) : null,
+        sentiment: launchForm.sentiment,
+        customerName: launchForm.customerName.trim() || undefined,
+        mobileNumber: launchForm.mobileNumber.trim() || undefined,
+        reviewText: launchForm.reviewText.trim(),
+        location: ev?.location || 'Hyderabad',
+      });
+      setLaunchForm((p) => ({
+        ...p,
+        customProductName: '',
+        samplesGiven: 1,
+        tasteRating: 5,
+        purchaseIntent: 'Will Buy',
+        priceFeedback: 'Worth It',
+        expectedPriceInr: '',
+        sentiment: 'Positive',
+        customerName: '',
+        mobileNumber: '',
+        reviewText: '',
+      }));
+      setLaunchSuccessMsg(`New launch tasting review for "${finalName}" saved & synced to Leadership Dashboard.`);
+      await loadDashboard();
+    } catch (err: any) {
+      setError(err?.message || 'Failed to save new launch tasting review.');
+    } finally {
+      setSavingLaunchReview(false);
+    }
+  };
+
+  const handleAddUpcomingSku = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = newSkuName.trim();
+    if (!cleanName) return;
+    setSavingLaunchSku(true);
+    setLaunchSuccessMsg(null);
+    setError(null);
+    try {
+      const currentList = (data?.launchCatalog?.products || DEFAULT_LAUNCH_PRODUCTS) as LaunchProductCatalogItem[];
+      const newItem: LaunchProductCatalogItem = {
+        id: `launch_${Date.now()}`,
+        name: cleanName,
+        category: newSkuCategory.trim() || 'Upcoming Launch',
+        targetLaunchWindow: 'Pilot Tasting',
+        isActive: true,
+      };
+      await saveLaunchCatalogConfigFs(currentUser, [newItem, ...currentList]);
+      setLaunchForm((p) => ({
+        ...p,
+        selectedProductName: cleanName,
+        productCategory: newItem.category,
+      }));
+      setNewSkuName('');
+      setShowAddLaunchSku(false);
+      setLaunchSuccessMsg(`Added "${cleanName}" to upcoming launch tasting products for all Interns & Executives.`);
+      await loadDashboard();
+    } catch (err: any) {
+      setError(err?.message || 'Failed to add upcoming launch SKU.');
+    } finally {
+      setSavingLaunchSku(false);
     }
   };
 
@@ -376,10 +562,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       sub: `${k.totalCouponRecipients || 0} families · ${tm.todayCouponsGiven || 0} today`,
       icon: Ticket,
     },
+    {
+      id: 'launch-reviews',
+      label: 'New Launch Tasting',
+      value: k.totalLaunchReviews || 0,
+      sub: `${k.totalLaunchSamplesGiven || 0} taste samples · ${k.avgLaunchTasteRating ? `${k.avgLaunchTasteRating}★` : 'Pre-launch'}`,
+      icon: FlaskConical,
+    },
   ];
 
-  const handleToggleKpiTab = (tabId: KpiDrilldownTab) => {
-    setActiveKpiTab((prev) => (prev === tabId ? null : tabId));
+  const executiveRegionalMetrics: RegionalMetricTabOption[] = [
+    { id: 'events', label: 'Events' },
+    { id: 'reach', label: 'Reach & Samples' },
+    { id: 'sales', label: 'Sales & App Revenue' },
+    { id: 'feedback', label: 'Customer Feedback' },
+    { id: 'leads', label: 'Collecting Lead' },
+    { id: 'coupons', label: 'Farm Coupons' },
+    { id: 'launch-reviews', label: 'Launch Tasting' },
+  ];
+
+  const handleOpenRegionalDrilldown = (tabId: KpiDrilldownTab) => {
+    setRegionalModalMetric(tabId);
   };
 
   return (
@@ -469,21 +672,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         const matchesMe = (actorUid?: string | null, actorName?: string | null) =>
           (actorUid && actorUid === currentUser.uid) ||
           (myNameLower && String(actorName || '').trim().toLowerCase() === myNameLower);
+        const matchesRow = (row: any) =>
+          matchesMe(row.actorUid, row.actorName) ||
+          matchesMe(row.recordedBy, row.recordedByName) ||
+          matchesMe(row.createdBy, row.createdByName);
 
-        const myFeedbackCount = (weekFeedbackList || []).filter(
-          (f: any) => matchesMe(f.actorUid, f.actorName) || matchesMe(f.createdBy, f.createdByName)
-        ).length;
+        const myFeedbackCount = (weekFeedbackList || []).filter(matchesRow).length;
         const mySalesInr = (weekSalesList || [])
-          .filter((s: any) => matchesMe(s.actorUid, s.actorName) || matchesMe(s.createdBy, s.createdByName))
+          .filter(matchesRow)
           .reduce((sum: number, s: any) => sum + Number(s.totalRevenue || 0), 0);
         const myCouponsCount = (weekCouponsList || [])
-          .filter((c: any) => matchesMe(c.actorUid, c.actorName) || matchesMe(c.createdBy, c.createdByName))
+          .filter(matchesRow)
           .reduce((sum: number, c: any) => sum + Number(c.couponsCount || 0), 0);
-        const myLeadsCount = (weekLeadsList || []).filter(
-          (l: any) => matchesMe(l.actorUid, l.actorName) || matchesMe(l.createdBy, l.createdByName)
-        ).length;
+        const myLeadsCount = (weekLeadsList || []).filter(matchesRow).length;
         const myRechargesCount = (weekRechargesList || []).filter(
-          (r: any) => matchesMe(r.actorUid, r.actorName) || matchesMe(r.createdBy, r.createdByName)
+          (r: any) => matchesRow(r) && (Boolean(r.recharged) || Number(r.rechargeAmount || 0) > 0)
         ).length;
         const myAssignedEventsCount = weekEvents.filter((ev) => {
           const email = (currentUser.email || '').trim().toLowerCase();
@@ -577,19 +780,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         );
       })()}
 
-      {/* 6 Interactive Executive KPI Tabs */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5">
+      {/* 7 Interactive Executive KPI Cards — Click to open Regional Breakdown Modal */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-3">
         {kpiTabs.map((card) => {
           const Icon = card.icon;
-          const isActive = activeKpiTab === card.id;
+          const isModalOpen = regionalModalMetric === card.id;
           return (
             <button
               key={card.id}
               type="button"
-              onClick={() => handleToggleKpiTab(card.id)}
-              aria-pressed={isActive}
+              onClick={() => handleOpenRegionalDrilldown(card.id)}
+              aria-haspopup="dialog"
               className={`text-left rounded-xl p-4 flex flex-col justify-between transition-colors cursor-pointer border ${
-                isActive
+                isModalOpen
                   ? 'bg-[#F0F7F2] border-[#166534] ring-1 ring-[#166534]'
                   : 'bg-white border-[#E2EAE3] hover:border-[#166534] hover:bg-[#FAFDFB]'
               }`}
@@ -600,26 +803,67 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </span>
                 <Icon
                   className={`w-4 h-4 shrink-0 ${
-                    isActive ? 'text-[#166534]' : 'text-[#8FA395]'
+                    isModalOpen ? 'text-[#166534]' : 'text-[#8FA395]'
                   }`}
                 />
               </div>
               <div className="mt-2 text-lg lg:text-xl font-bold text-[#111C14] font-mono tabular-nums tracking-tight">
                 {card.value}
               </div>
-              <div className="mt-1.5 flex items-center justify-between gap-2 w-full">
-                <span className="text-[11px] text-[#6B7F71] leading-snug line-clamp-1">
+              <div className="mt-1.5 space-y-1 w-full">
+                <div className="text-[11px] text-[#6B7F71] leading-snug line-clamp-1">
                   {card.sub}
-                </span>
-                <ChevronRight
-                  className={`w-3.5 h-3.5 shrink-0 transition-transform ${
-                    isActive ? 'rotate-90 text-[#166534]' : 'text-[#8FA395]'
-                  }`}
-                />
+                </div>
+                <div className="flex items-center justify-between gap-1 text-[10px] font-semibold text-[#166534]">
+                  <span className="inline-flex items-center gap-1">
+                    <MapPin className="w-3 h-3" />
+                    Regional breakdown
+                  </span>
+                  <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                </div>
               </div>
             </button>
           );
         })}
+      </div>
+
+      {/* Quick Inline Operational Workspace Switcher */}
+      <div className="flex items-center gap-1 p-1 bg-[#F3F7F4] border border-[#E2EAE3] rounded-xl overflow-x-auto">
+        <button
+          type="button"
+          onClick={() => setActiveKpiTab(null)}
+          className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+            activeKpiTab === null
+              ? 'bg-[#166534] text-white'
+              : 'text-[#526658] hover:text-[#111C14]'
+          }`}
+        >
+          Weekly Overview
+        </button>
+        {(
+          [
+            { id: 'events', label: `Events (${weekEvents.length})` },
+            { id: 'reach', label: 'Reach & Trials' },
+            { id: 'sales', label: 'Sales & App Recharge' },
+            { id: 'leads', label: `Log Lead (${weekLeadsList.length})` },
+            { id: 'feedback', label: `Feedback (${weekFeedbackList.length})` },
+            { id: 'coupons', label: `Coupons (${k.totalCouponsGiven || 0})` },
+            { id: 'launch-reviews', label: `New Launch Tasting (${k.totalLaunchReviews || 0})` },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setActiveKpiTab(tab.id)}
+            className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+              activeKpiTab === tab.id
+                ? 'bg-[#166534] text-white font-semibold'
+                : 'text-[#526658] hover:text-[#111C14]'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
       </div>
 
       {/* Interactive Tab Drilldown OR Default Weekly Performance Analytics */}
@@ -630,19 +874,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <div className="flex flex-wrap items-center gap-2.5">
                 <h3 className="text-sm font-semibold text-[#111C14]">Weekly Performance Analytics</h3>
                 {k.weekRoi !== null && k.weekRoi !== undefined && (
-                  <span
-                    className={`px-2 py-0.5 rounded border text-[11px] font-mono font-semibold tabular-nums ${
+                  <button
+                    type="button"
+                    onClick={() => setRegionalModalMetric('sales')}
+                    className={`px-2 py-0.5 rounded border text-[11px] font-mono font-semibold tabular-nums cursor-pointer hover:opacity-85 ${
                       Number(k.weekRoi) >= 0
                         ? 'bg-[#E8F5ED] border-[#BFE3CD] text-[#166534]'
                         : 'bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]'
                     }`}
                   >
-                    ROI {k.weekRoi}%
-                  </span>
+                    ROI {k.weekRoi}% · Regional
+                  </button>
                 )}
               </div>
               <p className="text-[11px] text-[#6B7F71] mt-0.5">
-                Conversion funnel, event-by-event execution scorecard, SKU revenue, and isolated product complaints.
+                Click any KPI card or conversion funnel step to view its granular regional breakdown modal.
               </p>
             </div>
             <div className="flex items-center gap-1 p-1 bg-[#F3F7F4] border border-[#E2EAE3] rounded-lg overflow-x-auto max-w-full">
@@ -681,44 +927,63 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 weeklyFunnel.trials > 0
                   ? `${((weeklyFunnel.trialsConverted / weeklyFunnel.trials) * 100).toFixed(0)}% converted`
                   : '0% converted';
-              const steps = [
+              const steps: {
+                label: string;
+                value: string;
+                sub: string;
+                tone: string;
+                modalKind: RegionalMetricKind;
+              }[] = [
                 {
                   label: '1. Footfall',
                   value: Number(weeklyFunnel.footfall || 0).toLocaleString('en-IN'),
                   sub: `${k.totalEvents} active event${k.totalEvents === 1 ? '' : 's'}`,
                   tone: 'border-[#E2EAE3] bg-[#FAFDFB] text-[#111C14]',
+                  modalKind: 'reach',
                 },
                 {
                   label: '2. Samples',
                   value: Number(weeklyFunnel.samples || 0).toLocaleString('en-IN'),
                   sub: sampleRate,
                   tone: 'border-[#E2EAE3] bg-[#FAFDFB] text-[#111C14]',
+                  modalKind: 'reach',
                 },
                 {
                   label: '3. Trials',
                   value: Number(weeklyFunnel.trials || 0).toLocaleString('en-IN'),
                   sub: `${weeklyFunnel.trialsConverted || 0} converted · ${trialRate}`,
                   tone: 'border-[#E2EAE3] bg-[#FAFDFB] text-[#111C14]',
+                  modalKind: 'reach',
                 },
                 {
                   label: '4. Paid Buyers',
                   value: Number(weeklyFunnel.buyersCount || 0).toLocaleString('en-IN'),
                   sub: `INR ${combinedSalesAndRecharge.toLocaleString('en-IN')} revenue`,
                   tone: 'border-[#BBF7D0] bg-[#F0F7F2] text-[#166534]',
+                  modalKind: 'sales',
                 },
                 {
                   label: '5. App & Coupons',
                   value: `${weeklyFunnel.appInstalls || 0} / ${weeklyFunnel.couponsGiven || 0}`,
                   sub: `${weeklyFunnel.complaintsCount || 0} product complaints`,
                   tone: 'border-[#E2EAE3] bg-[#FAFDFB] text-[#111C14]',
+                  modalKind: 'coupons',
                 },
               ];
               return steps.map((step) => (
-                <div key={step.label} className={`rounded-lg border p-3 ${step.tone}`}>
-                  <div className="text-[11px] font-medium text-[#526658]">{step.label}</div>
+                <button
+                  key={step.label}
+                  type="button"
+                  onClick={() => setRegionalModalMetric(step.modalKind)}
+                  className={`text-left rounded-lg border p-3 hover:border-[#166534] transition-colors cursor-pointer ${step.tone}`}
+                >
+                  <div className="flex items-center justify-between gap-1 text-[11px] font-medium text-[#526658]">
+                    <span>{step.label}</span>
+                    <MapPin className="w-3 h-3 text-[#8FA395] shrink-0" />
+                  </div>
                   <div className="mt-1 text-base font-bold font-mono tabular-nums">{step.value}</div>
                   <div className="mt-0.5 text-[11px] text-[#6B7F71] truncate">{step.sub}</div>
-                </div>
+                </button>
               ));
             })()}
           </div>
@@ -787,7 +1052,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   </div>
                   <span className="text-[11px] font-mono tabular-nums text-[#526658]">
                     Expenses INR {Number(k.totalWeekExpenses || 0).toLocaleString('en-IN')} · Travel INR{' '}
-                    {Number(k.totalTravelAllowanceInr || 0).toLocaleString('en-IN')}
+                    {Number(k.totalTravelAllowanceInr || 0).toLocaleString('en-IN')} · Samples INR{' '}
+                    {Number(k.totalSamplesCostInr || 0).toLocaleString('en-IN')} ·{' '}
+                    <span className={Number(k.remainingWeeklyBudgetInr || 0) >= 0 ? 'text-[#166534] font-semibold' : 'text-[#DC2626] font-semibold'}>
+                      Rem Budget INR {Number(k.remainingWeeklyBudgetInr ?? 0).toLocaleString('en-IN')}
+                    </span>
                   </span>
                 </div>
 
@@ -1301,7 +1570,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           )}
 
           {analyticsTab === 'locations' && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#E2EAE3]">
+                <span className="text-xs text-[#526658]">
+                  Inspect locality revenue, visitor footfall, leads, and conversions in a full interactive regional modal.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setRegionalModalMetric('sales')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#166534] text-white text-xs font-semibold hover:bg-[#14532D] cursor-pointer whitespace-nowrap"
+                >
+                  <MapPin className="w-3.5 h-3.5" />
+                  Open Regional Breakdown Modal
+                </button>
+              </div>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               <div>
                 <h4 className="text-xs font-semibold text-[#111C14] mb-3">Location-Wise Performance</h4>
                 {!data.locationPerformance || data.locationPerformance.length === 0 ? (
@@ -1348,6 +1631,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 )}
               </div>
             </div>
+            </div>
           )}
         </div>
       ) : (
@@ -1371,10 +1655,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 {activeKpiTab === 'feedback' && `Customer Feedback This Week (${weekFeedbackList.length})`}
                 {activeKpiTab === 'leads' && `Collecting Lead — Stall Walk-Ins (${weekLeadsList.length})`}
                 {activeKpiTab === 'coupons' && `Farm Visit Coupons Issued This Week (${k.totalCouponsGiven || 0})`}
+                {activeKpiTab === 'launch-reviews' && `New Launch Product Tasting & Reviews (${weekLaunchReviewsList.length})`}
               </h3>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setRegionalModalMetric(activeKpiTab)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#166534] bg-white text-[#166534] text-xs font-semibold hover:bg-[#F0F7F2] cursor-pointer whitespace-nowrap"
+              >
+                <MapPin className="w-3.5 h-3.5" />
+                Regional Modal
+              </button>
               {activeKpiTab === 'events' && (
                 <button
                   type="button"
@@ -1649,7 +1942,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           {/* TAB: SALES & APP REVENUE */}
           {activeKpiTab === 'sales' && (
             <div className="p-4 sm:p-5 space-y-5">
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
                 <div className="p-3.5 rounded-lg border border-[#BBF7D0] bg-[#F0F7F2]">
                   <div className="text-[11px] text-[#166534] font-medium">Combined Revenue</div>
                   <div className="mt-1 text-lg font-bold font-mono tabular-nums text-[#166534]">
@@ -1663,7 +1956,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   </div>
                 </div>
                 <div className="p-3.5 rounded-lg border border-[#E2EAE3] bg-[#FAFDFB]">
-                  <div className="text-[11px] text-[#526658]">App Wallet Recharges</div>
+                  <div className="text-[11px] text-[#526658]">App Wallet Recharges ({Number(k.totalRechargesCount || 0)})</div>
                   <div className="mt-1 text-lg font-bold font-mono tabular-nums text-[#111C14]">
                     INR {Number(k.totalRechargeAmount || 0).toLocaleString('en-IN')}
                   </div>
@@ -1674,7 +1967,118 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     {Number(k.totalAppInstalls || 0)}
                   </div>
                 </div>
+                <div className="p-3.5 rounded-lg border border-[#E2EAE3] bg-[#FAFDFB]">
+                  <div className="text-[11px] text-[#526658]">Remaining Weekly Budget</div>
+                  <div
+                    className={`mt-1 text-lg font-bold font-mono tabular-nums ${
+                      Number(k.remainingWeeklyBudgetInr ?? 0) >= 0 ? 'text-[#166534]' : 'text-[#DC2626]'
+                    }`}
+                  >
+                    INR {Number(k.remainingWeeklyBudgetInr ?? 0).toLocaleString('en-IN')}
+                  </div>
+                  <div className="text-[10px] text-[#6B7F71] font-mono tabular-nums">
+                    Spent {Number(k.totalAllInWeekSpend || 0).toLocaleString('en-IN')} / {Number(k.allocatedWeeklyBudgetInr || 0).toLocaleString('en-IN')}
+                  </div>
+                </div>
               </div>
+
+              {rechargeSuccessMsg && (
+                <div className="p-3 rounded-lg border border-[#BBF7D0] bg-[#F0F7F2] text-xs text-[#166534]">
+                  {rechargeSuccessMsg}
+                </div>
+              )}
+
+              {/* Quick App Install & Wallet Recharge Form */}
+              <form
+                onSubmit={handleQuickCreateRecharge}
+                className="p-4 rounded-xl border border-[#E2EAE3] bg-[#FAFDFB] space-y-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold text-[#111C14]">
+                      Quick App Install &amp; Wallet Recharge Entry
+                    </div>
+                    <div className="text-[11px] text-[#6B7F71]">
+                      Log app installations and wallet recharge amounts directly from Executive Dashboard — updates Leadership totals immediately.
+                    </div>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
+                  <select
+                    required
+                    value={rechargeForm.eventId}
+                    onChange={(e) => setRechargeForm({ ...rechargeForm, eventId: e.target.value })}
+                    className="lg:col-span-2 px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
+                  >
+                    {weekEvents.length === 0 ? (
+                      <option value="">No active week event</option>
+                    ) : (
+                      weekEvents.map((ev) => (
+                        <option key={ev.id} value={ev.id}>
+                          {ev.eventCode} — {ev.name}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                  <input
+                    value={rechargeForm.customerName}
+                    onChange={(e) => setRechargeForm({ ...rechargeForm, customerName: e.target.value })}
+                    placeholder="Customer Name"
+                    className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
+                  />
+                  <input
+                    type="tel"
+                    value={rechargeForm.mobileNumber}
+                    onChange={(e) => setRechargeForm({ ...rechargeForm, mobileNumber: e.target.value })}
+                    placeholder="Mobile Number"
+                    className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs font-mono text-[#111C14] focus:outline-none focus:border-[#166534]"
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    step={50}
+                    value={rechargeForm.rechargeAmount}
+                    onChange={(e) =>
+                      setRechargeForm({ ...rechargeForm, rechargeAmount: Math.max(0, Number(e.target.value)) })
+                    }
+                    placeholder="Recharge INR"
+                    className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs font-mono text-[#111C14] focus:outline-none focus:border-[#166534]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingRecharge || weekEvents.length === 0}
+                    className="px-4 py-2 rounded-lg bg-[#166534] text-white text-xs font-semibold hover:bg-[#14532D] disabled:opacity-50 cursor-pointer"
+                  >
+                    {savingRecharge ? 'Saving...' : 'Log Recharge'}
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-4 text-[11px] text-[#111C14]">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={rechargeForm.appInstalled}
+                      onChange={(e) => setRechargeForm({ ...rechargeForm, appInstalled: e.target.checked })}
+                      className="rounded border-[#E2EAE3] text-[#166534]"
+                    />
+                    <span>App Installed</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={rechargeForm.recharged}
+                      onChange={(e) => setRechargeForm({ ...rechargeForm, recharged: e.target.checked })}
+                      className="rounded border-[#E2EAE3] text-[#166534]"
+                    />
+                    <span>Wallet Recharged</span>
+                  </label>
+                  <input
+                    value={rechargeForm.planType}
+                    onChange={(e) => setRechargeForm({ ...rechargeForm, planType: e.target.value })}
+                    placeholder="Plan (e.g. 30-Day A2 Subscription)"
+                    className="flex-1 min-w-[180px] px-3 py-1.5 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
+                  />
+                </div>
+              </form>
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
                 {/* Product Sales Log */}
@@ -2061,6 +2465,333 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               )}
             </div>
           )}
+
+          {/* TAB: NEW LAUNCH TASTING & PRODUCT REVIEWS */}
+          {activeKpiTab === 'launch-reviews' && (
+            <div className="p-4 sm:p-5 space-y-5">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="p-3.5 rounded-lg border border-[#BBF7D0] bg-[#F0F7F2]">
+                  <div className="text-[11px] text-[#166534] font-medium">Taste Samples Given</div>
+                  <div className="mt-1 text-lg font-bold font-mono tabular-nums text-[#166534]">
+                    {k.totalLaunchSamplesGiven || 0}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-lg border border-[#E2EAE3] bg-[#FAFDFB]">
+                  <div className="text-[11px] text-[#526658]">Product Reviews Logged</div>
+                  <div className="mt-1 text-lg font-bold font-mono tabular-nums text-[#111C14]">
+                    {k.totalLaunchReviews || 0}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-lg border border-[#E2EAE3] bg-[#FAFDFB]">
+                  <div className="text-[11px] text-[#526658]">Avg Taste Rating</div>
+                  <div className="mt-1 text-lg font-bold font-mono tabular-nums text-[#D97706]">
+                    {k.avgLaunchTasteRating ? `${k.avgLaunchTasteRating} / 5 ★` : '—'}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-lg border border-[#E2EAE3] bg-[#FAFDFB]">
+                  <div className="text-[11px] text-[#526658]">Purchase Intent (&ldquo;Will Buy&rdquo;)</div>
+                  <div className="mt-1 text-lg font-bold font-mono tabular-nums text-[#166534]">
+                    {k.launchWillBuyPct || 0}%
+                  </div>
+                </div>
+              </div>
+
+              {launchSuccessMsg && (
+                <div className="p-3 rounded-lg border border-[#BBF7D0] bg-[#F0F7F2] text-xs text-[#166534]">
+                  {launchSuccessMsg}
+                </div>
+              )}
+
+              {/* Quick Upcoming Product Add Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl border border-[#E2EAE3] bg-[#F8FAF8]">
+                <div className="text-[11px] text-[#526658]">
+                  Active Pre-Launch SKUs for Field Tasting:{' '}
+                  <strong className="text-[#111C14]">{launchCatalogProducts.length} products</strong>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowAddLaunchSku((v) => !v)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#166534] text-[#166534] bg-white text-[11px] font-semibold hover:bg-[#F0F7F2] cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  {showAddLaunchSku ? 'Close New SKU Form' : 'Add Upcoming Launch Product'}
+                </button>
+              </div>
+
+              {showAddLaunchSku && (
+                <form
+                  onSubmit={handleAddUpcomingSku}
+                  className="p-3.5 rounded-xl border border-[#BBF7D0] bg-[#F0FDF4] flex flex-wrap items-center gap-2.5"
+                >
+                  <input
+                    required
+                    value={newSkuName}
+                    onChange={(e) => setNewSkuName(e.target.value)}
+                    placeholder="Upcoming Product Name (e.g., A2 Saffron Badam Milk 200ml) *"
+                    className="flex-1 min-w-[220px] px-3 py-2 border border-[#D7E2D8] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
+                  />
+                  <input
+                    value={newSkuCategory}
+                    onChange={(e) => setNewSkuCategory(e.target.value)}
+                    placeholder="Category (e.g., Beverages)"
+                    className="w-44 px-3 py-2 border border-[#D7E2D8] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingLaunchSku || !newSkuName.trim()}
+                    className="px-4 py-2 rounded-lg bg-[#166534] text-white text-xs font-semibold hover:bg-[#14532D] disabled:opacity-50 cursor-pointer"
+                  >
+                    {savingLaunchSku ? 'Adding...' : 'Publish Test SKU'}
+                  </button>
+                </form>
+              )}
+
+              {/* Quick Executive New-Launch Taste Sample & Review Form */}
+              <form
+                onSubmit={handleQuickCreateLaunchReview}
+                className="p-4 rounded-xl border border-[#E2EAE3] bg-[#FAFDFB] space-y-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold text-[#111C14]">
+                      Log New Product Launch Taste Samples &amp; Review
+                    </div>
+                    <div className="text-[11px] text-[#6B7F71]">
+                      Record pre-launch taste samples distributed and capture customer taste rating, price reaction, and purchase intent.
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                  <select
+                    required
+                    value={launchForm.eventId}
+                    onChange={(e) => setLaunchForm({ ...launchForm, eventId: e.target.value })}
+                    className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
+                  >
+                    {weekEvents.length === 0 ? (
+                      <option value="">No active week event</option>
+                    ) : (
+                      weekEvents.map((ev) => (
+                        <option key={ev.id} value={ev.id}>
+                          {ev.eventCode} — {ev.name}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                  <select
+                    value={launchForm.selectedProductName}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      const matched = launchCatalogProducts.find((p) => p.name === val);
+                      setLaunchForm({
+                        ...launchForm,
+                        selectedProductName: val,
+                        productCategory: matched?.category || 'Upcoming Launch',
+                      });
+                    }}
+                    className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
+                  >
+                    {launchCatalogProducts.map((p) => (
+                      <option key={p.id} value={p.name}>
+                        {p.name}
+                      </option>
+                    ))}
+                    <option value="__CUSTOM__">+ Custom Upcoming Product</option>
+                  </select>
+                  {launchForm.selectedProductName === '__CUSTOM__' ? (
+                    <input
+                      required
+                      value={launchForm.customProductName}
+                      onChange={(e) => setLaunchForm({ ...launchForm, customProductName: e.target.value })}
+                      placeholder="Custom Product Name *"
+                      className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
+                    />
+                  ) : (
+                    <input
+                      value={launchForm.batchCode}
+                      onChange={(e) => setLaunchForm({ ...launchForm, batchCode: e.target.value })}
+                      placeholder="Batch / Variant (optional)"
+                      className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
+                    />
+                  )}
+                  <div className="flex items-center gap-2">
+                    <label className="text-[11px] text-[#526658] whitespace-nowrap">Samples:</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={500}
+                      required
+                      value={launchForm.samplesGiven}
+                      onChange={(e) =>
+                        setLaunchForm({ ...launchForm, samplesGiven: Math.max(1, Number(e.target.value)) })
+                      }
+                      className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs font-mono text-[#111C14] focus:outline-none focus:border-[#166534]"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+                  <div className="flex items-center gap-1 px-2.5 py-1.5 border border-[#E2EAE3] rounded-lg bg-white">
+                    <span className="text-[11px] text-[#526658] mr-1">Taste:</span>
+                    {[1, 2, 3, 4, 5].map((star) => (
+                      <button
+                        key={star}
+                        type="button"
+                        onClick={() =>
+                          setLaunchForm({
+                            ...launchForm,
+                            tasteRating: star,
+                            sentiment: star >= 4 ? 'Positive' : star === 3 ? 'Neutral' : 'Negative',
+                          })
+                        }
+                        aria-label={`Rate ${star} stars`}
+                        className="p-0.5 cursor-pointer"
+                      >
+                        <Star
+                          className={`w-4 h-4 ${
+                            star <= launchForm.tasteRating ? 'fill-[#F59E0B] text-[#F59E0B]' : 'text-[#CBD5E1]'
+                          }`}
+                        />
+                      </button>
+                    ))}
+                    <span className="ml-auto font-mono font-bold text-[#111C14] text-xs">
+                      {launchForm.tasteRating}/5
+                    </span>
+                  </div>
+                  <select
+                    value={launchForm.purchaseIntent}
+                    onChange={(e) =>
+                      setLaunchForm({ ...launchForm, purchaseIntent: e.target.value as LaunchPurchaseIntent })
+                    }
+                    className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
+                  >
+                    <option value="Will Buy">Intent: Will Buy</option>
+                    <option value="Maybe">Intent: Maybe</option>
+                    <option value="Not Interested">Intent: Not Interested</option>
+                  </select>
+                  <select
+                    value={launchForm.priceFeedback}
+                    onChange={(e) =>
+                      setLaunchForm({ ...launchForm, priceFeedback: e.target.value as LaunchPriceFeedback })
+                    }
+                    className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
+                  >
+                    <option value="Value Deal">Price: Value Deal</option>
+                    <option value="Worth It">Price: Worth It</option>
+                    <option value="Slightly Expensive">Price: Slightly Expensive</option>
+                  </select>
+                  <input
+                    value={launchForm.customerName}
+                    onChange={(e) => setLaunchForm({ ...launchForm, customerName: e.target.value })}
+                    placeholder="Customer Name (optional)"
+                    className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
+                  />
+                  <input
+                    type="tel"
+                    value={launchForm.mobileNumber}
+                    onChange={(e) => setLaunchForm({ ...launchForm, mobileNumber: e.target.value })}
+                    placeholder="Mobile (optional)"
+                    className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs font-mono text-[#111C14] focus:outline-none focus:border-[#166534]"
+                  />
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-2.5">
+                  <input
+                    required
+                    value={launchForm.reviewText}
+                    onChange={(e) => setLaunchForm({ ...launchForm, reviewText: e.target.value })}
+                    placeholder="Customer tasting review — flavor, sweetness, aroma, price willingness, suggestions *"
+                    className="flex-1 px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={
+                      savingLaunchReview ||
+                      weekEvents.length === 0 ||
+                      !launchForm.reviewText.trim() ||
+                      (launchForm.selectedProductName === '__CUSTOM__' && !launchForm.customProductName.trim())
+                    }
+                    className="px-4 py-2 rounded-lg bg-[#166534] text-white text-xs font-semibold hover:bg-[#14532D] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                  >
+                    {savingLaunchReview ? 'Saving...' : 'Save Tasting & Review'}
+                  </button>
+                </div>
+              </form>
+
+              {/* Product Filter & Collected Reviews List */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-[#111C14]">
+                  Collected Tasting Reviews ({weekLaunchReviewsList.length})
+                </div>
+                <select
+                  value={launchFilterProduct}
+                  onChange={(e) => setLaunchFilterProduct(e.target.value)}
+                  className="px-3 py-1.5 rounded-lg border border-[#E2EAE3] bg-white text-xs text-[#111C14]"
+                >
+                  <option value="ALL">All Upcoming Products</option>
+                  {Array.from(new Set(weekLaunchReviewsList.map((r) => r.productName))).map((prod) => (
+                    <option key={prod} value={prod}>
+                      {prod}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {weekLaunchReviewsList.length === 0 ? (
+                <div className="p-6 border border-[#E2EAE3] rounded-lg text-center text-[#6B7F71]">
+                  No new product launch tasting reviews recorded this week yet. Log one above or have field interns submit from Quick Field Entry.
+                </div>
+              ) : (
+                <div className="divide-y divide-[#E2EAE3] border border-[#E2EAE3] rounded-lg">
+                  {weekLaunchReviewsList
+                    .filter((r) => launchFilterProduct === 'ALL' || r.productName === launchFilterProduct)
+                    .map((rev) => (
+                      <div key={rev.id} className="p-3.5 hover:bg-[#FAFDFB] space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono font-semibold text-[#166534]">{rev.reviewCode}</span>
+                            <span className="font-semibold text-[#111C14]">{rev.productName}</span>
+                            {rev.batchCode && (
+                              <span className="text-[11px] text-[#526658]">({rev.batchCode})</span>
+                            )}
+                            <span className="text-[11px] font-mono text-[#526658]">
+                              · {rev.samplesGiven} sample(s)
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2 font-mono text-[11px]">
+                            <span className="font-bold text-[#D97706]">{rev.tasteRating}/5 ★</span>
+                            <span
+                              className={`font-semibold ${
+                                rev.purchaseIntent === 'Will Buy'
+                                  ? 'text-[#16A34A]'
+                                  : rev.purchaseIntent === 'Not Interested'
+                                    ? 'text-[#DC2626]'
+                                    : 'text-[#B45309]'
+                              }`}
+                            >
+                              {rev.purchaseIntent}
+                            </span>
+                            {rev.priceFeedback && (
+                              <span className="text-[#526658]">· {rev.priceFeedback}</span>
+                            )}
+                          </div>
+                        </div>
+                        <p className="text-[#111C14] leading-relaxed">&ldquo;{rev.reviewText}&rdquo;</p>
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#6B7F71]">
+                          <span>
+                            {rev.customerName || 'Taster'}
+                            {rev.mobileMasked ? ` (${rev.mobileMasked})` : ''} · {rev.eventName || 'Event'} · Logged by{' '}
+                            <strong className="text-[#111C14]">{rev.recordedByName}</strong> ({rev.recordedByRole === 'Full-Timer' ? 'Executive' : 'Intern'})
+                          </span>
+                          <span className="font-mono tabular-nums">{rev.reviewDate}</span>
+                        </div>
+                      </div>
+                    ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -2171,6 +2902,42 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
       )}
+
+      <RegionalMetricModal
+        isOpen={regionalModalMetric !== null}
+        metricKind={regionalModalMetric || 'sales'}
+        availableMetrics={executiveRegionalMetrics}
+        scopeLabel={`${data?.activeWeek?.weekKey || 'Current Week'} · ${data?.activeWeek?.label || ''}`}
+        dataset={{
+          events: weekEvents,
+          sales: weekSalesList,
+          recharges: weekRechargesList,
+          leads: weekLeadsList,
+          coupons: weekCouponsList,
+          feedback: weekFeedbackList,
+          trials: weekTrialsList,
+          launchReviews: weekLaunchReviewsList,
+          travelTrips: data?.travelTrips || [],
+          sampleUnitCostInr: Number(k.sampleUnitCostInr ?? 25),
+        }}
+        onSelectMetric={(kind) => setRegionalModalMetric(kind)}
+        onClose={() => setRegionalModalMetric(null)}
+        onOpenEvent={(eventId) => onNavigate('event-details', eventId)}
+        onOpenInlineWorkspace={(kind) => {
+          const validInline: KpiDrilldownTab[] = [
+            'events',
+            'reach',
+            'sales',
+            'feedback',
+            'leads',
+            'coupons',
+            'launch-reviews',
+          ];
+          if (validInline.includes(kind as KpiDrilldownTab)) {
+            setActiveKpiTab(kind as KpiDrilldownTab);
+          }
+        }}
+      />
     </div>
   );
 };
