@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Copy, Eye, Mic, MicOff, Phone, Sparkles, X } from 'lucide-react';
+import { Check, CheckCircle2, ChevronDown, ChevronUp, Copy, Eye, Mic, MicOff, Phone, Sparkles, X } from 'lucide-react';
 import { SIDS_FARM_PRODUCTS } from '../data/sidsFarmCatalog';
 import { apiFetch } from '../lib/api';
 import { createFeedbackFs, listEventsFs, listFeedbackFs, updateFeedbackResolutionFs } from '../lib/firestoreStore';
 import { getTodayIsoLocal } from '../lib/weekUtils';
 import { BtlEvent, DbUser, FeedbackItem } from '../types';
+import { VoiceTextField } from './VoiceInputTools';
 
 const FEEDBACK_CATEGORIES = [
   'Product Quality',
@@ -47,13 +48,15 @@ export const FeedbackView: React.FC<{ currentUser: DbUser }> = ({ currentUser })
   const [recording, setRecording] = useState(false);
   const [classifying, setClassifying] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [showOptional, setShowOptional] = useState(false);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selectedFeedback, setSelectedFeedback] = useState<FeedbackItem | null>(null);
   const [copiedPhone, setCopiedPhone] = useState(false);
   const recognitionRef = useRef<any>(null);
 
-  const loadData = async () => {
-    setLoading(true);
+  const loadData = async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const [fbList, evList] = await Promise.all([
         listFeedbackFs(),
@@ -71,7 +74,7 @@ export const FeedbackView: React.FC<{ currentUser: DbUser }> = ({ currentUser })
     } catch (err: any) {
       setError(err.message);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
@@ -135,10 +138,18 @@ export const FeedbackView: React.FC<{ currentUser: DbUser }> = ({ currentUser })
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!form.eventId) return;
+    const finalFeedbackText =
+      form.feedbackText.trim() ||
+      `Customer shared ${form.sentiment.toLowerCase()} feedback on ${form.product} (${form.category}).`;
     setSubmitting(true);
     setError(null);
+    setSuccessMsg(null);
     try {
-      await createFeedbackFs(currentUser, form);
+      await createFeedbackFs(currentUser, {
+        ...form,
+        feedbackText: finalFeedbackText,
+      });
       setForm((prev) => ({
         ...prev,
         customerName: '',
@@ -146,8 +157,10 @@ export const FeedbackView: React.FC<{ currentUser: DbUser }> = ({ currentUser })
         contactConsent: false,
         feedbackText: '',
         followUpRequired: false,
+        severity: 'Low',
       }));
-      await loadData();
+      setSuccessMsg('Feedback saved! Ready for next customer.');
+      await loadData(true);
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -158,7 +171,7 @@ export const FeedbackView: React.FC<{ currentUser: DbUser }> = ({ currentUser })
   const handleResolutionUpdate = async (id: string, resolutionStatus: string) => {
     try {
       await updateFeedbackResolutionFs(id, resolutionStatus);
-      await loadData();
+      await loadData(true);
     } catch (err: any) {
       setError(err.message);
     }
@@ -193,200 +206,309 @@ export const FeedbackView: React.FC<{ currentUser: DbUser }> = ({ currentUser })
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-      {/* Mobile-friendly Entry Form */}
-      <form onSubmit={handleSubmit} className="lg:col-span-5 bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-5 space-y-4 text-xs">
-        <h2 className="text-base font-display font-bold text-[#0C1C12] dark:text-[#ECFDF4]">Record Customer Feedback</h2>
+      {/* Mobile-friendly Quick Feedback Form (<5s capture) */}
+      <form onSubmit={handleSubmit} className="lg:col-span-5 bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-5 space-y-3.5 text-xs">
+        <div>
+          <h2 className="text-base font-display font-bold text-[#0C1C12] dark:text-[#ECFDF4]">Quick Customer Feedback</h2>
+          <p className="text-[11px] text-[#617869] dark:text-[#7C9887]">Tap mood, product &amp; a quick remark — or use Voice Note.</p>
+        </div>
 
+        {successMsg && (
+          <div className="p-2.5 bg-[#F0F7F2] dark:bg-[#13291E] border border-[#BBF7D0] dark:border-[#1F3D2C] rounded-xl text-[#0D6E47] dark:text-[#34D399] flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{successMsg}</span>
+          </div>
+        )}
         {error && (
           <div className="p-3 bg-[#FEF2F2] dark:bg-[#2A1215] border border-[#FECACA] dark:border-[#7F1D1D] rounded-xl text-[#991B1B] dark:text-[#FCA5A5]">
             {error}
           </div>
         )}
 
-        <div>
-          <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Event *</label>
-          <select
-            required
-            value={form.eventId}
-            onChange={(e) => {
-              const ev = events.find((x) => x.id === e.target.value);
-              setForm({ ...form, eventId: e.target.value, location: ev?.location || form.location });
-            }}
-            className="w-full px-3 py-2.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
-          >
-            <option value="">Select event...</option>
-            {events.map((ev) => (
-              <option key={ev.id} value={ev.id}>
-                {ev.eventCode} — {ev.name}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Event *</label>
+            <select
+              required
+              value={form.eventId}
+              onChange={(e) => {
+                const ev = events.find((x) => x.id === e.target.value);
+                setForm({ ...form, eventId: e.target.value, location: ev?.location || form.location });
+              }}
+              className="w-full min-h-[42px] px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
+            >
+              <option value="">Select event...</option>
+              {events.map((ev) => (
+                <option key={ev.id} value={ev.id}>
+                  {ev.eventCode} — {ev.name}
+                </option>
+              ))}
+            </select>
+          </div>
           <div>
             <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Product *</label>
             <select
               value={form.product}
               onChange={(e) => setForm({ ...form, product: e.target.value })}
-              className="w-full px-3 py-2.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
+              className="w-full min-h-[42px] px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
             >
               {PRODUCTS.map((p) => (
                 <option key={p} value={p}>{p}</option>
               ))}
             </select>
           </div>
-          <div>
-            <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Location</label>
-            <input
-              value={form.location}
-              onChange={(e) => setForm({ ...form, location: e.target.value })}
-              className="w-full px-3 py-2.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
-            />
+        </div>
+
+        {/* Popular Product Quick Chips */}
+        <div className="flex flex-wrap gap-1.5">
+          {PRODUCTS.slice(0, 4).map((p) => (
+            <button
+              key={p}
+              type="button"
+              onClick={() => setForm({ ...form, product: p })}
+              className={`min-h-[34px] px-2.5 py-1 rounded-lg border text-[11px] font-medium cursor-pointer transition-colors ${
+                form.product === p
+                  ? 'bg-[#E6F4EA] dark:bg-[#13291E] border-[#0D6E47] dark:border-[#34D399] text-[#0D6E47] dark:text-[#34D399] font-semibold'
+                  : 'bg-[#FAFDFB] dark:bg-[#122219] border-[#D7E2D8] dark:border-[#223A2C] text-[#425B4B] dark:text-[#A6C0B0]'
+              }`}
+            >
+              {p}
+            </button>
+          ))}
+        </div>
+
+        {/* 1-Tap Sentiment Buttons */}
+        <div>
+          <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1.5">Customer Mood *</label>
+          <div className="grid grid-cols-3 gap-2">
+            {(['Positive', 'Neutral', 'Negative'] as const).map((sent) => {
+              const active = form.sentiment === sent;
+              const activeCls =
+                sent === 'Positive'
+                  ? 'bg-[#0D6E47] border-[#0D6E47] text-white dark:bg-[#10B981] dark:border-[#10B981] dark:text-[#04120B]'
+                  : sent === 'Neutral'
+                  ? 'bg-[#334155] border-[#334155] text-white dark:bg-[#475569] dark:border-[#475569]'
+                  : 'bg-[#DC2626] border-[#DC2626] text-white';
+              return (
+                <button
+                  key={sent}
+                  type="button"
+                  onClick={() =>
+                    setForm((p) => ({
+                      ...p,
+                      sentiment: sent,
+                      severity: sent === 'Negative' ? 'Medium' : 'Low',
+                      followUpRequired: sent === 'Negative' ? true : p.followUpRequired,
+                    }))
+                  }
+                  className={`min-h-[42px] px-3 py-2 rounded-xl border font-semibold cursor-pointer transition-colors ${
+                    active
+                      ? activeCls
+                      : 'bg-white dark:bg-[#122219] border-[#D7E2D8] dark:border-[#223A2C] text-[#0C1C12] dark:text-[#ECFDF4]'
+                  }`}
+                >
+                  {sent}
+                </button>
+              );
+            })}
           </div>
         </div>
 
+        {/* 1-Tap Quick Remarks + Voice Note + AI Classify */}
         <div>
           <div className="flex items-center justify-between mb-1.5 gap-2">
-            <label className="font-medium text-[#0C1C12] dark:text-[#ECFDF4]">Customer Feedback (Original Words) *</label>
-            <div className="flex items-center gap-2">
+            <label className="font-medium text-[#0C1C12] dark:text-[#ECFDF4]">Quick Remarks / Words</label>
+            <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={toggleVoiceInput}
-                className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-[11px] font-medium cursor-pointer transition-colors ${
+                className={`flex items-center gap-1 px-2.5 py-1.5 min-h-[34px] rounded-lg border text-[11px] font-medium cursor-pointer transition-colors ${
                   recording
                     ? 'bg-[#DC2626] text-white border-[#DC2626]'
                     : 'bg-[#FAFDFB] dark:bg-[#122219] border-[#D7E2D8] dark:border-[#223A2C] text-[#0C1C12] dark:text-[#ECFDF4]'
                 }`}
               >
                 {recording ? <MicOff className="w-3 h-3" /> : <Mic className="w-3 h-3" />}
-                {recording ? 'Stop Voice' : 'Voice Note'}
+                {recording ? 'Stop' : 'Voice'}
               </button>
               <button
                 type="button"
                 onClick={handleAiClassify}
                 disabled={classifying || !form.feedbackText.trim()}
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[#0D6E47] dark:border-[#34D399] text-[#0D6E47] dark:text-[#34D399] text-[11px] font-medium cursor-pointer disabled:opacity-40 hover:bg-[#F0F7F2] dark:hover:bg-[#15261D] transition-colors"
+                className="flex items-center gap-1 px-2.5 py-1.5 min-h-[34px] rounded-lg border border-[#0D6E47] dark:border-[#34D399] text-[#0D6E47] dark:text-[#34D399] text-[11px] font-medium cursor-pointer disabled:opacity-40 hover:bg-[#F0F7F2] dark:hover:bg-[#15261D] transition-colors"
               >
                 <Sparkles className="w-3 h-3" />
-                {classifying ? 'Classifying...' : 'AI Classify'}
+                {classifying ? 'Tagging...' : 'AI Tag'}
               </button>
             </div>
           </div>
+
+          <div className="flex flex-wrap gap-1.5 mb-2">
+            {[
+              { label: 'Loved taste & freshness', cat: 'Taste', sent: 'Positive' },
+              { label: 'Pure & creamy quality', cat: 'Product Quality', sent: 'Positive' },
+              { label: 'Wants daily subscription', cat: 'Availability', sent: 'Positive' },
+              { label: 'Price feels slightly high', cat: 'Pricing', sent: 'Neutral' },
+              { label: 'Delivery timing query', cat: 'Delivery', sent: 'Neutral' },
+              { label: 'Needs better packaging', cat: 'Packaging', sent: 'Negative' },
+            ].map((chip) => {
+              const active = form.feedbackText.includes(chip.label);
+              return (
+                <button
+                  key={chip.label}
+                  type="button"
+                  onClick={() =>
+                    setForm((p) => ({
+                      ...p,
+                      feedbackText: active
+                        ? p.feedbackText.replace(chip.label, '').replace(/^[,\s]+|[,\s]+$/g, '').trim()
+                        : p.feedbackText.trim()
+                        ? `${p.feedbackText.trim()}, ${chip.label}`
+                        : chip.label,
+                      category: chip.cat,
+                      sentiment: chip.sent,
+                    }))
+                  }
+                  className={`min-h-[34px] px-2.5 py-1 rounded-lg border text-[11px] font-medium cursor-pointer transition-colors ${
+                    active
+                      ? 'bg-[#0D6E47] text-white border-[#0D6E47] dark:bg-[#10B981] dark:text-[#04120B] dark:border-[#10B981]'
+                      : 'bg-white dark:bg-[#122219] border-[#D7E2D8] dark:border-[#223A2C] text-[#0C1C12] dark:text-[#ECFDF4]'
+                  }`}
+                >
+                  {chip.label}
+                </button>
+              );
+            })}
+          </div>
+
           <textarea
-            required
-            rows={4}
+            rows={2}
+            data-has-voice="true"
             value={form.feedbackText}
             onChange={(e) => setForm({ ...form, feedbackText: e.target.value })}
-            placeholder="Record exact consumer comments..."
-            className="w-full px-3 py-2.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
+            placeholder="Optional short customer words — or tap mood + remark above and submit..."
+            className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
           />
         </div>
 
-        <div className="grid grid-cols-3 gap-2">
-          <div>
-            <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Category</label>
-            <select
-              value={form.category}
-              onChange={(e) => setForm({ ...form, category: e.target.value })}
-              className="w-full px-2 py-2.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
-            >
-              {FEEDBACK_CATEGORIES.map((c) => (
-                <option key={c} value={c}>{c}</option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Sentiment</label>
-            <select
-              value={form.sentiment}
-              onChange={(e) => setForm({ ...form, sentiment: e.target.value })}
-              className="w-full px-2 py-2.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
-            >
-              <option value="Positive">Positive</option>
-              <option value="Neutral">Neutral</option>
-              <option value="Negative">Negative</option>
-            </select>
-          </div>
-          <div>
-            <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Severity</label>
-            <select
-              value={form.severity}
-              onChange={(e) => setForm({ ...form, severity: e.target.value })}
-              className="w-full px-2 py-2.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
-            >
-              <option value="Low">Low</option>
-              <option value="Medium">Medium</option>
-              <option value="High">High</option>
-              <option value="Critical">Critical</option>
-            </select>
-          </div>
-        </div>
+        {/* Collapsible Optional Fields */}
+        <div className="border border-[#E2EAE3] dark:border-[#1F3528] rounded-xl bg-[#FAFDFB] dark:bg-[#122219]">
+          <button
+            type="button"
+            onClick={() => setShowOptional((v) => !v)}
+            className="w-full flex items-center justify-between px-3 py-2.5 min-h-[40px] text-[11px] font-medium text-[#425B4B] dark:text-[#A6C0B0] cursor-pointer"
+          >
+            <span>Optional: Customer Mobile, Category ({form.category}) &amp; Follow-up</span>
+            {showOptional ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+          </button>
+          {showOptional && (
+            <div className="px-3 pb-3 pt-1.5 space-y-3 border-t border-[#E2EAE3] dark:border-[#1F3528]">
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Category</label>
+                  <select
+                    value={form.category}
+                    onChange={(e) => setForm({ ...form, category: e.target.value })}
+                    className="w-full px-2 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#0F1C15] text-[#0C1C12] dark:text-[#ECFDF4]"
+                  >
+                    {FEEDBACK_CATEGORIES.map((c) => (
+                      <option key={c} value={c}>{c}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Severity</label>
+                  <select
+                    value={form.severity}
+                    onChange={(e) => setForm({ ...form, severity: e.target.value })}
+                    className="w-full px-2 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#0F1C15] text-[#0C1C12] dark:text-[#ECFDF4]"
+                  >
+                    <option value="Low">Low</option>
+                    <option value="Medium">Medium</option>
+                    <option value="High">High</option>
+                    <option value="Critical">Critical</option>
+                  </select>
+                </div>
+              </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Customer Name (Optional)</label>
-            <input
-              value={form.customerName}
-              onChange={(e) => setForm({ ...form, customerName: e.target.value })}
-              placeholder="e.g., Ananya Sharma"
-              className="w-full px-3 py-2.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
-            />
-          </div>
-          <div>
-            <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Customer Mobile Number</label>
-            <input
-              type="tel"
-              value={form.customerContact}
-              onChange={(e) => {
-                const val = e.target.value;
-                setForm({
-                  ...form,
-                  customerContact: val,
-                  contactConsent: val.trim().length > 0 ? true : form.contactConsent,
-                });
-              }}
-              placeholder="e.g., 9876543210"
-              className="w-full px-3 py-2.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] font-mono placeholder:font-sans placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
-            />
-          </div>
-        </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Customer Name</label>
+                  <VoiceTextField
+                    value={form.customerName}
+                    onValueChange={(val) => setForm({ ...form, customerName: val })}
+                    placeholder="e.g., Ananya Sharma"
+                    className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#0F1C15] text-[#0C1C12] dark:text-[#ECFDF4]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Customer Mobile</label>
+                  <VoiceTextField
+                    type="tel"
+                    inputMode="tel"
+                    voiceMode="tel"
+                    value={form.customerContact}
+                    onValueChange={(val) =>
+                      setForm({
+                        ...form,
+                        customerContact: val,
+                        contactConsent: val.trim().length > 0 ? true : form.contactConsent,
+                      })
+                    }
+                    placeholder="10-digit mobile"
+                    className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#0F1C15] text-[#0C1C12] dark:text-[#ECFDF4] font-mono"
+                  />
+                </div>
+              </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
-          <div>
-            <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Feedback Date</label>
-            <input
-              type="date"
-              value={form.feedbackDate}
-              onChange={(e) => setForm({ ...form, feedbackDate: e.target.value })}
-              className="w-full px-3 py-2.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] font-mono focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
-            />
-          </div>
-          <label className="flex items-center gap-2 pt-4 sm:pt-5 text-[#0C1C12] dark:text-[#ECFDF4] cursor-pointer">
-            <input
-              type="checkbox"
-              checked={form.contactConsent}
-              onChange={(e) => setForm({ ...form, contactConsent: e.target.checked })}
-              className="accent-[#0D6E47] dark:accent-[#10B981]"
-            />
-            Customer consented to store mobile for follow-up
-          </label>
-        </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Location</label>
+                  <VoiceTextField
+                    value={form.location}
+                    onValueChange={(val) => setForm({ ...form, location: val })}
+                    className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#0F1C15] text-[#0C1C12] dark:text-[#ECFDF4]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Feedback Date</label>
+                  <input
+                    type="date"
+                    value={form.feedbackDate}
+                    onChange={(e) => setForm({ ...form, feedbackDate: e.target.value })}
+                    className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#0F1C15] text-[#0C1C12] dark:text-[#ECFDF4] font-mono"
+                  />
+                </div>
+              </div>
 
-        <label className="flex items-center gap-2 text-[#0C1C12] dark:text-[#ECFDF4] cursor-pointer">
-          <input
-            type="checkbox"
-            checked={form.followUpRequired}
-            onChange={(e) => setForm({ ...form, followUpRequired: e.target.checked })}
-            className="accent-[#0D6E47] dark:accent-[#10B981]"
-          />
-          Create follow-up task for team resolution
-        </label>
+              <div className="space-y-1.5">
+                <label className="flex items-center gap-2 text-[#0C1C12] dark:text-[#ECFDF4] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.contactConsent}
+                    onChange={(e) => setForm({ ...form, contactConsent: e.target.checked })}
+                    className="accent-[#0D6E47] dark:accent-[#10B981]"
+                  />
+                  Customer consented to store mobile for follow-up
+                </label>
+                <label className="flex items-center gap-2 text-[#0C1C12] dark:text-[#ECFDF4] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.followUpRequired}
+                    onChange={(e) => setForm({ ...form, followUpRequired: e.target.checked })}
+                    className="accent-[#0D6E47] dark:accent-[#10B981]"
+                  />
+                  Create follow-up task for team resolution
+                </label>
+              </div>
+            </div>
+          )}
+        </div>
 
         <button
           type="submit"
           disabled={submitting || !form.eventId}
-          className="w-full py-2.5 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl font-semibold cursor-pointer disabled:opacity-50 transition-colors"
+          className="w-full py-3 min-h-[46px] bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl font-semibold cursor-pointer disabled:opacity-50 transition-colors"
         >
           {submitting ? 'Saving Feedback...' : 'Submit Customer Feedback'}
         </button>
@@ -395,11 +517,14 @@ export const FeedbackView: React.FC<{ currentUser: DbUser }> = ({ currentUser })
       {/* Feedback Feed & Follow-up Queue */}
       <div className="lg:col-span-7 space-y-4">
         <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-4 flex flex-wrap items-center gap-2 text-xs">
-          <input
+          <VoiceTextField
+            type="search"
+            voiceMode="search"
+            wrapperClassName="flex-1 min-w-[180px]"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onValueChange={setSearch}
             placeholder="Search feedback, mobile number, customer, product..."
-            className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl flex-1 min-w-[180px] bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
+            className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
           />
           <select
             value={sentimentFilter}

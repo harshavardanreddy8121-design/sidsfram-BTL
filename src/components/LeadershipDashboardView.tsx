@@ -25,6 +25,7 @@ import {
   Calculator,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   Clock,
   CreditCard,
@@ -87,6 +88,7 @@ import {
   MemberActivityInspectorModal,
   MemberActivityRecord,
 } from './MemberActivityInspectorModal';
+import { HyderabadEventsRadarView } from './HyderabadEventsRadarView';
 import { LaunchProductReviewsTracker } from './LaunchProductReviewsTracker';
 import { MarketRadarView } from './MarketRadarView';
 import {
@@ -267,7 +269,7 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [sheetResultUrl, setSheetResultUrl] = useState<string | null>(null);
-  const [workspaceMode, setWorkspaceMode] = useState<'btl' | 'target-leaderboard' | 'team-targets' | 'product-reviews' | 'market-radar'>('btl');
+  const [workspaceMode, setWorkspaceMode] = useState<'btl' | 'target-leaderboard' | 'team-targets' | 'product-reviews' | 'hyderabad-events' | 'market-radar'>('btl');
 
   // Field Force & Intern Target Clearance Leaderboard filter state
   const [targetClearanceFilter, setTargetClearanceFilter] = useState<'all' | 'cleared' | 'on_track' | 'at_risk'>('all');
@@ -389,8 +391,9 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
   const [aiBriefLoading, setAiBriefLoading] = useState(false);
   const [aiBriefError, setAiBriefError] = useState<string | null>(null);
 
-  // Export busy flag
+  // Export busy flag & dropdown
   const [exportBusy, setExportBusy] = useState<string | null>(null);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [demoBusy, setDemoBusy] = useState(false);
 
   const loadData = useCallback(async () => {
@@ -2905,103 +2908,91 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
   return (
     <div className="space-y-6 text-xs">
       {/* Executive Header & Global Filter Toolbar */}
-      <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-4 sm:p-5 space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2 text-[11px] font-medium text-[#0D6E47] dark:text-[#34D399]">
-              <ShieldCheck className="w-3.5 h-3.5" />
-              <span>Leadership Office Portal · Performance Analytics</span>
-            </div>
-            <h1 className="font-display text-lg sm:text-xl font-bold text-[#0C1C12] dark:text-[#ECFDF4] mt-0.5 text-balance">
-              BTL Performance Metrics, Event ROI &amp; Field Intelligence
+      <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-4 sm:p-5 space-y-3.5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h1 className="font-display text-lg sm:text-xl font-bold text-[#0C1C12] dark:text-[#ECFDF4] tracking-tight text-balance">
+              BTL Performance, Event ROI &amp; Field Intelligence
             </h1>
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-[#425B4B] dark:text-[#A6C0B0] mt-0.5 font-mono tabular-nums">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-[#425B4B] dark:text-[#A6C0B0] mt-1 font-mono tabular-nums">
               <span>{activeWindow.startDate} to {activeWindow.endDate}</span>
               <span aria-hidden="true">·</span>
               <span>{currentStats?.filteredEvents.length ?? 0} Events</span>
               <span aria-hidden="true">·</span>
               <span>{currentStats?.totalVerifiedConversions ?? 0} Conversions</span>
               <span aria-hidden="true">·</span>
-              <span>Net ROI {netRoiOverallPct >= 0 ? `+${netRoiOverallPct}%` : `${netRoiOverallPct}%`}</span>
+              <span className={netRoiOverallPct >= 0 ? 'text-[#0D6E47] dark:text-[#34D399] font-semibold' : 'text-[#DC2626] dark:text-[#FCA5A5] font-semibold'}>
+                Net ROI {netRoiOverallPct >= 0 ? `+${netRoiOverallPct}%` : `${netRoiOverallPct}%`}
+              </span>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => onNavigate('leadership-board')}
-              className="inline-flex items-center gap-1.5 px-3 py-2 border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl bg-[#FAFDFB] dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] hover:border-[#0D6E47] font-medium cursor-pointer whitespace-nowrap"
-            >
-              <Trophy className="w-3.5 h-3.5 text-[#0D6E47] dark:text-[#34D399]" />
-              <span>Leader Board</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('ai-insights')}
-              className="inline-flex items-center gap-1.5 px-3 py-2 border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl bg-[#FAFDFB] dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] hover:border-[#0D6E47] font-medium cursor-pointer whitespace-nowrap"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-[#0D6E47] dark:text-[#34D399]" />
-              <span>AI Insights</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('reports')}
-              className="inline-flex items-center gap-1.5 px-3 py-2 border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl bg-[#FAFDFB] dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] hover:border-[#0D6E47] font-medium cursor-pointer whitespace-nowrap"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-[#0D6E47] dark:text-[#34D399]" />
-              <span>Reports</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('archive')}
-              className="inline-flex items-center gap-1.5 px-3 py-2 border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl bg-[#FAFDFB] dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] hover:border-[#0D6E47] font-medium cursor-pointer whitespace-nowrap"
-            >
-              <Archive className="w-3.5 h-3.5 text-[#0D6E47] dark:text-[#34D399]" />
-              <span>Archive</span>
-            </button>
-
-            <div className="h-5 w-px bg-[#D7E2D8] dark:bg-[#1F3528] hidden sm:block" />
-
-            {workspaceMode === 'btl' && (
-              <>
-                <button
-                  type="button"
-                  disabled={exportBusy !== null}
-                  onClick={() => handleExport('pdf')}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:text-[#04120B] text-white font-semibold cursor-pointer disabled:opacity-60 whitespace-nowrap"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>{exportBusy === 'pdf' ? 'Exporting...' : 'Export PDF'}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={exportBusy !== null}
-                  onClick={() => handleExport('excel')}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 border border-[#0D6E47] dark:border-[#34D399] rounded-xl text-[#0D6E47] dark:text-[#34D399] hover:bg-[#F0F7F2] dark:hover:bg-[#15261D] font-semibold cursor-pointer disabled:opacity-60 whitespace-nowrap"
-                >
-                  <FileSpreadsheet className="w-3.5 h-3.5" />
-                  <span>{exportBusy === 'excel' ? 'Building...' : 'Excel Pack'}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={exportBusy !== null}
-                  onClick={() => handleExport('sheets')}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl text-[#0C1C12] dark:text-[#ECFDF4] hover:border-[#0D6E47] font-medium cursor-pointer disabled:opacity-60 whitespace-nowrap"
-                >
-                  <span>{exportBusy === 'sheets' ? 'Creating Sheet...' : 'Google Sheets'}</span>
-                </button>
-              </>
-            )}
-          </div>
+          {workspaceMode === 'btl' && (
+            <div className="relative shrink-0 self-start sm:self-center">
+              <button
+                type="button"
+                disabled={exportBusy !== null}
+                onClick={() => setExportMenuOpen((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:text-[#04120B] text-white font-semibold cursor-pointer disabled:opacity-60 whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{exportBusy ? 'Exporting...' : 'Export'}</span>
+                <ChevronDown className="w-3.5 h-3.5 opacity-80" />
+              </button>
+              {exportMenuOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-20"
+                    onClick={() => setExportMenuOpen(false)}
+                  />
+                  <div className="absolute right-0 mt-1.5 w-48 rounded-xl bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] shadow-lg py-1.5 z-30">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExportMenuOpen(false);
+                        handleExport('pdf');
+                      }}
+                      className="w-full px-3.5 py-2 text-left text-xs font-medium text-[#0C1C12] dark:text-[#ECFDF4] hover:bg-[#F3F6F3] dark:hover:bg-[#15261D] flex items-center gap-2 cursor-pointer"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-[#0D6E47] dark:text-[#34D399]" />
+                      <span>Export PDF Report</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExportMenuOpen(false);
+                        handleExport('excel');
+                      }}
+                      className="w-full px-3.5 py-2 text-left text-xs font-medium text-[#0C1C12] dark:text-[#ECFDF4] hover:bg-[#F3F6F3] dark:hover:bg-[#15261D] flex items-center gap-2 cursor-pointer"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-[#0D6E47] dark:text-[#34D399]" />
+                      <span>Download Excel Pack</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExportMenuOpen(false);
+                        handleExport('sheets');
+                      }}
+                      className="w-full px-3.5 py-2 text-left text-xs font-medium text-[#0C1C12] dark:text-[#ECFDF4] hover:bg-[#F3F6F3] dark:hover:bg-[#15261D] flex items-center gap-2 cursor-pointer"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5 text-[#0D6E47] dark:text-[#34D399]" />
+                      <span>Create Google Sheet</span>
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Leadership Workspace Mode Switcher */}
-        <div className="pt-3 border-t border-[#D7E2D8] dark:border-[#1F3528] flex flex-wrap items-center justify-between gap-3">
-          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#F3F6F3] dark:bg-[#15261D] border border-[#D7E2D8] dark:border-[#1F3528] overflow-x-auto max-w-full">
+        <div className="pt-3 border-t border-[#D7E2D8] dark:border-[#1F3528]">
+          <div className="flex items-center gap-1 p-1 rounded-xl bg-[#F3F6F3] dark:bg-[#15261D] border border-[#D7E2D8] dark:border-[#1F3528] overflow-x-auto">
             <button
               type="button"
               onClick={() => setWorkspaceMode('btl')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
                 workspaceMode === 'btl'
                   ? 'bg-[#0D6E47] dark:bg-[#10B981] text-white dark:text-[#04120B]'
                   : 'text-[#425B4B] dark:text-[#A6C0B0] hover:text-[#0C1C12] dark:hover:text-[#ECFDF4]'
@@ -3013,19 +3004,19 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
             <button
               type="button"
               onClick={() => setWorkspaceMode('target-leaderboard')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
                 workspaceMode === 'target-leaderboard'
                   ? 'bg-[#0D6E47] dark:bg-[#10B981] text-white dark:text-[#04120B]'
                   : 'text-[#425B4B] dark:text-[#A6C0B0] hover:text-[#0C1C12] dark:hover:text-[#ECFDF4]'
               }`}
             >
               <Trophy className="w-3.5 h-3.5 shrink-0" />
-              <span>Target Clearance Leaderboard</span>
+              <span>Target Leaderboard</span>
             </button>
             <button
               type="button"
               onClick={() => setWorkspaceMode('team-targets')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
                 workspaceMode === 'team-targets'
                   ? 'bg-[#0D6E47] dark:bg-[#10B981] text-white dark:text-[#04120B]'
                   : 'text-[#425B4B] dark:text-[#A6C0B0] hover:text-[#0C1C12] dark:hover:text-[#ECFDF4]'
@@ -3037,7 +3028,7 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
             <button
               type="button"
               onClick={() => setWorkspaceMode('product-reviews')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
                 workspaceMode === 'product-reviews'
                   ? 'bg-[#0D6E47] dark:bg-[#10B981] text-white dark:text-[#04120B]'
                   : 'text-[#425B4B] dark:text-[#A6C0B0] hover:text-[#0C1C12] dark:hover:text-[#ECFDF4]'
@@ -3045,34 +3036,35 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
             >
               <FlaskConical className="w-3.5 h-3.5 shrink-0" />
               <span>
-                Product Launch Reviews
+                Product Reviews
                 {dataset?.launchReviews?.length ? ` (${dataset.launchReviews.length})` : ''}
               </span>
             </button>
             <button
               type="button"
+              onClick={() => setWorkspaceMode('hyderabad-events')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                workspaceMode === 'hyderabad-events'
+                  ? 'bg-[#0D6E47] dark:bg-[#10B981] text-white dark:text-[#04120B]'
+                  : 'text-[#425B4B] dark:text-[#A6C0B0] hover:text-[#0C1C12] dark:hover:text-[#ECFDF4]'
+              }`}
+            >
+              <MapPin className="w-3.5 h-3.5 shrink-0" />
+              <span>Hyderabad Events</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setWorkspaceMode('market-radar')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
                 workspaceMode === 'market-radar'
                   ? 'bg-[#0D6E47] dark:bg-[#10B981] text-white dark:text-[#04120B]'
                   : 'text-[#425B4B] dark:text-[#A6C0B0] hover:text-[#0C1C12] dark:hover:text-[#ECFDF4]'
               }`}
             >
               <Radio className="w-3.5 h-3.5 shrink-0" />
-              <span>Social &amp; Market Radar (Live 1m)</span>
+              <span>Market Radar</span>
             </button>
           </div>
-          <span className="text-[11px] text-[#617869] dark:text-[#86A392]">
-            {workspaceMode === 'market-radar'
-              ? 'External web & social intelligence · Akshayakalpa, Amul & dairy market'
-              : workspaceMode === 'product-reviews'
-              ? 'New product pre-launch taste sampling counts, ratings & consumer reviews'
-              : workspaceMode === 'team-targets'
-              ? 'Global team targets, lead quotas, recharge goals & single-click apply'
-              : workspaceMode === 'target-leaderboard'
-              ? 'Track intern & executive target clearances, recharges, and field achievements'
-              : 'Internal BTL activation ROI, KPR targets & field conversions'}
-          </span>
         </div>
 
         {/* Global Timeframe & Filter Bar */}
@@ -3282,6 +3274,12 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
 
       {workspaceMode === 'market-radar' ? (
         <MarketRadarView currentUser={currentUser} />
+      ) : workspaceMode === 'hyderabad-events' ? (
+        <HyderabadEventsRadarView
+          currentUser={currentUser}
+          onNavigate={onNavigate}
+          variant="full"
+        />
       ) : workspaceMode === 'team-targets' ? (
         <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-6 space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#D7E2D8] dark:border-[#1F3528]">
@@ -3919,9 +3917,9 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
         </div>
       </div>
 
-      {/* 1A. Small KPI Metric Tabs (Total Installations, Total Recharges, Total Leads, Total Footfall) */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        {/* Small Tab 1: Total Installations */}
+      {/* 1A. Operational Volume Metrics Bar (Total Installations, Total Recharges, Total Leads, Total Footfall) */}
+      <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-[#E2EAE3] dark:divide-[#1B3124] overflow-hidden">
+        {/* Metric 1: Total Installations */}
         <div
           role="button"
           tabIndex={0}
@@ -3933,18 +3931,18 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
               setActiveKpiTab((prev) => (prev === 'installations' ? null : 'installations'));
             }
           }}
-          className={`text-left rounded-xl p-3 sm:p-3.5 flex flex-col justify-between gap-2 border transition-all cursor-pointer relative overflow-hidden ${
+          className={`p-3.5 sm:p-4 flex flex-col justify-between gap-2 transition-colors cursor-pointer ${
             activeKpiTab === 'installations'
-              ? 'bg-[#F3FAF5] dark:bg-[#13291E] border-[#0D6E47] dark:border-[#34D399] ring-2 ring-[#0D6E47] dark:ring-[#34D399] shadow-xs'
-              : 'bg-white dark:bg-[#0F1C15] border-[#D7E2D8] dark:border-[#1F3528] hover:border-[#0D6E47] dark:hover:border-[#34D399]'
+              ? 'bg-[#F3FAF5] dark:bg-[#13291E]'
+              : 'hover:bg-[#FAFDFB] dark:hover:bg-[#122219]'
           }`}
         >
-          <div className="flex items-center justify-between gap-1.5 w-full">
+          <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#425B4B] dark:text-[#A6C0B0]">
               <Smartphone className="w-3.5 h-3.5 text-[#0D6E47] dark:text-[#34D399]" />
-              Total Installations
+              Installations
             </span>
-            {installsDelta !== null ? (
+            {installsDelta !== null && (
               <span
                 className={`inline-flex items-center gap-0.5 font-mono text-[10px] font-semibold tabular-nums ${
                   installsDelta >= 0 ? 'text-[#0D6E47] dark:text-[#34D399]' : 'text-[#DC2626] dark:text-[#FCA5A5]'
@@ -3953,45 +3951,37 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
                 {installsDelta >= 0 ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
                 {installsDelta > 0 ? `+${installsDelta}%` : `${installsDelta}%`}
               </span>
-            ) : (
-              <span className="text-[10px] font-mono text-[#617869] dark:text-[#7C9887]">App Installs</span>
             )}
           </div>
-
-          <div className="flex items-end justify-between gap-2 w-full">
+          <div className="flex items-baseline justify-between gap-2">
             <div className="font-display text-xl sm:text-2xl font-bold font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">
               {(currentStats?.totalAppInstalls ?? 0).toLocaleString('en-IN')}
             </div>
-            <MiniSparkline
-              values={operationalSparklines.installs}
-              stroke={activeKpiTab === 'installations' ? '#10B981' : '#0D6E47'}
-            />
+            <span className="text-[10px] font-mono tabular-nums text-[#425B4B] dark:text-[#A6C0B0]">
+              {installToRechargeConvPct}% recharged
+            </span>
           </div>
-
-          <div className="flex items-center justify-between gap-1.5 text-[10px] font-mono tabular-nums pt-1 border-t border-[#E2EAE3] dark:border-[#1B3124] text-[#425B4B] dark:text-[#A6C0B0] w-full">
-            <span className="truncate">{installToRechargeConvPct}% recharged</span>
-            <div className="inline-flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setRegionalModalMetric('installations');
-                }}
-                aria-haspopup="dialog"
-                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219] text-[#0D6E47] dark:text-[#34D399] font-sans font-semibold hover:border-[#0D6E47] cursor-pointer"
-              >
-                <MapPin className="w-2.5 h-2.5" />
-                Regional
-              </button>
-              <span className="inline-flex items-center gap-0.5 font-sans font-semibold text-[#0D6E47] dark:text-[#34D399]">
-                {activeKpiTab === 'installations' ? 'Hide' : 'Details'}
-                <ChevronRight className={`w-3 h-3 transition-transform ${activeKpiTab === 'installations' ? 'rotate-90' : ''}`} />
-              </span>
-            </div>
+          <div className="flex items-center justify-between gap-2 pt-1 text-[10px]">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setRegionalModalMetric('installations');
+              }}
+              aria-haspopup="dialog"
+              className="inline-flex items-center gap-1 text-[#0D6E47] dark:text-[#34D399] font-semibold hover:underline cursor-pointer"
+            >
+              <MapPin className="w-2.5 h-2.5" />
+              Regional
+            </button>
+            <span className="inline-flex items-center gap-0.5 font-semibold text-[#425B4B] dark:text-[#A6C0B0]">
+              {activeKpiTab === 'installations' ? 'Hide' : 'Breakdown'}
+              <ChevronRight className={`w-3 h-3 transition-transform ${activeKpiTab === 'installations' ? 'rotate-90' : ''}`} />
+            </span>
           </div>
         </div>
 
-        {/* Small Tab 2: Total Recharges */}
+        {/* Metric 2: Total Recharges */}
         <div
           role="button"
           tabIndex={0}
@@ -4003,18 +3993,18 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
               setActiveKpiTab((prev) => (prev === 'recharges' ? null : 'recharges'));
             }
           }}
-          className={`text-left rounded-xl p-3 sm:p-3.5 flex flex-col justify-between gap-2 border transition-all cursor-pointer relative overflow-hidden ${
+          className={`p-3.5 sm:p-4 flex flex-col justify-between gap-2 transition-colors cursor-pointer ${
             activeKpiTab === 'recharges'
-              ? 'bg-[#F3FAF5] dark:bg-[#13291E] border-[#0D6E47] dark:border-[#34D399] ring-2 ring-[#0D6E47] dark:ring-[#34D399] shadow-xs'
-              : 'bg-white dark:bg-[#0F1C15] border-[#D7E2D8] dark:border-[#1F3528] hover:border-[#0D6E47] dark:hover:border-[#34D399]'
+              ? 'bg-[#F3FAF5] dark:bg-[#13291E]'
+              : 'hover:bg-[#FAFDFB] dark:hover:bg-[#122219]'
           }`}
         >
-          <div className="flex items-center justify-between gap-1.5 w-full">
+          <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#425B4B] dark:text-[#A6C0B0]">
               <Zap className="w-3.5 h-3.5 text-[#D97706] dark:text-[#FBBF24]" />
-              Total Recharges
+              Recharges
             </span>
-            {rechargesDelta !== null ? (
+            {rechargesDelta !== null && (
               <span
                 className={`inline-flex items-center gap-0.5 font-mono text-[10px] font-semibold tabular-nums ${
                   rechargesDelta >= 0 ? 'text-[#0D6E47] dark:text-[#34D399]' : 'text-[#DC2626] dark:text-[#FCA5A5]'
@@ -4023,50 +4013,37 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
                 {rechargesDelta >= 0 ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
                 {rechargesDelta > 0 ? `+${rechargesDelta}%` : `${rechargesDelta}%`}
               </span>
-            ) : (
-              <span className="text-[10px] font-mono text-[#617869] dark:text-[#7C9887]">Wallet Subs</span>
             )}
           </div>
-
-          <div className="flex items-end justify-between gap-2 w-full">
-            <div>
-              <div className="font-display text-xl sm:text-2xl font-bold font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">
-                {(currentStats?.totalPaidRecharges ?? 0).toLocaleString('en-IN')}
-              </div>
-              <div className="text-[10px] font-mono text-[#0D6E47] dark:text-[#34D399] font-semibold">
-                {formatShortInr(currentStats?.totalRechargeRevenue || 0)} rev
-              </div>
+          <div className="flex items-baseline justify-between gap-2">
+            <div className="font-display text-xl sm:text-2xl font-bold font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">
+              {(currentStats?.totalPaidRecharges ?? 0).toLocaleString('en-IN')}
             </div>
-            <MiniSparkline
-              values={operationalSparklines.recharges}
-              stroke="#D97706"
-            />
+            <span className="text-[10px] font-mono tabular-nums text-[#0D6E47] dark:text-[#34D399] font-semibold">
+              {formatShortInr(currentStats?.totalRechargeRevenue || 0)} · Avg {formatInrCompact(avgRechargeTicketInr)}
+            </span>
           </div>
-
-          <div className="flex items-center justify-between gap-1.5 text-[10px] font-mono tabular-nums pt-1 border-t border-[#E2EAE3] dark:border-[#1B3124] text-[#425B4B] dark:text-[#A6C0B0] w-full">
-            <span className="truncate">Avg {formatInrCompact(avgRechargeTicketInr)}</span>
-            <div className="inline-flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setRegionalModalMetric('recharges');
-                }}
-                aria-haspopup="dialog"
-                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219] text-[#0D6E47] dark:text-[#34D399] font-sans font-semibold hover:border-[#0D6E47] cursor-pointer"
-              >
-                <MapPin className="w-2.5 h-2.5" />
-                Regional
-              </button>
-              <span className="inline-flex items-center gap-0.5 font-sans font-semibold text-[#0D6E47] dark:text-[#34D399]">
-                {activeKpiTab === 'recharges' ? 'Hide' : 'Details'}
-                <ChevronRight className={`w-3 h-3 transition-transform ${activeKpiTab === 'recharges' ? 'rotate-90' : ''}`} />
-              </span>
-            </div>
+          <div className="flex items-center justify-between gap-2 pt-1 text-[10px]">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setRegionalModalMetric('recharges');
+              }}
+              aria-haspopup="dialog"
+              className="inline-flex items-center gap-1 text-[#0D6E47] dark:text-[#34D399] font-semibold hover:underline cursor-pointer"
+            >
+              <MapPin className="w-2.5 h-2.5" />
+              Regional
+            </button>
+            <span className="inline-flex items-center gap-0.5 font-semibold text-[#425B4B] dark:text-[#A6C0B0]">
+              {activeKpiTab === 'recharges' ? 'Hide' : 'Breakdown'}
+              <ChevronRight className={`w-3 h-3 transition-transform ${activeKpiTab === 'recharges' ? 'rotate-90' : ''}`} />
+            </span>
           </div>
         </div>
 
-        {/* Small Tab 3: Total Leads */}
+        {/* Metric 3: Total Leads */}
         <div
           role="button"
           tabIndex={0}
@@ -4078,18 +4055,18 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
               setActiveKpiTab((prev) => (prev === 'leads' ? null : 'leads'));
             }
           }}
-          className={`text-left rounded-xl p-3 sm:p-3.5 flex flex-col justify-between gap-2 border transition-all cursor-pointer relative overflow-hidden ${
+          className={`p-3.5 sm:p-4 flex flex-col justify-between gap-2 transition-colors cursor-pointer ${
             activeKpiTab === 'leads'
-              ? 'bg-[#F3FAF5] dark:bg-[#13291E] border-[#0D6E47] dark:border-[#34D399] ring-2 ring-[#0D6E47] dark:ring-[#34D399] shadow-xs'
-              : 'bg-white dark:bg-[#0F1C15] border-[#D7E2D8] dark:border-[#1F3528] hover:border-[#0D6E47] dark:hover:border-[#34D399]'
+              ? 'bg-[#F3FAF5] dark:bg-[#13291E]'
+              : 'hover:bg-[#FAFDFB] dark:hover:bg-[#122219]'
           }`}
         >
-          <div className="flex items-center justify-between gap-1.5 w-full">
+          <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#425B4B] dark:text-[#A6C0B0]">
               <UserPlus className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA]" />
               Total Leads
             </span>
-            {leadsDelta !== null ? (
+            {leadsDelta !== null && (
               <span
                 className={`inline-flex items-center gap-0.5 font-mono text-[10px] font-semibold tabular-nums ${
                   leadsDelta >= 0 ? 'text-[#0D6E47] dark:text-[#34D399]' : 'text-[#DC2626] dark:text-[#FCA5A5]'
@@ -4098,50 +4075,37 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
                 {leadsDelta >= 0 ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
                 {leadsDelta > 0 ? `+${leadsDelta}%` : `${leadsDelta}%`}
               </span>
-            ) : (
-              <span className="text-[10px] font-mono text-[#617869] dark:text-[#7C9887]">Prospects</span>
             )}
           </div>
-
-          <div className="flex items-end justify-between gap-2 w-full">
-            <div>
-              <div className="font-display text-xl sm:text-2xl font-bold font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">
-                {(currentStats?.leads.length ?? 0).toLocaleString('en-IN')}
-              </div>
-              <div className="text-[10px] font-mono text-[#425B4B] dark:text-[#A6C0B0]">
-                {currentStats?.leads.filter(l => l.status === 'Converted').length || 0} converted
-              </div>
+          <div className="flex items-baseline justify-between gap-2">
+            <div className="font-display text-xl sm:text-2xl font-bold font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">
+              {(currentStats?.leads.length ?? 0).toLocaleString('en-IN')}
             </div>
-            <MiniSparkline
-              values={operationalSparklines.leads}
-              stroke="#2563EB"
-            />
+            <span className="text-[10px] font-mono tabular-nums text-[#425B4B] dark:text-[#A6C0B0]">
+              {currentStats?.leads.filter(l => l.status === 'Converted').length || 0} conv · CPL {currentStats && currentStats.costPerLeadInr !== null ? formatInrCompact(currentStats.costPerLeadInr) : '—'}
+            </span>
           </div>
-
-          <div className="flex items-center justify-between gap-1.5 text-[10px] font-mono tabular-nums pt-1 border-t border-[#E2EAE3] dark:border-[#1B3124] text-[#425B4B] dark:text-[#A6C0B0] w-full">
-            <span className="truncate">CPL {currentStats && currentStats.costPerLeadInr !== null ? formatInrCompact(currentStats.costPerLeadInr) : '—'}</span>
-            <div className="inline-flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setRegionalModalMetric('leads');
-                }}
-                aria-haspopup="dialog"
-                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219] text-[#0D6E47] dark:text-[#34D399] font-sans font-semibold hover:border-[#0D6E47] cursor-pointer"
-              >
-                <MapPin className="w-2.5 h-2.5" />
-                Regional
-              </button>
-              <span className="inline-flex items-center gap-0.5 font-sans font-semibold text-[#0D6E47] dark:text-[#34D399]">
-                {activeKpiTab === 'leads' ? 'Hide' : 'Details'}
-                <ChevronRight className={`w-3 h-3 transition-transform ${activeKpiTab === 'leads' ? 'rotate-90' : ''}`} />
-              </span>
-            </div>
+          <div className="flex items-center justify-between gap-2 pt-1 text-[10px]">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setRegionalModalMetric('leads');
+              }}
+              aria-haspopup="dialog"
+              className="inline-flex items-center gap-1 text-[#0D6E47] dark:text-[#34D399] font-semibold hover:underline cursor-pointer"
+            >
+              <MapPin className="w-2.5 h-2.5" />
+              Regional
+            </button>
+            <span className="inline-flex items-center gap-0.5 font-semibold text-[#425B4B] dark:text-[#A6C0B0]">
+              {activeKpiTab === 'leads' ? 'Hide' : 'Breakdown'}
+              <ChevronRight className={`w-3 h-3 transition-transform ${activeKpiTab === 'leads' ? 'rotate-90' : ''}`} />
+            </span>
           </div>
         </div>
 
-        {/* Small Tab 4: Total Footfall */}
+        {/* Metric 4: Total Footfall */}
         <div
           role="button"
           tabIndex={0}
@@ -4153,18 +4117,18 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
               setActiveKpiTab((prev) => (prev === 'footfall' ? null : 'footfall'));
             }
           }}
-          className={`text-left rounded-xl p-3 sm:p-3.5 flex flex-col justify-between gap-2 border transition-all cursor-pointer relative overflow-hidden ${
+          className={`p-3.5 sm:p-4 flex flex-col justify-between gap-2 transition-colors cursor-pointer ${
             activeKpiTab === 'footfall'
-              ? 'bg-[#F3FAF5] dark:bg-[#13291E] border-[#0D6E47] dark:border-[#34D399] ring-2 ring-[#0D6E47] dark:ring-[#34D399] shadow-xs'
-              : 'bg-white dark:bg-[#0F1C15] border-[#D7E2D8] dark:border-[#1F3528] hover:border-[#0D6E47] dark:hover:border-[#34D399]'
+              ? 'bg-[#F3FAF5] dark:bg-[#13291E]'
+              : 'hover:bg-[#FAFDFB] dark:hover:bg-[#122219]'
           }`}
         >
-          <div className="flex items-center justify-between gap-1.5 w-full">
+          <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#425B4B] dark:text-[#A6C0B0]">
               <Users className="w-3.5 h-3.5 text-[#059669] dark:text-[#34D399]" />
               Total Footfall
             </span>
-            {footfallDelta !== null ? (
+            {footfallDelta !== null && (
               <span
                 className={`inline-flex items-center gap-0.5 font-mono text-[10px] font-semibold tabular-nums ${
                   footfallDelta >= 0 ? 'text-[#0D6E47] dark:text-[#34D399]' : 'text-[#DC2626] dark:text-[#FCA5A5]'
@@ -4173,46 +4137,33 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
                 {footfallDelta >= 0 ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
                 {footfallDelta > 0 ? `+${footfallDelta}%` : `${footfallDelta}%`}
               </span>
-            ) : (
-              <span className="text-[10px] font-mono text-[#617869] dark:text-[#7C9887]">Visitors</span>
             )}
           </div>
-
-          <div className="flex items-end justify-between gap-2 w-full">
-            <div>
-              <div className="font-display text-xl sm:text-2xl font-bold font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">
-                {(currentStats?.totalFootfall ?? 0).toLocaleString('en-IN')}
-              </div>
-              <div className="text-[10px] font-mono text-[#425B4B] dark:text-[#A6C0B0]">
-                Avg {avgFootfallPerEvent.toLocaleString('en-IN')} / evt
-              </div>
+          <div className="flex items-baseline justify-between gap-2">
+            <div className="font-display text-xl sm:text-2xl font-bold font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">
+              {(currentStats?.totalFootfall ?? 0).toLocaleString('en-IN')}
             </div>
-            <MiniSparkline
-              values={operationalSparklines.footfall}
-              stroke="#059669"
-            />
+            <span className="text-[10px] font-mono tabular-nums text-[#425B4B] dark:text-[#A6C0B0]">
+              Avg {avgFootfallPerEvent.toLocaleString('en-IN')}/evt · {footfallToSamplingPct}% smp
+            </span>
           </div>
-
-          <div className="flex items-center justify-between gap-1.5 text-[10px] font-mono tabular-nums pt-1 border-t border-[#E2EAE3] dark:border-[#1B3124] text-[#425B4B] dark:text-[#A6C0B0] w-full">
-            <span className="truncate">{footfallToSamplingPct}% sampled</span>
-            <div className="inline-flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setRegionalModalMetric('footfall');
-                }}
-                aria-haspopup="dialog"
-                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219] text-[#0D6E47] dark:text-[#34D399] font-sans font-semibold hover:border-[#0D6E47] cursor-pointer"
-              >
-                <MapPin className="w-2.5 h-2.5" />
-                Regional
-              </button>
-              <span className="inline-flex items-center gap-0.5 font-sans font-semibold text-[#0D6E47] dark:text-[#34D399]">
-                {activeKpiTab === 'footfall' ? 'Hide' : 'Details'}
-                <ChevronRight className={`w-3 h-3 transition-transform ${activeKpiTab === 'footfall' ? 'rotate-90' : ''}`} />
-              </span>
-            </div>
+          <div className="flex items-center justify-between gap-2 pt-1 text-[10px]">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setRegionalModalMetric('footfall');
+              }}
+              aria-haspopup="dialog"
+              className="inline-flex items-center gap-1 text-[#0D6E47] dark:text-[#34D399] font-semibold hover:underline cursor-pointer"
+            >
+              <MapPin className="w-2.5 h-2.5" />
+              Regional
+            </button>
+            <span className="inline-flex items-center gap-0.5 font-semibold text-[#425B4B] dark:text-[#A6C0B0]">
+              {activeKpiTab === 'footfall' ? 'Hide' : 'Breakdown'}
+              <ChevronRight className={`w-3 h-3 transition-transform ${activeKpiTab === 'footfall' ? 'rotate-90' : ''}`} />
+            </span>
           </div>
         </div>
       </div>
@@ -6998,6 +6949,14 @@ export const LeadershipDashboardView: React.FC<LeadershipDashboardViewProps> = (
           </div>
         </div>
       </div>
+
+      {/* Live Hyderabad Upcoming Events Overview Strip (synced with Executives & Interns) */}
+      <HyderabadEventsRadarView
+        currentUser={currentUser}
+        onNavigate={onNavigate}
+        variant="strip"
+        onOpenFullView={() => setWorkspaceMode('hyderabad-events')}
+      />
 
       {/* Read-Only Executive Event Intelligence & ROI Modal */}
       {selectedEventInsight && (

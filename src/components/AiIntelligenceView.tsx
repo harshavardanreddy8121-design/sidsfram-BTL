@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { RefreshCw, Send, Sparkles } from 'lucide-react';
 import { askLeadershipAiChatFs, getAiInsightsFs, refreshCrossEventInsightsFs } from '../lib/firestoreStore';
 import { DbUser } from '../types';
+import { VoiceMicButton } from './VoiceInputTools';
 
 const SUGGESTED_QUESTIONS = [
   'What are the most common complaints from customers this month?',
@@ -398,10 +399,18 @@ export const AiChatView: React.FC = () => {
           className="p-3 border-t border-[#E2EAE3] flex gap-2"
         >
           <input
+            data-has-voice="true"
             value={input}
             onChange={(e) => setInput(e.target.value)}
             placeholder="Ask about customer complaints, product feedback, community sales, competitors..."
             className="flex-1 min-h-[40px] px-3 py-2 border border-[#E2EAE3] rounded-lg text-xs focus:outline-none focus:border-[#166534]"
+          />
+          <VoiceMicButton
+            value={input}
+            onValueChange={setInput}
+            mode="text"
+            size="md"
+            ariaLabel="Speak AI question"
           />
           <button
             type="submit"

@@ -195,6 +195,16 @@
         "status": { "type": "string", "enum": ["Present", "Late", "Absent", "Pending"] },
         "checkInTime": { "type": "string", "maxLength": 16 },
         "checkOutTime": { "type": "string", "maxLength": 16 },
+        "checkInLat": { "type": "number" },
+        "checkInLng": { "type": "number" },
+        "checkInAccuracyM": { "type": "number" },
+        "checkInLocationLabel": { "type": "string", "maxLength": 160 },
+        "checkInAddress": { "type": "string", "maxLength": 280 },
+        "checkInCapturedAt": { "type": "string", "maxLength": 40 },
+        "checkOutLat": { "type": "number" },
+        "checkOutLng": { "type": "number" },
+        "checkOutAccuracyM": { "type": "number" },
+        "checkOutLocationLabel": { "type": "string", "maxLength": 160 },
         "notes": { "type": "string", "maxLength": 400 },
         "recordedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "recordedByName": { "type": "string", "maxLength": 120 },
@@ -741,6 +751,24 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["trackedBrands", "marketSummary", "scanCount", "brandStrategies", "trendPulse", "webSources", "updates", "updatedAt"]
+    },
+    "HyderabadEventsFeed": {
+      "title": "HyderabadEventsFeed",
+      "description": "Shared live Hyderabad upcoming events discovery radar (corporate events, kids carnivals, marathons, schools, colleges, universities, expos, cultural fests) synced across Leadership, Executives, and Interns.",
+      "type": "object",
+      "properties": {
+        "lastScannedAt": { "type": "string", "maxLength": 64 },
+        "lastScannedBy": { "type": "string", "maxLength": 128 },
+        "modelVersion": { "type": "string", "maxLength": 80 },
+        "citySummary": { "type": "string", "maxLength": 2000 },
+        "scanCount": { "type": "number" },
+        "rssHeadlineCount": { "type": "number" },
+        "searchQueries": { "type": "array" },
+        "webSources": { "type": "array" },
+        "events": { "type": "array", "description": "Deduplicated bounded list (max 60 items) of upcoming Hyderabad events with shared BTL shortlisting status." },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["citySummary", "scanCount", "webSources", "events", "updatedAt"]
     },
     "TeamTargets": {
       "title": "TeamTargets",

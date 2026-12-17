@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
 import { Briefcase, ClipboardList, Moon, ShieldCheck, Sun } from 'lucide-react';
-import { SignInPortal, signInWithGoogle, signInWithGoogleBasic } from '../lib/firebase';
+import { SignInPortal, signInWithGoogle } from '../lib/firebase';
 
 interface LoginViewProps {
   portal: SignInPortal;
   onPortalChange: (portal: SignInPortal) => void;
+  onSignInStart?: (portal: SignInPortal) => void;
   externalError?: string | null;
   theme?: 'light' | 'dark';
   onToggleTheme?: () => void;
@@ -13,31 +14,24 @@ interface LoginViewProps {
 export const LoginView: React.FC<LoginViewProps> = ({
   portal,
   onPortalChange,
+  onSignInStart,
   externalError,
   theme = 'light',
   onToggleTheme,
 }) => {
   const [loading, setLoading] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
-  const [oauthBlocked, setOauthBlocked] = useState(false);
 
   const errorMessage = localError || externalError;
 
-  const handleGoogleSignIn = async (selectedPortal: SignInPortal, basicOnly = false) => {
+  const handleGoogleSignIn = async (selectedPortal: SignInPortal) => {
     setLoading(true);
     setLocalError(null);
-    if (!basicOnly) setOauthBlocked(false);
     onPortalChange(selectedPortal);
+    onSignInStart?.(selectedPortal);
     try {
-      if (basicOnly) {
-        await signInWithGoogleBasic(selectedPortal);
-      } else {
-        await signInWithGoogle(selectedPortal);
-      }
+      await signInWithGoogle(selectedPortal);
     } catch (err: any) {
-      if (err?.code === 'OAUTH_UNVERIFIED_BLOCKED') {
-        setOauthBlocked(true);
-      }
       setLocalError(err?.message || 'Sign in was cancelled or failed. Please try again.');
     } finally {
       setLoading(false);
@@ -157,24 +151,14 @@ export const LoginView: React.FC<LoginViewProps> = ({
         </div>
 
         {errorMessage && (
-          <div className="p-3.5 rounded-xl bg-[#FEF2F2] dark:bg-[#2A1215] border border-[#FECACA] dark:border-[#7F1D1D] text-xs text-[#991B1B] dark:text-[#FCA5A5] leading-relaxed space-y-2.5">
-            <div>{errorMessage}</div>
-            {oauthBlocked && (
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() => handleGoogleSignIn(portal, true)}
-                className="w-full py-2 px-3 rounded-lg bg-white dark:bg-[#122219] border border-[#FCA5A5] dark:border-[#7F1D1D] text-[#0C1C12] dark:text-[#ECFDF4] font-semibold hover:bg-[#FAFDFB] cursor-pointer"
-              >
-                Continue with Standard Sign-In (Without Google Drive / Mail)
-              </button>
-            )}
+          <div className="p-3.5 rounded-xl bg-[#FEF2F2] dark:bg-[#2A1215] border border-[#FECACA] dark:border-[#7F1D1D] text-xs text-[#991B1B] dark:text-[#FCA5A5] leading-relaxed">
+            {errorMessage}
           </div>
         )}
 
         <button
           type="button"
-          onClick={() => handleGoogleSignIn(portal, false)}
+          onClick={() => handleGoogleSignIn(portal)}
           disabled={loading}
           className={`w-full min-h-[48px] flex items-center justify-center gap-3 px-4 py-3 rounded-xl text-sm font-semibold transition-all disabled:opacity-60 cursor-pointer ${
             isLeadershipPortal || isExecutivePortal
@@ -194,7 +178,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
         </button>
 
         <div className="pt-4 border-t border-[#D7E2D8] dark:border-[#1F3528] text-[11px] text-[#617869] dark:text-[#7C9887] text-center">
-          Authorized workspace accounts only
+          Sign in with your Google account to continue
         </div>
       </div>
     </div>

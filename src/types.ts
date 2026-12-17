@@ -22,6 +22,7 @@ export type NavPage =
   | 'email-automation'
   | 'team'
   | 'brand-catalog'
+  | 'hyderabad-events'
   | 'recce'
   | 'settings';
 
@@ -178,6 +179,16 @@ export interface EventAttendanceItem {
   status: 'Present' | 'Late' | 'Absent' | 'Pending';
   checkInTime: string;
   checkOutTime?: string | null;
+  checkInLat?: number | null;
+  checkInLng?: number | null;
+  checkInAccuracyM?: number | null;
+  checkInLocationLabel?: string | null;
+  checkInAddress?: string | null;
+  checkInCapturedAt?: string | null;
+  checkOutLat?: number | null;
+  checkOutLng?: number | null;
+  checkOutAccuracyM?: number | null;
+  checkOutLocationLabel?: string | null;
   notes?: string | null;
   recordedBy: string;
   recordedByName: string;
@@ -264,7 +275,16 @@ export interface SalesRecord {
   recordType: 'sampling' | 'promotional_sale' | 'confirmed_order';
   unitsSold: number;
   unitPrice: number;
+  discountPercent?: number;
   totalRevenue: number;
+  items?: Array<{
+    productName: string;
+    productCategory: string;
+    unitsSold: number;
+    unitPrice: number;
+    discountPercent?: number;
+    totalRevenue: number;
+  }>;
   purchasersCount: number;
   retailerOrders: number;
   salesDate: string;
@@ -304,6 +324,7 @@ export interface AppRechargeItem {
   recharged: boolean;
   rechargeAmount: number;
   planType?: string | null;
+  couponCodeGiven?: string | null;
   rechargeDate: string;
   notes?: string | null;
   recordedBy: string;
@@ -620,4 +641,61 @@ export interface LaunchProductReviewItem {
   isDemo?: boolean;
   createdAt: string;
 }
+
+export type HyderabadEventCategory =
+  | 'Corporate & Tech'
+  | 'Kids & Family'
+  | 'Marathon & Fitness'
+  | 'Schools, Colleges & Universities'
+  | 'Food & Lifestyle'
+  | 'Community & Cultural'
+  | 'Other';
+
+export type HyderabadBtlFlagStatus =
+  | 'New'
+  | 'Shortlisted'
+  | 'Recce Assigned'
+  | 'Stall Planned'
+  | 'Skipped';
+
+export interface HyderabadUpcomingEventItem {
+  id: string;
+  title: string;
+  category: HyderabadEventCategory;
+  eventDateText: string;
+  sortDateIso: string;
+  timeWindow: string;
+  venue: string;
+  area: string;
+  city: string;
+  organizer: string;
+  expectedFootfall: string;
+  entryType: string;
+  audienceFit: string;
+  btlPitchIdea: string;
+  summary: string;
+  sourceTitle: string;
+  sourceUrl: string;
+  btlStatus?: HyderabadBtlFlagStatus;
+  btlNotes?: string;
+  flaggedByUid?: string;
+  flaggedByName?: string;
+  flaggedByRole?: string;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  isNew?: boolean;
+}
+
+export interface HyderabadEventsFeedSnapshot {
+  lastScannedAt: string | null;
+  lastScannedBy?: string | null;
+  modelVersion?: string;
+  citySummary: string;
+  scanCount: number;
+  rssHeadlineCount?: number;
+  searchQueries?: string[];
+  webSources: MarketRadarWebSource[];
+  events: HyderabadUpcomingEventItem[];
+}
+
 

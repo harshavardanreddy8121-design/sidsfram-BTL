@@ -1252,6 +1252,12 @@ const marketPulseCache = new Map<
   string,
   { timestamp: number; headlineSignature: string; payload: any }
 >();
+const hyderabadEventsCache = new Map<
+  string,
+  { timestamp: number; headlineSignature: string; payload: any }
+>();
+const HYDERABAD_EVENTS_CACHE_TTL_MS = 5 * 60 * 1000;
+const HYDERABAD_EVENTS_UNCHANGED_RSS_TTL_MS = 15 * 60 * 1000;
 
 const MARKET_PULSE_RESPONSE_SCHEMA = {
   type: Type.OBJECT,
@@ -1837,5 +1843,583 @@ ${JSON.stringify(webSources, null, 2)}`,
 
   return resultPayload;
 }
+
+const HYDERABAD_EVENTS_RESPONSE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    citySummary: { type: Type.STRING },
+    events: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          title: { type: Type.STRING },
+          category: { type: Type.STRING },
+          eventDateText: { type: Type.STRING },
+          sortDateIso: { type: Type.STRING },
+          timeWindow: { type: Type.STRING },
+          venue: { type: Type.STRING },
+          area: { type: Type.STRING },
+          organizer: { type: Type.STRING },
+          expectedFootfall: { type: Type.STRING },
+          entryType: { type: Type.STRING },
+          audienceFit: { type: Type.STRING },
+          btlPitchIdea: { type: Type.STRING },
+          summary: { type: Type.STRING },
+          sourceTitle: { type: Type.STRING },
+          sourceUrl: { type: Type.STRING },
+        },
+        required: [
+          'title',
+          'category',
+          'eventDateText',
+          'venue',
+          'area',
+          'summary',
+          'sourceTitle',
+          'sourceUrl',
+        ],
+      },
+    },
+  },
+  required: ['citySummary', 'events'],
+};
+
+function normalizeHyderabadCategory(
+  raw: string,
+  titleAndSummary: string
+):
+  | 'Corporate & Tech'
+  | 'Kids & Family'
+  | 'Marathon & Fitness'
+  | 'Schools, Colleges & Universities'
+  | 'Food & Lifestyle'
+  | 'Community & Cultural'
+  | 'Other' {
+  const s = `${raw || ''} ${titleAndSummary || ''}`.toLowerCase();
+  if (
+    /marathon|10k|5k|21k|half marathon|run |running|walkathon|cyclothon|triathlon|fitness|yoga/.test(
+      s
+    )
+  ) {
+    return 'Marathon & Fitness';
+  }
+  if (
+    /school|college|university|campus|inter-school|interschool|intercollegiate|college fest|tech fest|cultural fest|annual day|convocation|science fair|alumni|freshers|student fest|iiit|iith|bits pilani|bits hyderabad|osmania|jntu|cbit|vnr|isb|woxsen|mahindra university|gitam|uoh|oakridge|chirec|dps |meridian|gaudium|nalsar|nift|loyola|st\.?\s*francis|sreenidhi/.test(
+      s
+    )
+  ) {
+    return 'Schools, Colleges & Universities';
+  }
+  if (
+    /kid|child|children|family|carnival|parent|baby|toddler|junior|toy/.test(s)
+  ) {
+    return 'Kids & Family';
+  }
+  if (
+    /corporate|tech|summit|conference|conclave|b2b|startup|t-hub|hitex|hicc|cxo|enterprise|expo|trade fair/.test(
+      s
+    )
+  ) {
+    return 'Corporate & Tech';
+  }
+  if (
+    /food|culinary|farmers market|organic|flea|bazaar|mela|pop-up|lifestyle|wellness|gastronomy|milk|dairy/.test(
+      s
+    )
+  ) {
+    return 'Food & Lifestyle';
+  }
+  if (
+    /festival|concert|cultural|music|art|comedy|theatre|community|gated/.test(s)
+  ) {
+    return 'Community & Cultural';
+  }
+  return 'Other';
+}
+
+function normalizeHyderabadArea(rawArea: string, venueAndTitle: string): string {
+  const text = `${rawArea || ''} ${venueAndTitle || ''}`.toLowerCase();
+  if (/hitec|hi-tech|madhapur|hitex|hicc|cyber towers|kothaguda|kondapur/.test(text)) {
+    return 'Hitec City / Madhapur';
+  }
+  if (/gachibowli|financial district|nanakramguda|t-hub|iiit|raidurg|dlf/.test(text)) {
+    return 'Gachibowli / Financial Dist';
+  }
+  if (/jubilee hills|banjara hills|film nagar|kbr park/.test(text)) {
+    return 'Jubilee / Banjara Hills';
+  }
+  if (/necklace road|tank bund|hussain sagar|khairatabad|somajiguda|nampally|abids/.test(text)) {
+    return 'Necklace Rd / Central';
+  }
+  if (/secunderabad|begumpet|parade grounds|trimulgherry|sainikpuri|kompally/.test(text)) {
+    return 'Secunderabad / North';
+  }
+  if (/kukatpally|kphb|miyapur|chandanagar|bachupally|pragathi nagar/.test(text)) {
+    return 'Kukatpally / Miyapur';
+  }
+  if (/kokapet|narsingi|gandipet|tellapur|manikonda|puppalaguda/.test(text)) {
+    return 'Kokapet / Narsingi';
+  }
+  if (/shamshabad|novotel airport|rgia|rajendranagar|uppal|lb nagar/.test(text)) {
+    return 'East / Airport Corridor';
+  }
+  const clean = String(rawArea || '').trim();
+  return clean && clean.length <= 42 ? clean : 'Hyderabad Metro';
+}
+
+function normalizeIsoEventDate(rawIso: string, textHint: string): string {
+  const clean = String(rawIso || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) return clean;
+  const parsed = Date.parse(textHint || clean);
+  if (!Number.isNaN(parsed)) {
+    return new Date(parsed).toISOString().slice(0, 10);
+  }
+  return '';
+}
+
+async function fetchLiveHyderabadEventHeadlines(
+  focusQuery?: string,
+  categoryFocus?: string,
+  areaFocus?: string
+): Promise<
+  { title: string; link: string; pubDate: string; source: string; categoryHint: string; queryLabel: string }[]
+> {
+  const extraParts = [focusQuery, areaFocus, categoryFocus && categoryFocus !== 'All' ? categoryFocus : '']
+    .map((v) => String(v || '').trim())
+    .filter(Boolean);
+  const extraSuffix = extraParts.length > 0 ? ` ${extraParts.join(' ')}` : '';
+
+  const queryConfigs = [
+    {
+      label: 'Hyderabad Corporate, Tech Summits & Expos',
+      categoryHint: 'Corporate & Tech',
+      q: `Hyderabad (HITEX OR HICC OR "T-Hub" OR "corporate event" OR conference OR summit OR expo OR conclave) upcoming${extraSuffix}`,
+    },
+    {
+      label: 'Hyderabad Kids, Family Carnivals & Workshops',
+      categoryHint: 'Kids & Family',
+      q: `Hyderabad ("kids event" OR "kids carnival" OR "family festival" OR children OR "play" OR "summer camp" OR "kids workshop")${extraSuffix}`,
+    },
+    {
+      label: 'Hyderabad Marathons, 10K/5K Runs & Cyclothons',
+      categoryHint: 'Marathon & Fitness',
+      q: `Hyderabad (marathon OR "10K" OR "5K" OR walkathon OR cyclothon OR "running event" OR "fitness fest") upcoming${extraSuffix}`,
+    },
+    {
+      label: 'Hyderabad Schools, Colleges & University Events',
+      categoryHint: 'Schools, Colleges & Universities',
+      q: `Hyderabad (school OR college OR university OR "college fest" OR "annual day" OR "campus fest" OR "IIIT Hyderabad" OR "BITS Hyderabad" OR "Osmania" OR "JNTU" OR "ISB" OR "CBIT") (event OR fest OR carnival OR expo OR sports) upcoming${extraSuffix}`,
+    },
+    {
+      label: 'Hyderabad Food, Organic & Lifestyle Exhibitions',
+      categoryHint: 'Food & Lifestyle',
+      q: `Hyderabad ("food festival" OR "flea market" OR "farmers market" OR "organic market" OR "lifestyle exhibition" OR "wellness fest")${extraSuffix}`,
+    },
+    {
+      label: 'Hyderabad Ticketed & Public Weekend Events',
+      categoryHint: 'Community & Cultural',
+      q: `Hyderabad upcoming events (site:bookmyshow.com OR site:allevents.in OR site:townscript.com OR site:district.in OR site:insider.in OR "this weekend")${extraSuffix}`,
+    },
+  ];
+
+  if (focusQuery?.trim() || areaFocus?.trim() || (categoryFocus && categoryFocus !== 'All')) {
+    const focusParts = [
+      focusQuery,
+      areaFocus,
+      categoryFocus === 'Schools, Colleges & Universities'
+        ? 'school college university campus fest annual day'
+        : categoryFocus && categoryFocus !== 'All'
+        ? categoryFocus
+        : '',
+    ].filter(Boolean);
+    queryConfigs.unshift({
+      label: `Targeted Search: ${[focusQuery, categoryFocus !== 'All' ? categoryFocus : '', areaFocus].filter(Boolean).join(' · ')}`,
+      categoryHint: categoryFocus && categoryFocus !== 'All' ? categoryFocus : 'Hyderabad Search',
+      q: `Hyderabad ${focusParts.join(' ')} upcoming events`,
+    });
+  }
+
+  const items: {
+    title: string;
+    link: string;
+    pubDate: string;
+    source: string;
+    categoryHint: string;
+    queryLabel: string;
+  }[] = [];
+  const seenLinks = new Set<string>();
+  const seenTitles = new Set<string>();
+
+  await Promise.all(
+    queryConfigs.map(async (cfg) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      try {
+        const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(cfg.q)}&hl=en-IN&gl=IN&ceid=IN:en`;
+        const resp = await fetch(rssUrl, {
+          signal: controller.signal,
+          headers: { 'User-Agent': 'SidsFarm-HyderabadEvents/1.0' },
+        });
+        if (!resp.ok) return;
+        const xml = await resp.text();
+        const itemMatches = xml.matchAll(/<item>([\s\S]*?)<\/item>/g);
+        let count = 0;
+        for (const m of itemMatches) {
+          if (count >= 8) break;
+          const block = m[1];
+          const rawTitle = block.match(/<title>([\s\S]*?)<\/title>/i)?.[1] || '';
+          const rawLink = block.match(/<link>([\s\S]*?)<\/link>/i)?.[1] || '';
+          const rawPubDate = block.match(/<pubDate>([\s\S]*?)<\/pubDate>/i)?.[1] || '';
+          const rawSource = block.match(/<source[^>]*>([\s\S]*?)<\/source>/i)?.[1] || '';
+          const title = decodeXmlEntities(rawTitle);
+          const link = decodeXmlEntities(rawLink);
+          const pubDate = decodeXmlEntities(rawPubDate);
+          const source = decodeXmlEntities(rawSource) || extractDomain(link);
+          const titleKey = title.toLowerCase().slice(0, 90);
+          if (!title || !link.startsWith('http') || seenLinks.has(link) || seenTitles.has(titleKey)) continue;
+          seenLinks.add(link);
+          seenTitles.add(titleKey);
+          items.push({
+            title,
+            link,
+            pubDate,
+            source,
+            categoryHint: cfg.categoryHint,
+            queryLabel: cfg.label,
+          });
+          count++;
+        }
+      } catch {
+        // Continue cleanly across remaining feeds
+      } finally {
+        clearTimeout(timer);
+      }
+    })
+  );
+
+  items.sort((a, b) => {
+    const ta = Date.parse(a.pubDate) || 0;
+    const tb = Date.parse(b.pubDate) || 0;
+    return tb - ta;
+  });
+
+  return items.slice(0, 42);
+}
+
+export async function scanHyderabadUpcomingEvents(options?: {
+  focusQuery?: string;
+  categoryFocus?: string;
+  areaFocus?: string;
+  force?: boolean;
+}) {
+  const ai = getAiClient();
+  const focusQuery = String(options?.focusQuery || '').trim();
+  const categoryFocus = String(options?.categoryFocus || '').trim();
+  const areaFocus = String(options?.areaFocus || '').trim();
+  const nowIso = new Date().toISOString();
+  const todayIso = nowIso.slice(0, 10);
+
+  // Fetch live Hyderabad event announcements across corporate, kids, marathons, food & ticketing RSS (zero Gemini quota cost)
+  const rssHeadlines = await fetchLiveHyderabadEventHeadlines(focusQuery, categoryFocus, areaFocus);
+  const headlineSignature = rssHeadlines
+    .slice(0, 10)
+    .map((h) => h.title)
+    .join('|');
+  const cacheKey = `${focusQuery.toLowerCase()}|${categoryFocus.toLowerCase()}|${areaFocus.toLowerCase()}`;
+
+  if (!options?.force) {
+    const cached = hyderabadEventsCache.get(cacheKey);
+    const ageMs = cached ? Date.now() - cached.timestamp : Number.POSITIVE_INFINITY;
+    const withinShortTtl = ageMs < HYDERABAD_EVENTS_CACHE_TTL_MS;
+    const sameLiveHeadlines =
+      Boolean(cached && headlineSignature && cached.headlineSignature === headlineSignature) &&
+      ageMs < HYDERABAD_EVENTS_UNCHANGED_RSS_TTL_MS;
+
+    if (cached && (withinShortTtl || sameLiveHeadlines)) {
+      return {
+        ...cached.payload,
+        scannedAt: nowIso,
+        rssHeadlineCount: rssHeadlines.length || cached.payload.rssHeadlineCount,
+      };
+    }
+  }
+
+  const prompt = `You are Sid's Farm Hyderabad Field Events & BTL Opportunity Intelligence Scanner.
+Current date: ${todayIso} (timestamp: ${nowIso}).
+
+MISSION:
+Discover REAL, UPCOMING & ACTIVE public & campus events happening in Hyderabad (including HITEX, HICC Novotel, T-Hub, Gachibowli Stadium, Necklace Road / People's Plaza, KBR Park, Jubilee/Banjara Hills, Secunderabad, Kukatpally, Kokapet, gated community carnivals, mall pop-ups, and Hyderabad schools, colleges & universities) that Sid's Farm's Leadership, Marketing Executives, and Field Interns can scout or partner with for BTL stalls, tastings, app installs, and community activations.
+
+COVER ALL PRIORITY EVENT TYPES:
+1. Corporate & Tech (IT park activations, conferences, B2B/startup summits, HITEX/HICC expos)
+2. Kids & Family (children's festivals, family carnivals, parenting workshops, gated community kids melas)
+3. Marathon & Fitness (Hyderabad marathons, 5K/10K runs, walkathons, cyclothons, wellness mornings)
+4. Schools, Colleges & Universities (school annual days, school carnivals/science fairs, inter-school sports meets, college cultural & tech fests, university campus expos across IIIT-H, BITS Pilani Hyderabad, ISB, Osmania, JNTU, CBIT, UoH, Mahindra University, Woxsen, Oakridge, CHIREC, DPS, Meridian, etc.)
+5. Food & Lifestyle (farmers markets, flea markets, culinary fests, organic/clean-food pop-ups, exhibitions)
+6. Community & Cultural (concerts, cultural fests, weekend markets)
+${focusQuery ? `\nUSER FOCUS QUERY: "${focusQuery}"` : ''}
+${categoryFocus && categoryFocus !== 'All' ? `\nPRIORITY CATEGORY: ${categoryFocus}` : ''}
+${areaFocus && areaFocus !== 'All Hyderabad' ? `\nPRIORITY HYDERABAD MICRO-AREA: ${areaFocus}` : ''}
+
+LIVE EXTERNAL HYDERABAD EVENT HEADLINES & ANNOUNCEMENTS (${rssHeadlines.length} real web/news items fetched live):
+${rssHeadlines.length > 0 ? JSON.stringify(rssHeadlines, null, 2) : 'Use live Google Search grounding to retrieve upcoming Hyderabad events.'}
+
+STRICT GROUNDING RULES:
+- Include ONLY real events found in live Google Search grounding or the live web feed context above.
+- NEVER fabricate or invent fake events, fake venues, or fake URLs.
+- Every item MUST include a real sourceUrl from the live feed context or Google Search grounding.
+- Exclude past events clearly from prior years unless it is an upcoming edition explicitly scheduled ahead.
+- For each event, provide actionable BTL scouting value: expected audienceFit, likely venue/area in Hyderabad, and a crisp btlPitchIdea tailored to Sid's Farm (pure A2 milk, paneer, curd, ghee, butter, kids nutrition, campus flavored milk/curd sampling, or runner recovery hydration).
+- Aim for 12 to 20 distinct upcoming Hyderabad events spread across Corporate & Tech, Kids & Family, Marathon & Fitness, Schools, Colleges & Universities, Food & Lifestyle, and Community & Cultural.
+
+OUTPUT FORMAT:
+Return ONLY valid JSON matching:
+{
+  "citySummary": "2-3 sentence briefing on upcoming event clusters across Hyderabad right now (corporate expos, kids carnivals, marathons, school/college/university fests, and weekend markets) and best BTL scouting zones.",
+  "events": [
+    {
+      "title": "Exact event name",
+      "category": "Corporate & Tech | Kids & Family | Marathon & Fitness | Schools, Colleges & Universities | Food & Lifestyle | Community & Cultural | Other",
+      "eventDateText": "Human-readable date or weekend window (e.g., Dec 20–21, 2026 or Upcoming Weekend)",
+      "sortDateIso": "YYYY-MM-DD best estimate of start date, or empty string if unconfirmed",
+      "timeWindow": "Morning 6:00 AM - 10:00 AM / Full Day / Weekend Evening, etc.",
+      "venue": "Specific Hyderabad venue or campus (e.g., HITEX Exhibition Centre, IIIT Hyderabad, BITS Pilani Hyderabad, Oakridge International School)",
+      "area": "Hyderabad locality (e.g., Hitec City / Madhapur, Gachibowli / Financial Dist, Necklace Rd / Central, Jubilee / Banjara Hills)",
+      "organizer": "Organizer, institution, or host name if mentioned",
+      "expectedFootfall": "Realistic estimate band from announcement (e.g., 2,000+ runners or 500+ students & parents)",
+      "entryType": "Free Entry | Ticketed | Registration | Corporate Pass | Campus Event",
+      "audienceFit": "Target demographic (e.g., School Parents & Kids, College Students & Youth, Tech Professionals, Runners)",
+      "btlPitchIdea": "1-sentence Sid's Farm BTL activation idea (e.g., Early-morning chilled A2 milk & paneer sampling booth near finish zone or campus fest stall)",
+      "summary": "2-sentence factual overview of the event from source.",
+      "sourceTitle": "News/portal source name",
+      "sourceUrl": "Real https:// URL from live feed or search results"
+    }
+  ]
+}`;
+
+  let groundedResponse: any = null;
+  let structuredJsonFromLiveRss = false;
+  let usedModel = AI_MODEL_NAME;
+  let lastErr: any;
+
+  // Step 1: Try Google Search Grounding if not in cooldown
+  if (Date.now() >= googleSearchCooldownUntil) {
+    const modelsToTry = [AI_MODEL_NAME, MARKET_PULSE_FALLBACK_MODEL];
+    for (let i = 0; i < modelsToTry.length; i++) {
+      const model = modelsToTry[i];
+      const isFallback = i > 0;
+      try {
+        groundedResponse = await withAiRetry(
+          () =>
+            ai.models.generateContent({
+              model,
+              contents: prompt,
+              config: {
+                ...(isFallback ? {} : { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }),
+                tools: [{ googleSearch: {} }],
+              },
+            }),
+          0
+        );
+        usedModel = model;
+        break;
+      } catch (err: any) {
+        lastErr = err;
+        const status = Number(err?.status || err?.code || 0);
+        if (isQuotaOrRateLimitError(err)) {
+          googleSearchCooldownUntil = Date.now() + GOOGLE_SEARCH_QUOTA_COOLDOWN_MS;
+          console.warn(
+            `Google Search Grounding quota/rate-limit hit on ${model} for Hyderabad Events; falling back to live RSS + Gemini synthesis.`
+          );
+          break;
+        }
+        const canFallback =
+          !isFallback &&
+          (status === 503 || status === 404 || /not found|overload|unavailable/i.test(String(err?.message || '')));
+        if (canFallback) {
+          continue;
+        }
+        break;
+      }
+    }
+  }
+
+  // Step 2: Live RSS + Gemini Structured JSON fallback when Search Grounding is unavailable/quota-limited
+  if (!groundedResponse && rssHeadlines.length > 0) {
+    try {
+      groundedResponse = await generateContentWithFallback(ai, (model, isFallback) => ({
+        model,
+        contents: prompt,
+        config: {
+          ...(isFallback ? {} : { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }),
+          responseMimeType: 'application/json',
+          responseSchema: HYDERABAD_EVENTS_RESPONSE_SCHEMA,
+        },
+      }));
+      usedModel = `${FALLBACK_AI_MODEL_NAME} (live-web-rss)`;
+      structuredJsonFromLiveRss = true;
+    } catch (rssErr: any) {
+      lastErr = rssErr;
+    }
+  }
+
+  if (!groundedResponse) {
+    const formatted = formatAiError(lastErr);
+    const cleanErr = new Error(formatted.message) as Error & { status?: number };
+    cleanErr.status = formatted.status;
+    throw cleanErr;
+  }
+
+  const rawText = String(groundedResponse.text ?? '').trim();
+  const groundingMeta = groundedResponse.candidates?.[0]?.groundingMetadata;
+  const groundingChunks: any[] = Array.isArray(groundingMeta?.groundingChunks)
+    ? groundingMeta.groundingChunks
+    : [];
+  const rawSearchQueries: string[] = Array.isArray(groundingMeta?.webSearchQueries)
+    ? groundingMeta.webSearchQueries.map((q: any) => String(q || '').trim()).filter(Boolean)
+    : [];
+  const searchQueries =
+    rawSearchQueries.length > 0
+      ? rawSearchQueries
+      : Array.from(new Set(rssHeadlines.map((r) => r.queryLabel))).slice(0, 6);
+
+  const webSourcesMap = new Map<string, { title: string; url: string; domain: string }>();
+  for (const ch of groundingChunks) {
+    const uri = String(ch?.web?.uri || '').trim();
+    const title = String(ch?.web?.title || '').trim();
+    if (uri && /^https?:\/\//i.test(uri) && !webSourcesMap.has(uri)) {
+      webSourcesMap.set(uri, {
+        title: title || extractDomain(uri),
+        url: uri,
+        domain: extractDomain(uri),
+      });
+    }
+  }
+  for (const rss of rssHeadlines) {
+    if (!webSourcesMap.has(rss.link)) {
+      webSourcesMap.set(rss.link, {
+        title: `${rss.source}: ${rss.title}`.slice(0, 120),
+        url: rss.link,
+        domain: extractDomain(rss.link),
+      });
+    }
+  }
+  const webSources = Array.from(webSourcesMap.values()).slice(0, 22);
+
+  let parsed: Record<string, any> | null = null;
+  try {
+    parsed = parseJsonResponse<Record<string, any>>(rawText);
+  } catch {
+    parsed = null;
+  }
+
+  if (!structuredJsonFromLiveRss && (!parsed || !Array.isArray(parsed.events))) {
+    try {
+      const structuredResp = await generateContentWithFallback(ai, (model) => ({
+        model,
+        contents: `Convert this grounded Hyderabad upcoming events research into clean structured JSON without losing any verified event titles, dates, venues, or URLs:
+
+RESEARCH TEXT:
+${rawText}
+
+VERIFIED WEB SOURCES:
+${JSON.stringify(webSources, null, 2)}`,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: HYDERABAD_EVENTS_RESPONSE_SCHEMA,
+        },
+      }));
+      parsed = parseJsonResponse<Record<string, any>>(structuredResp.text);
+    } catch {
+      parsed = {
+        citySummary: rawText.slice(0, 700),
+        events: [],
+      };
+    }
+  }
+
+  const rawEvents = Array.isArray(parsed?.events) ? parsed.events : [];
+  const seenEventIds = new Set<string>();
+  const events = rawEvents
+    .map((ev: any, idx: number) => {
+      const title = String(ev?.title || '').trim();
+      const summary = String(ev?.summary || '').trim();
+      if (!title && !summary) return null;
+
+      let sourceUrl = String(ev?.sourceUrl || '').trim();
+      if (!/^https?:\/\//i.test(sourceUrl)) {
+        const keywords = title
+          .toLowerCase()
+          .split(/\s+/)
+          .filter((w) => w.length >= 4)
+          .slice(0, 3);
+        const matchedSource = webSources.find((w) =>
+          keywords.some((kw) => w.title.toLowerCase().includes(kw))
+        );
+        sourceUrl =
+          matchedSource?.url ||
+          webSources[idx % Math.max(1, webSources.length)]?.url ||
+          `https://www.google.com/search?q=${encodeURIComponent(`${title} Hyderabad event`)}`;
+      }
+
+      const venue = String(ev?.venue || 'Hyderabad Venue').trim().slice(0, 140);
+      const eventDateText = String(ev?.eventDateText || 'Upcoming').trim().slice(0, 80);
+      const category = normalizeHyderabadCategory(
+        String(ev?.category || ''),
+        `${title} ${summary} ${venue}`
+      );
+      const area = normalizeHyderabadArea(String(ev?.area || ''), `${venue} ${title}`);
+      const sortDateIso = normalizeIsoEventDate(String(ev?.sortDateIso || ''), eventDateText);
+      const id = `hyd_${hashStableId(`${title}|${venue}|${sortDateIso || eventDateText}`).replace(/^mru_/, '')}`;
+      if (seenEventIds.has(id)) return null;
+      seenEventIds.add(id);
+
+      return {
+        id,
+        title: title.slice(0, 200),
+        category,
+        eventDateText,
+        sortDateIso,
+        timeWindow: String(ev?.timeWindow || 'Check listing').trim().slice(0, 80),
+        venue,
+        area,
+        city: 'Hyderabad',
+        organizer: String(ev?.organizer || '').trim().slice(0, 120),
+        expectedFootfall: String(ev?.expectedFootfall || 'Open public crowd').trim().slice(0, 80),
+        entryType: String(ev?.entryType || 'Check listing').trim().slice(0, 60),
+        audienceFit: String(ev?.audienceFit || 'Hyderabad Residents & Families').trim().slice(0, 120),
+        btlPitchIdea: String(ev?.btlPitchIdea || 'Set up Sid’s Farm taste sampling & QR app install counter.').trim().slice(0, 280),
+        summary: (summary || `${title} at ${venue}, ${area}.`).slice(0, 500),
+        sourceTitle: String(ev?.sourceTitle || extractDomain(sourceUrl)).trim().slice(0, 100),
+        sourceUrl: sourceUrl.slice(0, 600),
+        firstSeenAt: nowIso,
+        lastSeenAt: nowIso,
+      };
+    })
+    .filter((x: any): x is NonNullable<typeof x> => Boolean(x))
+    .slice(0, 28);
+
+  const resultPayload = {
+    modelVersion: usedModel,
+    scannedAt: nowIso,
+    citySummary:
+      String(parsed?.citySummary || '').trim() ||
+      `Live Hyderabad upcoming events radar scanned ${events.length} opportunities across corporate expos, kids carnivals, marathons, schools, colleges, universities, and community markets.`,
+    events,
+    webSources,
+    searchQueries,
+    rssHeadlineCount: rssHeadlines.length,
+  };
+
+  hyderabadEventsCache.set(cacheKey, {
+    timestamp: Date.now(),
+    headlineSignature,
+    payload: resultPayload,
+  });
+
+  return resultPayload;
+}
+
 
 

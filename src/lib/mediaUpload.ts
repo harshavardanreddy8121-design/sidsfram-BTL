@@ -38,6 +38,7 @@ export interface AutoDriveUploadOptions {
   mediaSubfolder?: 'photos' | 'bills';
   runAiAnalysis?: boolean;
   syncToDrive?: boolean;
+  promptDriveOAuth?: boolean;
   maxWidth?: number;
   quality?: number;
   chunkSize?: number;
@@ -45,9 +46,8 @@ export interface AutoDriveUploadOptions {
 }
 
 /**
- * Automatically ensures Google Drive authorization BEFORE compressing images
- * (preserving browser user-gesture context for OAuth popups when needed),
- * uploads files to /api/media/upload so they land directly inside
+ * Automatically syncs to Google Drive if the user already linked Drive (or if promptDriveOAuth is true),
+ * and uploads files to /api/media/upload so they land in app storage and optionally inside
  * Sids Farm BTL Intelligence / Events / <Event Name> (<Event Code>) / {Photos|Bills & Receipts}.
  */
 export async function uploadMediaFilesWithAutoDrive(
@@ -63,6 +63,7 @@ export async function uploadMediaFilesWithAutoDrive(
     mediaSubfolder = 'photos',
     runAiAnalysis = true,
     syncToDrive = true,
+    promptDriveOAuth = false,
     maxWidth = 1400,
     quality = 0.8,
     chunkSize = 6,
@@ -82,9 +83,10 @@ export async function uploadMediaFilesWithAutoDrive(
     };
   }
 
-  // Acquire Drive token BEFORE async compression so any interactive popup runs inside the user click gesture.
+  // Only prompt interactive Drive OAuth during upload if explicitly requested;
+  // otherwise sync to Drive automatically when already connected without interrupting field uploads with OAuth popups.
   let driveToken = getGoogleWorkspaceAccessToken();
-  if (syncToDrive && !driveToken) {
+  if (syncToDrive && promptDriveOAuth && !driveToken) {
     onProgress?.('Connecting Google Drive...');
     driveToken = await ensureGoogleDriveAccessToken();
   }

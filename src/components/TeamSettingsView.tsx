@@ -10,6 +10,7 @@ import {
   PlayCircle,
   Plus,
   RefreshCw,
+  Share2,
   ShieldCheck,
   Trash2,
   UserPlus,
@@ -41,6 +42,7 @@ import {
 } from './MemberActivityInspectorModal';
 import { TeamProductivityHeatmap } from './TeamProductivityHeatmap';
 import { GoogleDriveSyncPanel } from './GoogleDriveSyncPanel';
+import { ShareAppModal } from './ShareAppModal';
 import {
   AccessPolicyItem,
   BtlEvent,
@@ -101,6 +103,7 @@ export const TeamManagementView: React.FC<{
   const heatmapSectionRef = useRef<HTMLDivElement | null>(null);
   const onboardingCardRef = useRef<HTMLDivElement | null>(null);
   const [savingPolicy, setSavingPolicy] = useState(false);
+  const [shareModalOpen, setShareModalOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
 
@@ -500,12 +503,28 @@ export const TeamManagementView: React.FC<{
             <span className="px-2.5 py-1 rounded-lg border border-[#E2EAE3] bg-[#FAFDFB] text-[#111C14]">
               {internPoliciesCount} Intern{internPoliciesCount === 1 ? '' : 's'}
             </span>
+            <button
+              type="button"
+              onClick={() => setShareModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0D6E47] hover:bg-[#095436] text-white font-sans font-semibold cursor-pointer transition-colors"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              <span>Share Full-Screen Link</span>
+            </button>
           </div>
         </div>
 
         {msg && (
-          <div className="p-3 bg-[#F0F7F2] border border-[#BBF7D0] rounded-lg text-xs text-[#166534]">
-            {msg}
+          <div className="p-3 bg-[#F0F7F2] border border-[#BBF7D0] rounded-lg text-xs text-[#166534] flex flex-wrap items-center justify-between gap-2">
+            <span>{msg}</span>
+            <button
+              type="button"
+              onClick={() => setShareModalOpen(true)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white border border-[#86EFAC] text-[#166534] font-semibold hover:bg-[#ECFDF5] cursor-pointer"
+            >
+              <Share2 className="w-3 h-3" />
+              <span>Copy Full-Screen App Link</span>
+            </button>
           </div>
         )}
         {error && (
@@ -513,6 +532,17 @@ export const TeamManagementView: React.FC<{
             {error}
           </div>
         )}
+        <ShareAppModal
+          open={shareModalOpen}
+          onClose={() => setShareModalOpen(false)}
+          defaultPortal={
+            accountType === 'Leadership'
+              ? 'leadership'
+              : accountType === 'Full-Timer'
+              ? 'full-timer'
+              : 'intern'
+          }
+        />
       </div>
 
       {/* Add Leadership / Marketing Executive (Leadership Only) or Intern Account */}

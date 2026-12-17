@@ -15,6 +15,7 @@ import {
 } from '../lib/firestoreStore';
 import { getTodayIsoLocal } from '../lib/weekUtils';
 import { AppRechargeItem, BtlEvent, DbUser, FarmVisitCouponItem } from '../types';
+import { VoiceTextField } from './VoiceInputTools';
 
 const PRODUCTS = SIDS_FARM_PRODUCTS.map((p) => ({
   name: p.name,
@@ -350,9 +351,9 @@ export const SalesView: React.FC<{ currentUser: DbUser }> = ({ currentUser }) =>
                   <option key={ev.id} value={ev.id}>{ev.eventCode} — {ev.name}</option>
                 ))}
               </select>
-              <input
+              <VoiceTextField
                 value={saleForm.customerName}
-                onChange={(e) => setSaleForm({ ...saleForm, customerName: e.target.value })}
+                onValueChange={(val) => setSaleForm({ ...saleForm, customerName: val })}
                 placeholder="Customer Name (optional — counts toward footfall)"
                 className={inputCls}
               />
@@ -498,18 +499,19 @@ export const SalesView: React.FC<{ currentUser: DbUser }> = ({ currentUser }) =>
                 ))}
               </select>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <input
+                <VoiceTextField
                   required
                   value={leadForm.leadName}
-                  onChange={(e) => setLeadForm({ ...leadForm, leadName: e.target.value })}
+                  onValueChange={(val) => setLeadForm({ ...leadForm, leadName: val })}
                   placeholder="Customer / Visitor Name *"
                   className={inputCls}
                 />
-                <input
+                <VoiceTextField
                   required
                   type="tel"
+                  voiceMode="tel"
                   value={leadForm.contactInfo}
-                  onChange={(e) => setLeadForm({ ...leadForm, contactInfo: e.target.value })}
+                  onValueChange={(val) => setLeadForm({ ...leadForm, contactInfo: val })}
                   placeholder="Phone Number *"
                   className={`${inputCls} font-mono`}
                 />
@@ -526,16 +528,16 @@ export const SalesView: React.FC<{ currentUser: DbUser }> = ({ currentUser }) =>
                   <option value="Society Bulk">Society Bulk</option>
                   <option value="Gym Partnership">Gym Partnership</option>
                 </select>
-                <input
+                <VoiceTextField
                   value={leadForm.interestedProducts}
-                  onChange={(e) => setLeadForm({ ...leadForm, interestedProducts: e.target.value })}
+                  onValueChange={(val) => setLeadForm({ ...leadForm, interestedProducts: val })}
                   placeholder="Interested Products"
                   className={inputCls}
                 />
               </div>
-              <input
+              <VoiceTextField
                 value={leadForm.notes}
-                onChange={(e) => setLeadForm({ ...leadForm, notes: e.target.value })}
+                onValueChange={(val) => setLeadForm({ ...leadForm, notes: val })}
                 placeholder="Conversation notes / follow-up timing (optional)"
                 className={inputCls}
               />
@@ -557,11 +559,12 @@ export const SalesView: React.FC<{ currentUser: DbUser }> = ({ currentUser }) =>
                   <option key={ev.id} value={ev.id}>{ev.eventCode} — {ev.name}</option>
                 ))}
               </select>
-              <input
+              <VoiceTextField
                 required
                 type="tel"
+                voiceMode="tel"
                 value={couponForm.mobileNumber}
-                onChange={(e) => setCouponForm({ ...couponForm, mobileNumber: e.target.value })}
+                onValueChange={(val) => setCouponForm({ ...couponForm, mobileNumber: val })}
                 placeholder="Customer Mobile Number *"
                 className={`${inputCls} font-mono`}
               />
@@ -588,9 +591,9 @@ export const SalesView: React.FC<{ currentUser: DbUser }> = ({ currentUser }) =>
                   />
                 </div>
               </div>
-              <input
+              <VoiceTextField
                 value={couponForm.customerName}
-                onChange={(e) => setCouponForm({ ...couponForm, customerName: e.target.value })}
+                onValueChange={(val) => setCouponForm({ ...couponForm, customerName: val })}
                 placeholder="Customer Name (optional)"
                 className={inputCls}
               />
@@ -612,17 +615,18 @@ export const SalesView: React.FC<{ currentUser: DbUser }> = ({ currentUser }) =>
                   <option key={ev.id} value={ev.id}>{ev.eventCode} — {ev.name}</option>
                 ))}
               </select>
-              <div className="grid grid-cols-2 gap-2">
-                <input
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <VoiceTextField
                   value={rechargeForm.customerName}
-                  onChange={(e) => setRechargeForm({ ...rechargeForm, customerName: e.target.value })}
+                  onValueChange={(val) => setRechargeForm({ ...rechargeForm, customerName: val })}
                   placeholder="Customer Name (optional)"
                   className={inputCls}
                 />
-                <input
+                <VoiceTextField
                   type="tel"
+                  voiceMode="tel"
                   value={rechargeForm.mobileNumber}
-                  onChange={(e) => setRechargeForm({ ...rechargeForm, mobileNumber: e.target.value })}
+                  onValueChange={(val) => setRechargeForm({ ...rechargeForm, mobileNumber: val })}
                   placeholder="Customer Mobile (optional)"
                   className={`${inputCls} font-mono`}
                 />

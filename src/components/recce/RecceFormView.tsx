@@ -35,6 +35,7 @@ import {
   RecceStallPlacement,
 } from '../../types';
 import { DriveMediaImg } from '../DriveMediaImg';
+import { VoiceTextField } from '../VoiceInputTools';
 import { RecceLocationPicker, RecceLocationValue } from './RecceLocationPicker';
 
 interface RecceFormViewProps {
@@ -567,10 +568,10 @@ export const RecceFormView: React.FC<RecceFormViewProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
           <div>
             <label className="block font-medium text-[#526658] mb-1">{nameLabel}</label>
-            <input
+            <VoiceTextField
               type="text"
               value={form.locationName}
-              onChange={(e) => setForm({ ...form, locationName: e.target.value })}
+              onValueChange={(val) => setForm({ ...form, locationName: val })}
               placeholder={
                 category === 'Community'
                   ? 'e.g. My Home Bhooja'
@@ -578,19 +579,19 @@ export const RecceFormView: React.FC<RecceFormViewProps> = ({
                   ? 'e.g. Cult.fit Jubilee Hills'
                   : 'e.g. Ratnadeep Supermarket'
               }
-              className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg focus:outline-none focus:border-[#166534]"
+              className="px-3 py-2 border border-[#E2EAE3] rounded-lg focus:outline-none focus:border-[#166534]"
             />
           </div>
 
           {category === 'Community' ? (
             <div>
               <label className="block font-medium text-[#526658] mb-1">FM Number (Optional)</label>
-              <input
+              <VoiceTextField
                 type="text"
                 value={form.fmNumber}
-                onChange={(e) => setForm({ ...form, fmNumber: e.target.value })}
+                onValueChange={(val) => setForm({ ...form, fmNumber: val })}
                 placeholder="e.g. FM-204"
-                className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg focus:outline-none focus:border-[#166534]"
+                className="px-3 py-2 border border-[#E2EAE3] rounded-lg focus:outline-none focus:border-[#166534]"
               />
             </div>
           ) : (
@@ -598,12 +599,12 @@ export const RecceFormView: React.FC<RecceFormViewProps> = ({
               <label className="block font-medium text-[#526658] mb-1">
                 {category === 'Gym' ? 'Branch Name' : 'Store Branch'}
               </label>
-              <input
+              <VoiceTextField
                 type="text"
                 value={form.branchName}
-                onChange={(e) => setForm({ ...form, branchName: e.target.value })}
+                onValueChange={(val) => setForm({ ...form, branchName: val })}
                 placeholder="e.g. Kondapur Main Road"
-                className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg focus:outline-none focus:border-[#166534]"
+                className="px-3 py-2 border border-[#E2EAE3] rounded-lg focus:outline-none focus:border-[#166534]"
               />
             </div>
           )}
@@ -620,23 +621,23 @@ export const RecceFormView: React.FC<RecceFormViewProps> = ({
 
           <div>
             <label className="block font-medium text-[#526658] mb-1">{contactLabel}</label>
-            <input
+            <VoiceTextField
               type="text"
               value={form.contactPersonName}
-              onChange={(e) => setForm({ ...form, contactPersonName: e.target.value })}
+              onValueChange={(val) => setForm({ ...form, contactPersonName: val })}
               placeholder="Primary POC full name"
-              className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg focus:outline-none focus:border-[#166534]"
+              className="px-3 py-2 border border-[#E2EAE3] rounded-lg focus:outline-none focus:border-[#166534]"
             />
           </div>
 
           <div>
             <label className="block font-medium text-[#526658] mb-1">Contact Number</label>
-            <input
+            <VoiceTextField
               type="tel"
               value={form.contactNumber}
-              onChange={(e) => setForm({ ...form, contactNumber: e.target.value })}
+              onValueChange={(val) => setForm({ ...form, contactNumber: val })}
               placeholder="+91 98XXXXXXXX"
-              className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg focus:outline-none focus:border-[#166534]"
+              className="px-3 py-2 border border-[#E2EAE3] rounded-lg focus:outline-none focus:border-[#166534]"
             />
           </div>
 
@@ -644,13 +645,13 @@ export const RecceFormView: React.FC<RecceFormViewProps> = ({
             <label className="block font-medium text-[#526658] mb-1">
               Assigned Marketing Executive
             </label>
-            <input
+            <VoiceTextField
               type="text"
               list="recce-exec-options"
               value={form.assignedExecutiveName}
-              onChange={(e) => setForm({ ...form, assignedExecutiveName: e.target.value })}
+              onValueChange={(val) => setForm({ ...form, assignedExecutiveName: val })}
               placeholder="Select or enter Marketing Executive"
-              className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg focus:outline-none focus:border-[#166534]"
+              className="px-3 py-2 border border-[#E2EAE3] rounded-lg focus:outline-none focus:border-[#166534]"
             />
             <datalist id="recce-exec-options">
               {execRoster.map((name) => (
@@ -666,43 +667,44 @@ export const RecceFormView: React.FC<RecceFormViewProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
           <div className="sm:col-span-2">
             <label className="block font-medium text-[#526658] mb-1">Full Address *</label>
-            <input
+            <VoiceTextField
               type="text"
               value={locValue.fullAddress}
-              onChange={(e) => setLocValue({ ...locValue, fullAddress: e.target.value })}
+              onValueChange={(val) => setLocValue({ ...locValue, fullAddress: val })}
               placeholder="Street, building, landmark"
-              className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg focus:outline-none focus:border-[#166534]"
+              className="px-3 py-2 border border-[#E2EAE3] rounded-lg focus:outline-none focus:border-[#166534]"
             />
           </div>
           <div>
             <label className="block font-medium text-[#526658] mb-1">Area / Locality *</label>
-            <input
+            <VoiceTextField
               type="text"
               value={locValue.area}
-              onChange={(e) => setLocValue({ ...locValue, area: e.target.value })}
+              onValueChange={(val) => setLocValue({ ...locValue, area: val })}
               placeholder="e.g. Gachibowli"
-              className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg focus:outline-none focus:border-[#166534]"
+              className="px-3 py-2 border border-[#E2EAE3] rounded-lg focus:outline-none focus:border-[#166534]"
             />
           </div>
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <div>
               <label className="block font-medium text-[#526658] mb-1">City *</label>
-              <input
+              <VoiceTextField
                 type="text"
                 value={locValue.city}
-                onChange={(e) => setLocValue({ ...locValue, city: e.target.value })}
+                onValueChange={(val) => setLocValue({ ...locValue, city: val })}
                 placeholder="Hyderabad"
-                className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg focus:outline-none focus:border-[#166534]"
+                className="px-3 py-2 border border-[#E2EAE3] rounded-lg focus:outline-none focus:border-[#166534]"
               />
             </div>
             <div>
               <label className="block font-medium text-[#526658] mb-1">PIN Code</label>
-              <input
+              <VoiceTextField
                 type="text"
+                voiceMode="number"
                 value={locValue.pinCode}
-                onChange={(e) => setLocValue({ ...locValue, pinCode: e.target.value })}
+                onValueChange={(val) => setLocValue({ ...locValue, pinCode: val })}
                 placeholder="500032"
-                className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg font-mono focus:outline-none focus:border-[#166534]"
+                className="px-3 py-2 border border-[#E2EAE3] rounded-lg font-mono focus:outline-none focus:border-[#166534]"
               />
             </div>
           </div>

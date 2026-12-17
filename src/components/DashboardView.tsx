@@ -20,7 +20,9 @@ import {
   ArrowRight,
   CalendarDays,
   Check,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   Compass,
   Copy,
   Database,
@@ -66,11 +68,10 @@ import {
   NavPage,
   TargetCadence,
 } from '../types';
-import {
-  RegionalMetricKind,
-  RegionalMetricModal,
-  RegionalMetricTabOption,
-} from './RegionalMetricModal';
+import { HyderabadEventsRadarView } from './HyderabadEventsRadarView';
+import { RegionalMetricModal, RegionalMetricKind, RegionalMetricTabOption } from './RegionalMetricModal';
+import { AttendanceGeoCheckInPanel } from './AttendanceGeoCheckInPanel';
+import { VoiceTextField } from './VoiceInputTools';
 
 interface DashboardViewProps {
   currentUser: DbUser;
@@ -81,7 +82,7 @@ interface DashboardViewProps {
   onScopeChange?: (scope: { weekKey: string; label: string; pastWeeksCount: number }) => void;
 }
 
-type KpiDrilldownTab = 'events' | 'reach' | 'sales' | 'feedback' | 'leads' | 'coupons' | 'launch-reviews';
+type KpiDrilldownTab = 'events' | 'reach' | 'sales' | 'feedback' | 'leads' | 'coupons' | 'launch-reviews' | 'hyderabad-events';
 
 const CHART_GREENS = ['#166534', '#EAB308', '#16A34A', '#0F766E', '#D97706', '#64748B'];
 const SENTIMENT_COLORS: Record<string, string> = {
@@ -156,6 +157,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [newSkuCategory, setNewSkuCategory] = useState('Upcoming Launch');
   const [showAddLaunchSku, setShowAddLaunchSku] = useState(false);
   const [savingLaunchSku, setSavingLaunchSku] = useState(false);
+  const [showQuickRechargeOptional, setShowQuickRechargeOptional] = useState(false);
+  const [showQuickLeadOptional, setShowQuickLeadOptional] = useState(false);
+  const [showQuickLaunchOptional, setShowQuickLaunchOptional] = useState(false);
 
   const isFullTimer = isUserFullTimerOrLeader(currentUser);
 
@@ -178,8 +182,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }
   };
 
-  const loadDashboard = async () => {
-    setLoading(true);
+  const loadDashboard = async (silent = false) => {
+    if (!silent) setLoading(true);
     setError(null);
     try {
       const res = await getDashboardData();
@@ -187,7 +191,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     } catch (err: any) {
       setError(err.message || 'Unable to load dashboard metrics.');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
@@ -318,7 +322,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const handleQuickCreateLead = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!leadForm.eventId || !leadForm.leadName.trim() || !leadForm.mobileNumber.trim()) return;
+    if (!leadForm.eventId || (!leadForm.mobileNumber.trim() && !leadForm.leadName.trim())) return;
     setSavingLead(true);
     setLeadSuccessMsg(null);
     setError(null);
@@ -326,18 +330,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       const ev = weekEvents.find((x) => x.id === leadForm.eventId);
       await createLeadFs(currentUser, {
         eventId: leadForm.eventId,
-        leadName: leadForm.leadName.trim(),
+        leadName: leadForm.leadName.trim() || 'Stall Visitor',
         mobileNumber: leadForm.mobileNumber.trim(),
         contactInfo: leadForm.mobileNumber.trim(),
-        contactConsent: true,
+        contactConsent: Boolean(leadForm.mobileNumber.trim()),
         leadType: leadForm.leadType,
         interestedProducts: leadForm.interestedProducts,
         notes: leadForm.notes.trim(),
         location: ev?.location || 'Hyderabad',
       });
       setLeadForm((p) => ({ ...p, leadName: '', mobileNumber: '', notes: '' }));
-      setLeadSuccessMsg('Lead captured and added to this event.');
-      await loadDashboard();
+      setLeadSuccessMsg('Lead captured! Ready for next customer.');
+      await loadDashboard(true);
     } catch (err: any) {
       setError(err?.message || 'Failed to save collected lead.');
     } finally {
@@ -369,8 +373,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         rechargeAmount: 1000,
         notes: '',
       }));
-      setRechargeSuccessMsg('App installation & wallet recharge recorded and synced across all dashboards.');
-      await loadDashboard();
+      setRechargeSuccessMsg('App install & recharge recorded! Ready for next customer.');
+      await loadDashboard(true);
     } catch (err: any) {
       setError(err?.message || 'Failed to save app install & recharge.');
     } finally {
@@ -384,7 +388,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       launchForm.selectedProductName === '__CUSTOM__'
         ? launchForm.customProductName.trim()
         : launchForm.selectedProductName.trim();
-    if (!launchForm.eventId || !finalName || !launchForm.reviewText.trim()) return;
+    if (!launchForm.eventId || !finalName) return;
+    const finalReviewText =
+      launchForm.reviewText.trim() ||
+      `${launchForm.tasteRating}/5★ taste · Intent: ${launchForm.purchaseIntent} · Price: ${launchForm.priceFeedback}`;
     setSavingLaunchReview(true);
     setLaunchSuccessMsg(null);
     setError(null);
@@ -403,7 +410,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         sentiment: launchForm.sentiment,
         customerName: launchForm.customerName.trim() || undefined,
         mobileNumber: launchForm.mobileNumber.trim() || undefined,
-        reviewText: launchForm.reviewText.trim(),
+        reviewText: finalReviewText,
         location: ev?.location || 'Hyderabad',
       });
       setLaunchForm((p) => ({
@@ -419,8 +426,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         mobileNumber: '',
         reviewText: '',
       }));
-      setLaunchSuccessMsg(`New launch tasting review for "${finalName}" saved & synced to Leadership Dashboard.`);
-      await loadDashboard();
+      setLaunchSuccessMsg(`Saved ${finalName} tasting! Ready for next customer.`);
+      await loadDashboard(true);
     } catch (err: any) {
       setError(err?.message || 'Failed to save new launch tasting review.');
     } finally {
@@ -491,7 +498,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       <div className="bg-white border border-[#FECACA] rounded-xl p-6 text-sm text-[#991B1B] flex items-center justify-between">
         <span>{error}</span>
         <button
-          onClick={loadDashboard}
+          onClick={() => loadDashboard(false)}
           className="px-4 py-2 bg-[#166534] text-white rounded-lg text-xs font-medium cursor-pointer"
         >
           Retry
@@ -582,206 +589,132 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   ];
 
   const handleOpenRegionalDrilldown = (tabId: KpiDrilldownTab) => {
+    if (tabId === 'hyderabad-events') {
+      setActiveKpiTab('hyderabad-events');
+      return;
+    }
     setRegionalModalMetric(tabId);
   };
 
   return (
-    <div className="space-y-6">
-      {/* BTL Recce Management Quick Entry */}
-      <div className="bg-white border border-[#E2EAE3] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-lg bg-[#F0F7F2] border border-[#BBF7D0] flex items-center justify-center text-[#166534] shrink-0">
-            <Compass className="w-4 h-4" />
-          </div>
+    <div className="space-y-5">
+      {/* Executive Workspace Header & Quick Mode Tabs */}
+      <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-4 sm:p-5 space-y-3.5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="min-w-0">
-            <div className="text-xs font-semibold text-[#111C14]">BTL Recce Management</div>
-            <div className="text-[11px] text-[#526658] truncate">
-              Scout Communities, Gyms &amp; Retail Stores with GPS map tagging, approvals, and event conversion.
+            <h1 className="font-display text-lg sm:text-xl font-bold text-[#0C1C12] dark:text-[#ECFDF4] tracking-tight">
+              Weekly Operations &amp; Field Performance
+            </h1>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-[#425B4B] dark:text-[#A6C0B0] mt-1 font-mono tabular-nums">
+              <span>{data?.activeWeek?.weekKey || 'Current Week'} · {data?.activeWeek?.label || ''}</span>
+              <span aria-hidden="true">·</span>
+              <span>{k.totalEvents} Events</span>
+              <span aria-hidden="true">·</span>
+              <span>{k.totalLeadsGenerated || 0} Leads</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-[#0D6E47] dark:text-[#34D399] font-semibold">
+                INR {combinedSalesAndRecharge.toLocaleString('en-IN')} Rev
+              </span>
             </div>
           </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onNavigate('recce', 'add')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:text-[#04120B] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+            >
+              <Compass className="w-3.5 h-3.5" />
+              Add Recce
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('recce', 'map')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219] text-xs font-medium text-[#0C1C12] dark:text-[#ECFDF4] hover:border-[#0D6E47] cursor-pointer whitespace-nowrap"
+            >
+              <MapPin className="w-3.5 h-3.5 text-[#0D6E47] dark:text-[#34D399]" />
+              Recce Map
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('recce', 'dashboard')}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] bg-white dark:bg-[#0F1C15] text-xs font-medium text-[#0D6E47] dark:text-[#34D399] hover:border-[#0D6E47] cursor-pointer whitespace-nowrap"
+            >
+              All Recces <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+            {isFullTimer && (!hasDemoData || Number(data?.pastWeeksCount || 0) < 4 || weekEvents.length < 3) && (
+              <button
+                type="button"
+                onClick={handleLoadOneMonthMock}
+                disabled={demoBusy}
+                title="Load 30-day sample dataset (removable anytime in Settings)"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219] text-[#0D6E47] dark:text-[#34D399] text-xs font-semibold hover:border-[#0D6E47] cursor-pointer disabled:opacity-60 whitespace-nowrap"
+              >
+                <Database className="w-3.5 h-3.5" />
+                {demoBusy ? 'Loading...' : hasDemoData ? 'Upgrade Mock Data' : 'Load Mock Data'}
+              </button>
+            )}
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => onNavigate('recce', 'add')}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#166534] text-white text-xs font-medium hover:bg-[#14532D] cursor-pointer whitespace-nowrap"
-          >
-            Add New Recce
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('recce', 'map')}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E2EAE3] bg-white text-xs font-medium text-[#111C14] hover:bg-[#F3F7F4] cursor-pointer whitespace-nowrap"
-          >
-            <MapPin className="w-3.5 h-3.5 text-[#166534]" />
-            Recce Map
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('recce', 'dashboard')}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#E2EAE3] bg-[#F8FAF8] text-xs font-medium text-[#166534] hover:bg-[#F0F7F2] cursor-pointer whitespace-nowrap"
-          >
-            Open BTL Recce <ArrowRight className="w-3.5 h-3.5" />
-          </button>
+
+        {/* Integrated Workspace Mode Switcher */}
+        <div className="pt-3 border-t border-[#D7E2D8] dark:border-[#1F3528]">
+          <div className="flex items-center gap-1 p-1 bg-[#F3F6F3] dark:bg-[#15261D] border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl overflow-x-auto">
+            <button
+              type="button"
+              onClick={() => setActiveKpiTab(null)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                activeKpiTab === null
+                  ? 'bg-[#0D6E47] dark:bg-[#10B981] text-white dark:text-[#04120B]'
+                  : 'text-[#425B4B] dark:text-[#A6C0B0] hover:text-[#0C1C12] dark:hover:text-[#ECFDF4]'
+              }`}
+            >
+              Weekly Overview
+            </button>
+            {(
+              [
+                { id: 'events', label: `Events (${weekEvents.length})` },
+                { id: 'reach', label: 'Reach & Trials' },
+                { id: 'sales', label: 'Sales & App Recharge' },
+                { id: 'leads', label: `Log Lead (${weekLeadsList.length})` },
+                { id: 'feedback', label: `Feedback (${weekFeedbackList.length})` },
+                { id: 'coupons', label: `Coupons (${k.totalCouponsGiven || 0})` },
+                { id: 'launch-reviews', label: `Launch Tasting (${k.totalLaunchReviews || 0})` },
+                { id: 'hyderabad-events', label: 'Hyderabad Events' },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveKpiTab(tab.id)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                  activeKpiTab === tab.id
+                    ? 'bg-[#0D6E47] dark:bg-[#10B981] text-white dark:text-[#04120B] font-semibold'
+                    : 'text-[#425B4B] dark:text-[#A6C0B0] hover:text-[#0C1C12] dark:hover:text-[#ECFDF4]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
-      {/* 1-Month Mock Data Quick Loader (only when not yet loaded or legacy <3 past weeks) */}
       {demoNotice && (
-        <div className="bg-[#F0F7F2] border border-[#BBF7D0] rounded-xl px-4 py-2.5 text-xs text-[#166534] flex items-center justify-between gap-2">
+        <div className="bg-[#F0F7F2] dark:bg-[#13291E] border border-[#BBF7D0] dark:border-[#1F3D2C] rounded-xl px-4 py-2.5 text-xs text-[#0D6E47] dark:text-[#34D399] flex items-center justify-between gap-2">
           <span>{demoNotice}</span>
           <button
             type="button"
             onClick={() => setDemoNotice(null)}
-            className="text-[#166534] hover:text-[#111C14] cursor-pointer"
+            className="text-[#0D6E47] dark:text-[#34D399] hover:opacity-75 cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
       )}
-      {isFullTimer && (!hasDemoData || Number(data?.pastWeeksCount || 0) < 4 || weekEvents.length < 3) && (
-        <div className="bg-[#FAFDFB] border border-[#D7E2D8] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-[#E8F5ED] border border-[#BBF7D0] flex items-center justify-center text-[#166534] shrink-0">
-              <Database className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="text-xs font-semibold text-[#111C14]">
-                {hasDemoData ? 'Upgrade to Full 1-Month Mock Dataset' : 'Preview Full 1-Month App Intelligence'}
-              </div>
-              <div className="text-[11px] text-[#526658]">
-                Load 30 days (11 events across This Week &amp; 4 Past Weeks, footfall, sales, coupons, app recharges, feedback, attendance, travel, AI reports &amp; recces) — removable anytime in Settings.
-              </div>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={handleLoadOneMonthMock}
-            disabled={demoBusy}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0D6E47] text-white text-xs font-semibold hover:bg-[#095436] cursor-pointer disabled:opacity-60 shrink-0"
-          >
-            <Database className="w-3.5 h-3.5" />
-            {demoBusy ? 'Loading 1-Month Data...' : hasDemoData ? 'Upgrade 1-Month Mock Data' : 'Load 1-Month Mock Data'}
-          </button>
-        </div>
-      )}
 
-      {/* Assigned Team Targets & Executive Attainment Card */}
-      {(() => {
-        const myNameLower = (currentUser.name || '').trim().toLowerCase();
-        const matchesMe = (actorUid?: string | null, actorName?: string | null) =>
-          (actorUid && actorUid === currentUser.uid) ||
-          (myNameLower && String(actorName || '').trim().toLowerCase() === myNameLower);
-        const matchesRow = (row: any) =>
-          matchesMe(row.actorUid, row.actorName) ||
-          matchesMe(row.recordedBy, row.recordedByName) ||
-          matchesMe(row.createdBy, row.createdByName);
-
-        const myFeedbackCount = (weekFeedbackList || []).filter(matchesRow).length;
-        const mySalesInr = (weekSalesList || [])
-          .filter(matchesRow)
-          .reduce((sum: number, s: any) => sum + Number(s.totalRevenue || 0), 0);
-        const myCouponsCount = (weekCouponsList || [])
-          .filter(matchesRow)
-          .reduce((sum: number, c: any) => sum + Number(c.couponsCount || 0), 0);
-        const myLeadsCount = (weekLeadsList || []).filter(matchesRow).length;
-        const myRechargesCount = (weekRechargesList || []).filter(
-          (r: any) => matchesRow(r) && (Boolean(r.recharged) || Number(r.rechargeAmount || 0) > 0)
-        ).length;
-        const myAssignedEventsCount = weekEvents.filter((ev) => {
-          const email = (currentUser.email || '').trim().toLowerCase();
-          const name = (currentUser.name || '').trim().toLowerCase();
-          return (
-            (email && Array.isArray(ev.assignedEmails) && ev.assignedEmails.some((em) => String(em || '').trim().toLowerCase() === email)) ||
-            (name && Array.isArray(ev.assignedMemberNames) && ev.assignedMemberNames.some((nm) => String(nm || '').trim().toLowerCase() === name))
-          );
-        }).length;
-
-        const targetProgress = computeMemberTargetProgress(
-          {
-            eventsParticipated: myAssignedEventsCount || weekEvents.length || 1,
-            leadsCount: myLeadsCount,
-            rechargesCount: myRechargesCount,
-            couponsCount: myCouponsCount,
-            salesRevenueInr: mySalesInr,
-            feedbackCount: myFeedbackCount,
-          },
-          data.teamTargets,
-          undefined,
-          currentUser.memberTier || currentUser.roleName || 'Full-Timer'
-        );
-
-        return (
-          <div className="bg-white border border-[#E2EAE3] rounded-xl p-5 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#E2EAE3]">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-lg bg-[#F0F7F2] border border-[#BBF7D0] flex items-center justify-center text-[#166534]">
-                  <Target className="w-4 h-4" />
-                </div>
-                <div>
-                  <div className="text-xs font-bold text-[#111C14]">
-                    Assigned Team Targets ({targetProgress.cadence})
-                  </div>
-                  <div className="text-[11px] text-[#526658]">
-                    {targetProgress.metCount} of {targetProgress.activeKpiCount} targets met · Overall Attainment: {targetProgress.overallPct}%
-                  </div>
-                </div>
-              </div>
-              <div className="w-full sm:w-48 bg-[#F3F7F4] rounded-full h-3.5 overflow-hidden p-0.5 border border-[#E2EAE3]">
-                <div
-                  className="bg-[#166534] h-full rounded-full transition-all duration-500"
-                  style={{ width: `${targetProgress.overallBarPct}%` }}
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-              {targetProgress.kpis.map((kpi) => (
-                <div
-                  key={kpi.key}
-                  className="p-3.5 rounded-lg bg-[#FAFDFB] border border-[#E2EAE3] space-y-2"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-medium text-[#526658]">
-                      {kpi.label}
-                    </span>
-                    <span
-                      className={`text-[10px] font-bold font-mono px-1.5 py-0.5 rounded ${
-                        kpi.pct >= 100
-                          ? 'bg-[#E6F4EA] text-[#166534]'
-                          : kpi.pct >= 60
-                          ? 'bg-[#FEF3C7] text-[#B45309]'
-                          : 'bg-[#FEF2F2] text-[#DC2626]'
-                      }`}
-                    >
-                      {kpi.pct}%
-                    </span>
-                  </div>
-                  <div className="flex items-baseline justify-between font-mono">
-                    <span className="text-base font-bold text-[#111C14] tabular-nums">
-                      {kpi.unit === 'inr' ? `₹${kpi.achieved.toLocaleString('en-IN')}` : kpi.achieved}
-                    </span>
-                    <span className="text-[11px] text-[#6B7F71] tabular-nums">
-                      / {kpi.unit === 'inr' ? `₹${kpi.target.toLocaleString('en-IN')}` : kpi.target}
-                    </span>
-                  </div>
-                  <div className="w-full bg-[#E2EAE3] rounded-full h-1.5 overflow-hidden">
-                    <div
-                      className={`h-full rounded-full ${
-                        kpi.pct >= 100 ? 'bg-[#166534]' : 'bg-[#D97706]'
-                      }`}
-                      style={{ width: `${kpi.barPct}%` }}
-                    />
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        );
-      })()}
-
-      {/* 7 Interactive Executive KPI Cards — Click to open Regional Breakdown Modal */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-3">
+      {/* Interactive Executive KPI Cards — Balanced 4-Column Grid, Click for Regional Breakdown */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         {kpiTabs.map((card) => {
           const Icon = card.icon;
           const isModalOpen = regionalModalMetric === card.id;
@@ -791,80 +724,172 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               type="button"
               onClick={() => handleOpenRegionalDrilldown(card.id)}
               aria-haspopup="dialog"
-              className={`text-left rounded-xl p-4 flex flex-col justify-between transition-colors cursor-pointer border ${
+              className={`text-left rounded-2xl p-4 flex flex-col justify-between gap-2.5 transition-colors cursor-pointer border ${
                 isModalOpen
-                  ? 'bg-[#F0F7F2] border-[#166534] ring-1 ring-[#166534]'
-                  : 'bg-white border-[#E2EAE3] hover:border-[#166534] hover:bg-[#FAFDFB]'
+                  ? 'bg-[#F0F7F2] dark:bg-[#13291E] border-[#0D6E47] dark:border-[#34D399] ring-1 ring-[#0D6E47] dark:ring-[#34D399]'
+                  : 'bg-white dark:bg-[#0F1C15] border-[#D7E2D8] dark:border-[#1F3528] hover:border-[#0D6E47] dark:hover:border-[#34D399] hover:bg-[#FAFDFB] dark:hover:bg-[#122219]'
               }`}
             >
               <div className="flex items-center justify-between gap-2 w-full">
-                <span className="text-xs font-medium text-[#526658] leading-snug">
+                <span className="text-xs font-semibold text-[#425B4B] dark:text-[#A6C0B0]">
                   {card.label}
                 </span>
                 <Icon
                   className={`w-4 h-4 shrink-0 ${
-                    isModalOpen ? 'text-[#166534]' : 'text-[#8FA395]'
+                    isModalOpen ? 'text-[#0D6E47] dark:text-[#34D399]' : 'text-[#8FA395]'
                   }`}
                 />
               </div>
-              <div className="mt-2 text-lg lg:text-xl font-bold text-[#111C14] font-mono tabular-nums tracking-tight">
+              <div className="font-display text-2xl font-bold text-[#0C1C12] dark:text-[#ECFDF4] font-mono tabular-nums tracking-tight">
                 {card.value}
               </div>
-              <div className="mt-1.5 space-y-1 w-full">
-                <div className="text-[11px] text-[#6B7F71] leading-snug line-clamp-1">
+              <div className="pt-1.5 border-t border-[#E2EAE3] dark:border-[#1B3124] flex items-center justify-between gap-2 w-full">
+                <span className="text-[11px] text-[#617869] dark:text-[#86A392] truncate">
                   {card.sub}
-                </div>
-                <div className="flex items-center justify-between gap-1 text-[10px] font-semibold text-[#166534]">
-                  <span className="inline-flex items-center gap-1">
-                    <MapPin className="w-3 h-3" />
-                    Regional breakdown
-                  </span>
-                  <ChevronRight className="w-3.5 h-3.5 shrink-0" />
-                </div>
+                </span>
+                <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[#0D6E47] dark:text-[#34D399] shrink-0">
+                  <MapPin className="w-3 h-3" />
+                  Regional
+                  <ChevronRight className="w-3 h-3" />
+                </span>
               </div>
             </button>
           );
         })}
       </div>
 
-      {/* Quick Inline Operational Workspace Switcher */}
-      <div className="flex items-center gap-1 p-1 bg-[#F3F7F4] border border-[#E2EAE3] rounded-xl overflow-x-auto">
-        <button
-          type="button"
-          onClick={() => setActiveKpiTab(null)}
-          className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
-            activeKpiTab === null
-              ? 'bg-[#166534] text-white'
-              : 'text-[#526658] hover:text-[#111C14]'
-          }`}
-        >
-          Weekly Overview
-        </button>
-        {(
-          [
-            { id: 'events', label: `Events (${weekEvents.length})` },
-            { id: 'reach', label: 'Reach & Trials' },
-            { id: 'sales', label: 'Sales & App Recharge' },
-            { id: 'leads', label: `Log Lead (${weekLeadsList.length})` },
-            { id: 'feedback', label: `Feedback (${weekFeedbackList.length})` },
-            { id: 'coupons', label: `Coupons (${k.totalCouponsGiven || 0})` },
-            { id: 'launch-reviews', label: `New Launch Tasting (${k.totalLaunchReviews || 0})` },
-          ] as const
-        ).map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            onClick={() => setActiveKpiTab(tab.id)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
-              activeKpiTab === tab.id
-                ? 'bg-[#166534] text-white font-semibold'
-                : 'text-[#526658] hover:text-[#111C14]'
-            }`}
-          >
-            {tab.label}
-          </button>
-        ))}
-      </div>
+      {/* Overview Dual Row: Assigned Team Targets (7 cols) + Hyderabad Upcoming Events (5 cols) */}
+      {activeKpiTab === null && (
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
+          <div className="xl:col-span-7">
+            {(() => {
+              const myNameLower = (currentUser.name || '').trim().toLowerCase();
+              const matchesMe = (actorUid?: string | null, actorName?: string | null) =>
+                (actorUid && actorUid === currentUser.uid) ||
+                (myNameLower && String(actorName || '').trim().toLowerCase() === myNameLower);
+              const matchesRow = (row: any) =>
+                matchesMe(row.actorUid, row.actorName) ||
+                matchesMe(row.recordedBy, row.recordedByName) ||
+                matchesMe(row.createdBy, row.createdByName);
+
+              const myFeedbackCount = (weekFeedbackList || []).filter(matchesRow).length;
+              const mySalesInr = (weekSalesList || [])
+                .filter(matchesRow)
+                .reduce((sum: number, s: any) => sum + Number(s.totalRevenue || 0), 0);
+              const myCouponsCount = (weekCouponsList || [])
+                .filter(matchesRow)
+                .reduce((sum: number, c: any) => sum + Number(c.couponsCount || 0), 0);
+              const myLeadsCount = (weekLeadsList || []).filter(matchesRow).length;
+              const myRechargesCount = (weekRechargesList || []).filter(
+                (r: any) => matchesRow(r) && (Boolean(r.recharged) || Number(r.rechargeAmount || 0) > 0)
+              ).length;
+              const myAssignedEventsCount = weekEvents.filter((ev) => {
+                const email = (currentUser.email || '').trim().toLowerCase();
+                const name = (currentUser.name || '').trim().toLowerCase();
+                return (
+                  (email && Array.isArray(ev.assignedEmails) && ev.assignedEmails.some((em) => String(em || '').trim().toLowerCase() === email)) ||
+                  (name && Array.isArray(ev.assignedMemberNames) && ev.assignedMemberNames.some((nm) => String(nm || '').trim().toLowerCase() === name))
+                );
+              }).length;
+
+              const targetProgress = computeMemberTargetProgress(
+                {
+                  eventsParticipated: myAssignedEventsCount || weekEvents.length || 1,
+                  leadsCount: myLeadsCount,
+                  rechargesCount: myRechargesCount,
+                  couponsCount: myCouponsCount,
+                  salesRevenueInr: mySalesInr,
+                  feedbackCount: myFeedbackCount,
+                },
+                data.teamTargets,
+                undefined,
+                currentUser.memberTier || currentUser.roleName || 'Full-Timer'
+              );
+
+              return (
+                <div className="h-full bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#E2EAE3] dark:border-[#1B3124]">
+                    <div className="flex items-center gap-2.5">
+                      <Target className="w-4 h-4 text-[#0D6E47] dark:text-[#34D399] shrink-0" />
+                      <div>
+                        <div className="text-xs font-bold text-[#0C1C12] dark:text-[#ECFDF4]">
+                          Assigned Team Targets ({targetProgress.cadence})
+                        </div>
+                        <div className="text-[11px] text-[#617869] dark:text-[#86A392] font-mono tabular-nums">
+                          {targetProgress.metCount}/{targetProgress.activeKpiCount} met · {targetProgress.overallPct}% attainment
+                        </div>
+                      </div>
+                    </div>
+                    <div className="w-full sm:w-40 bg-[#F3F6F3] dark:bg-[#15261D] rounded-full h-2.5 overflow-hidden border border-[#D7E2D8] dark:border-[#1F3528]">
+                      <div
+                        className="bg-[#0D6E47] dark:bg-[#10B981] h-full rounded-full transition-all duration-500"
+                        style={{ width: `${targetProgress.overallBarPct}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="divide-y divide-[#E2EAE3] dark:divide-[#1B3124]">
+                    {targetProgress.kpis.map((kpi) => (
+                      <div key={kpi.key} className="py-2.5 first:pt-0 last:pb-0 space-y-1.5">
+                        <div className="flex items-center justify-between gap-3 text-xs">
+                          <span className="font-medium text-[#0C1C12] dark:text-[#ECFDF4]">
+                            {kpi.label}
+                          </span>
+                          <div className="flex items-center gap-2.5 font-mono tabular-nums">
+                            <span className="text-xs font-bold text-[#0C1C12] dark:text-[#ECFDF4]">
+                              {kpi.unit === 'inr' ? `₹${kpi.achieved.toLocaleString('en-IN')}` : kpi.achieved}
+                              <span className="font-normal text-[#617869] dark:text-[#86A392]">
+                                {' '}/ {kpi.unit === 'inr' ? `₹${kpi.target.toLocaleString('en-IN')}` : kpi.target}
+                              </span>
+                            </span>
+                            <span
+                              className={`text-[10px] font-bold w-10 text-right ${
+                                kpi.pct >= 100
+                                  ? 'text-[#0D6E47] dark:text-[#34D399]'
+                                  : kpi.pct >= 60
+                                  ? 'text-[#B45309] dark:text-[#FBBF24]'
+                                  : 'text-[#DC2626] dark:text-[#FCA5A5]'
+                              }`}
+                            >
+                              {kpi.pct}%
+                            </span>
+                          </div>
+                        </div>
+                        <div className="w-full bg-[#EAF0EA] dark:bg-[#15261D] rounded-full h-1.5 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full ${
+                              kpi.pct >= 100 ? 'bg-[#0D6E47] dark:bg-[#10B981]' : 'bg-[#D97706]'
+                            }`}
+                            style={{ width: `${kpi.barPct}%` }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+
+          <div className="xl:col-span-5">
+            <HyderabadEventsRadarView
+              currentUser={currentUser}
+              onNavigate={onNavigate}
+              variant="strip"
+              onOpenFullView={() => setActiveKpiTab('hyderabad-events')}
+            />
+          </div>
+        </div>
+      )}
+
+      {activeKpiTab === null && (
+        <AttendanceGeoCheckInPanel
+          currentUser={currentUser}
+          events={weekEvents}
+          onNavigate={onNavigate}
+          variant="executive"
+        />
+      )}
 
       {/* Interactive Tab Drilldown OR Default Weekly Performance Analytics */}
       {activeKpiTab === null ? (
@@ -1656,18 +1681,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 {activeKpiTab === 'leads' && `Collecting Lead — Stall Walk-Ins (${weekLeadsList.length})`}
                 {activeKpiTab === 'coupons' && `Farm Visit Coupons Issued This Week (${k.totalCouponsGiven || 0})`}
                 {activeKpiTab === 'launch-reviews' && `New Launch Product Tasting & Reviews (${weekLaunchReviewsList.length})`}
+                {activeKpiTab === 'hyderabad-events' && 'Upcoming Events in Hyderabad — Corporate, Kids, Marathons, Schools & Colleges'}
               </h3>
             </div>
 
             <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={() => setRegionalModalMetric(activeKpiTab)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#166534] bg-white text-[#166534] text-xs font-semibold hover:bg-[#F0F7F2] cursor-pointer whitespace-nowrap"
-              >
-                <MapPin className="w-3.5 h-3.5" />
-                Regional Modal
-              </button>
+              {activeKpiTab !== 'hyderabad-events' && (
+                <button
+                  type="button"
+                  onClick={() => setRegionalModalMetric(activeKpiTab)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#166534] bg-white text-[#166534] text-xs font-semibold hover:bg-[#F0F7F2] cursor-pointer whitespace-nowrap"
+                >
+                  <MapPin className="w-3.5 h-3.5" />
+                  Regional Modal
+                </button>
+              )}
               {activeKpiTab === 'events' && (
                 <button
                   type="button"
@@ -1996,19 +2024,59 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="text-xs font-semibold text-[#111C14]">
-                      Quick App Install &amp; Wallet Recharge Entry
+                      Quick App Install &amp; Wallet Recharge (1-Tap)
                     </div>
                     <div className="text-[11px] text-[#6B7F71]">
-                      Log app installations and wallet recharge amounts directly from Executive Dashboard — updates Leadership totals immediately.
+                      Pick event &amp; amount preset to log instantly.
                     </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowQuickRechargeOptional((v) => !v)}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#166534] cursor-pointer"
+                  >
+                    <span>Optional Customer &amp; Plan</span>
+                    {showQuickRechargeOptional ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                  </button>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {[0, 500, 1000, 1500, 2000].map((amt) => (
+                    <button
+                      key={amt}
+                      type="button"
+                      onClick={() =>
+                        setRechargeForm({
+                          ...rechargeForm,
+                          rechargeAmount: amt,
+                          appInstalled: true,
+                          recharged: amt > 0,
+                        })
+                      }
+                      className={`min-h-[38px] px-3 py-1 rounded-lg border font-mono text-xs font-semibold cursor-pointer transition-colors ${
+                        rechargeForm.rechargeAmount === amt
+                          ? 'bg-[#166534] text-white border-[#166534]'
+                          : 'bg-white text-[#111C14] border-[#E2EAE3]'
+                      }`}
+                    >
+                      {amt === 0 ? '₹0 Install Only' : `₹${amt.toLocaleString('en-IN')}`}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setRechargeForm({ ...rechargeForm, appInstalled: !rechargeForm.appInstalled })}
+                    className={`min-h-[38px] px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                      rechargeForm.appInstalled ? 'bg-[#E6F4EA] border-[#166534] text-[#166534]' : 'bg-white border-[#E2EAE3] text-[#6B7F71]'
+                    }`}
+                  >
+                    {rechargeForm.appInstalled ? '✓ Installed' : 'Installed'}
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
                   <select
                     required
                     value={rechargeForm.eventId}
                     onChange={(e) => setRechargeForm({ ...rechargeForm, eventId: e.target.value })}
-                    className="lg:col-span-2 px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
+                    className="lg:col-span-2 min-h-[42px] px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
                   >
                     {weekEvents.length === 0 ? (
                       <option value="">No active week event</option>
@@ -2021,63 +2089,49 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     )}
                   </select>
                   <input
-                    value={rechargeForm.customerName}
-                    onChange={(e) => setRechargeForm({ ...rechargeForm, customerName: e.target.value })}
-                    placeholder="Customer Name"
-                    className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
-                  />
-                  <input
-                    type="tel"
-                    value={rechargeForm.mobileNumber}
-                    onChange={(e) => setRechargeForm({ ...rechargeForm, mobileNumber: e.target.value })}
-                    placeholder="Mobile Number"
-                    className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs font-mono text-[#111C14] focus:outline-none focus:border-[#166534]"
-                  />
-                  <input
                     type="number"
                     min={0}
                     step={50}
                     value={rechargeForm.rechargeAmount}
-                    onChange={(e) =>
-                      setRechargeForm({ ...rechargeForm, rechargeAmount: Math.max(0, Number(e.target.value)) })
-                    }
+                    onChange={(e) => {
+                      const val = Math.max(0, Number(e.target.value));
+                      setRechargeForm({ ...rechargeForm, rechargeAmount: val, recharged: val > 0 });
+                    }}
                     placeholder="Recharge INR"
-                    className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs font-mono text-[#111C14] focus:outline-none focus:border-[#166534]"
+                    className="min-h-[42px] px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs font-mono text-[#111C14] focus:outline-none focus:border-[#166534]"
                   />
                   <button
                     type="submit"
                     disabled={savingRecharge || weekEvents.length === 0}
-                    className="px-4 py-2 rounded-lg bg-[#166534] text-white text-xs font-semibold hover:bg-[#14532D] disabled:opacity-50 cursor-pointer"
+                    className="min-h-[42px] px-4 py-2 rounded-lg bg-[#166534] text-white text-xs font-semibold hover:bg-[#14532D] disabled:opacity-50 cursor-pointer"
                   >
                     {savingRecharge ? 'Saving...' : 'Log Recharge'}
                   </button>
                 </div>
-                <div className="flex flex-wrap items-center gap-4 text-[11px] text-[#111C14]">
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={rechargeForm.appInstalled}
-                      onChange={(e) => setRechargeForm({ ...rechargeForm, appInstalled: e.target.checked })}
-                      className="rounded border-[#E2EAE3] text-[#166534]"
+                {showQuickRechargeOptional && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+                    <VoiceTextField
+                      value={rechargeForm.customerName}
+                      onValueChange={(val) => setRechargeForm({ ...rechargeForm, customerName: val })}
+                      placeholder="Customer Name (optional)"
+                      className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
                     />
-                    <span>App Installed</span>
-                  </label>
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={rechargeForm.recharged}
-                      onChange={(e) => setRechargeForm({ ...rechargeForm, recharged: e.target.checked })}
-                      className="rounded border-[#E2EAE3] text-[#166534]"
+                    <VoiceTextField
+                      type="tel"
+                      inputMode="tel"
+                      value={rechargeForm.mobileNumber}
+                      onValueChange={(val) => setRechargeForm({ ...rechargeForm, mobileNumber: val })}
+                      placeholder="Mobile Number (optional)"
+                      className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs font-mono text-[#111C14] focus:outline-none focus:border-[#166534]"
                     />
-                    <span>Wallet Recharged</span>
-                  </label>
-                  <input
-                    value={rechargeForm.planType}
-                    onChange={(e) => setRechargeForm({ ...rechargeForm, planType: e.target.value })}
-                    placeholder="Plan (e.g. 30-Day A2 Subscription)"
-                    className="flex-1 min-w-[180px] px-3 py-1.5 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
-                  />
-                </div>
+                    <VoiceTextField
+                      value={rechargeForm.planType}
+                      onValueChange={(val) => setRechargeForm({ ...rechargeForm, planType: val })}
+                      placeholder="Plan (e.g. 30-Day A2 Subscription)"
+                      className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
+                    />
+                  </div>
+                )}
               </form>
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
@@ -2251,19 +2305,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="text-xs font-semibold text-[#111C14]">
-                      Quick Lead Capture (Stall Walk-Ins Without Sale / Feedback)
+                      Quick Lead Capture (&lt;5 seconds)
                     </div>
                     <div className="text-[11px] text-[#6B7F71]">
-                      Capture customer name &amp; mobile number at the stall for follow-up.
+                      Enter phone number &amp; tap Save — name is optional.
                     </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowQuickLeadOptional((v) => !v)}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#166534] cursor-pointer"
+                  >
+                    <span>Optional Product &amp; Notes</span>
+                    {showQuickLeadOptional ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                  </button>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
                   <select
                     required
                     value={leadForm.eventId}
                     onChange={(e) => setLeadForm({ ...leadForm, eventId: e.target.value })}
-                    className="lg:col-span-2 px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
+                    className="lg:col-span-2 min-h-[42px] px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
                   >
                     {weekEvents.length === 0 ? (
                       <option value="">No active week event</option>
@@ -2275,58 +2337,70 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       ))
                     )}
                   </select>
-                  <input
-                    required
-                    value={leadForm.leadName}
-                    onChange={(e) => setLeadForm({ ...leadForm, leadName: e.target.value })}
-                    placeholder="Customer Name *"
-                    className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
-                  />
-                  <input
-                    required
+                  <VoiceTextField
                     type="tel"
+                    inputMode="tel"
                     value={leadForm.mobileNumber}
-                    onChange={(e) => setLeadForm({ ...leadForm, mobileNumber: e.target.value })}
+                    onValueChange={(val) => setLeadForm({ ...leadForm, mobileNumber: val })}
                     placeholder="Phone Number *"
-                    className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs font-mono text-[#111C14] focus:outline-none focus:border-[#166534]"
+                    className="min-h-[42px] px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs font-mono text-[#111C14] focus:outline-none focus:border-[#166534]"
                   />
-                  <select
-                    value={leadForm.leadType}
-                    onChange={(e) => setLeadForm({ ...leadForm, leadType: e.target.value })}
-                    className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
-                  >
-                    <option value="Stall Walk-In Lead">Stall Walk-In Lead</option>
-                    <option value="Consumer Subscription">Consumer Subscription</option>
-                    <option value="Home Trial Request">Home Trial Request</option>
-                    <option value="Society Bulk">Society Bulk</option>
-                    <option value="Retailer Inquiry">Retailer Inquiry</option>
-                  </select>
+                  <VoiceTextField
+                    value={leadForm.leadName}
+                    onValueChange={(val) => setLeadForm({ ...leadForm, leadName: val })}
+                    placeholder="Name (optional)"
+                    className="min-h-[42px] px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
+                  />
                   <button
                     type="submit"
-                    disabled={savingLead || weekEvents.length === 0 || !leadForm.leadName.trim() || !leadForm.mobileNumber.trim()}
-                    className="px-4 py-2 rounded-lg bg-[#166534] text-white text-xs font-semibold hover:bg-[#14532D] disabled:opacity-50 cursor-pointer"
+                    disabled={savingLead || weekEvents.length === 0 || (!leadForm.mobileNumber.trim() && !leadForm.leadName.trim())}
+                    className="min-h-[42px] px-4 py-2 rounded-lg bg-[#166534] text-white text-xs font-semibold hover:bg-[#14532D] disabled:opacity-50 cursor-pointer"
                   >
                     {savingLead ? 'Saving...' : 'Save Lead'}
                   </button>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <select
-                    value={leadForm.interestedProducts}
-                    onChange={(e) => setLeadForm({ ...leadForm, interestedProducts: e.target.value })}
-                    className="px-3 py-1.5 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
-                  >
-                    {SIDS_FARM_PRODUCTS.map((p) => (
-                      <option key={p.name} value={p.name}>Interested: {p.name}</option>
-                    ))}
-                    <option value="Multiple / General Inquiry">Interested: General Inquiry</option>
-                  </select>
-                  <input
-                    value={leadForm.notes}
-                    onChange={(e) => setLeadForm({ ...leadForm, notes: e.target.value })}
-                    placeholder="Notes (optional — callback time, apartment tower, trial preference)"
-                    className="px-3 py-1.5 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
-                  />
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    'Stall Walk-In Lead',
+                    'Consumer Subscription',
+                    'Home Trial Request',
+                    'Society Bulk',
+                    'Retailer Inquiry',
+                  ].map((lt) => (
+                    <button
+                      key={lt}
+                      type="button"
+                      onClick={() => setLeadForm({ ...leadForm, leadType: lt })}
+                      className={`min-h-[34px] px-2.5 py-1 rounded-lg border text-[11px] font-medium cursor-pointer ${
+                        leadForm.leadType === lt
+                          ? 'bg-[#166534] text-white border-[#166534]'
+                          : 'bg-white text-[#111C14] border-[#E2EAE3]'
+                      }`}
+                    >
+                      {lt}
+                    </button>
+                  ))}
                 </div>
+                {showQuickLeadOptional && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                    <select
+                      value={leadForm.interestedProducts}
+                      onChange={(e) => setLeadForm({ ...leadForm, interestedProducts: e.target.value })}
+                      className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
+                    >
+                      {SIDS_FARM_PRODUCTS.map((p) => (
+                        <option key={p.name} value={p.name}>Interested: {p.name}</option>
+                      ))}
+                      <option value="Multiple / General Inquiry">Interested: General Inquiry</option>
+                    </select>
+                    <VoiceTextField
+                      value={leadForm.notes}
+                      onValueChange={(val) => setLeadForm({ ...leadForm, notes: val })}
+                      placeholder="Notes (optional — callback time, tower, trial)"
+                      className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
+                    />
+                  </div>
+                )}
               </form>
 
               {weekLeadsList.length === 0 ? (
@@ -2523,18 +2597,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   onSubmit={handleAddUpcomingSku}
                   className="p-3.5 rounded-xl border border-[#BBF7D0] bg-[#F0FDF4] flex flex-wrap items-center gap-2.5"
                 >
-                  <input
+                  <VoiceTextField
                     required
+                    wrapperClassName="flex-1 min-w-[220px]"
                     value={newSkuName}
-                    onChange={(e) => setNewSkuName(e.target.value)}
+                    onValueChange={setNewSkuName}
                     placeholder="Upcoming Product Name (e.g., A2 Saffron Badam Milk 200ml) *"
-                    className="flex-1 min-w-[220px] px-3 py-2 border border-[#D7E2D8] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
+                    className="px-3 py-2 border border-[#D7E2D8] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
                   />
-                  <input
+                  <VoiceTextField
+                    wrapperClassName="sm:w-52"
                     value={newSkuCategory}
-                    onChange={(e) => setNewSkuCategory(e.target.value)}
+                    onValueChange={setNewSkuCategory}
                     placeholder="Category (e.g., Beverages)"
-                    className="w-44 px-3 py-2 border border-[#D7E2D8] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
+                    className="px-3 py-2 border border-[#D7E2D8] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
                   />
                   <button
                     type="submit"
@@ -2554,20 +2630,28 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="text-xs font-semibold text-[#111C14]">
-                      Log New Product Launch Taste Samples &amp; Review
+                      Quick Launch Tasting &amp; Review (3-Tap Capture)
                     </div>
                     <div className="text-[11px] text-[#6B7F71]">
-                      Record pre-launch taste samples distributed and capture customer taste rating, price reaction, and purchase intent.
+                      Tap stars, intent &amp; price reaction — comment text is optional.
                     </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowQuickLaunchOptional((v) => !v)}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#166534] cursor-pointer"
+                  >
+                    <span>Optional Customer &amp; Batch</span>
+                    {showQuickLaunchOptional ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                  </button>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                   <select
                     required
                     value={launchForm.eventId}
                     onChange={(e) => setLaunchForm({ ...launchForm, eventId: e.target.value })}
-                    className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
+                    className="min-h-[42px] px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
                   >
                     {weekEvents.length === 0 ? (
                       <option value="">No active week event</option>
@@ -2590,7 +2674,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         productCategory: matched?.category || 'Upcoming Launch',
                       });
                     }}
-                    className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
+                    className="min-h-[42px] px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
                   >
                     {launchCatalogProducts.map((p) => (
                       <option key={p.id} value={p.name}>
@@ -2599,40 +2683,37 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     ))}
                     <option value="__CUSTOM__">+ Custom Upcoming Product</option>
                   </select>
-                  {launchForm.selectedProductName === '__CUSTOM__' ? (
-                    <input
-                      required
-                      value={launchForm.customProductName}
-                      onChange={(e) => setLaunchForm({ ...launchForm, customProductName: e.target.value })}
-                      placeholder="Custom Product Name *"
-                      className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
-                    />
-                  ) : (
-                    <input
-                      value={launchForm.batchCode}
-                      onChange={(e) => setLaunchForm({ ...launchForm, batchCode: e.target.value })}
-                      placeholder="Batch / Variant (optional)"
-                      className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
-                    />
-                  )}
-                  <div className="flex items-center gap-2">
-                    <label className="text-[11px] text-[#526658] whitespace-nowrap">Samples:</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={500}
-                      required
-                      value={launchForm.samplesGiven}
-                      onChange={(e) =>
-                        setLaunchForm({ ...launchForm, samplesGiven: Math.max(1, Number(e.target.value)) })
-                      }
-                      className="w-full px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs font-mono text-[#111C14] focus:outline-none focus:border-[#166534]"
-                    />
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] text-[#526658] whitespace-nowrap">Samples:</span>
+                    {[1, 2, 3, 5].map((cnt) => (
+                      <button
+                        key={cnt}
+                        type="button"
+                        onClick={() => setLaunchForm({ ...launchForm, samplesGiven: cnt })}
+                        className={`min-h-[38px] px-2.5 py-1 rounded-lg border font-mono text-xs font-semibold cursor-pointer ${
+                          launchForm.samplesGiven === cnt
+                            ? 'bg-[#166534] text-white border-[#166534]'
+                            : 'bg-white text-[#111C14] border-[#E2EAE3]'
+                        }`}
+                      >
+                        {cnt}
+                      </button>
+                    ))}
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
-                  <div className="flex items-center gap-1 px-2.5 py-1.5 border border-[#E2EAE3] rounded-lg bg-white">
+                {launchForm.selectedProductName === '__CUSTOM__' && (
+                  <VoiceTextField
+                    required
+                    value={launchForm.customProductName}
+                    onValueChange={(val) => setLaunchForm({ ...launchForm, customProductName: val })}
+                    placeholder="Custom Product Name *"
+                    className="min-h-[40px] px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
+                  />
+                )}
+
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-2.5 items-center">
+                  <div className="flex items-center gap-1 min-h-[42px] px-2.5 py-1.5 border border-[#E2EAE3] rounded-lg bg-white">
                     <span className="text-[11px] text-[#526658] mr-1">Taste:</span>
                     {[1, 2, 3, 4, 5].map((star) => (
                       <button
@@ -2646,10 +2727,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           })
                         }
                         aria-label={`Rate ${star} stars`}
-                        className="p-0.5 cursor-pointer"
+                        className="p-1 cursor-pointer"
                       >
                         <Star
-                          className={`w-4 h-4 ${
+                          className={`w-5 h-5 ${
                             star <= launchForm.tasteRating ? 'fill-[#F59E0B] text-[#F59E0B]' : 'text-[#CBD5E1]'
                           }`}
                         />
@@ -2659,60 +2740,110 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       {launchForm.tasteRating}/5
                     </span>
                   </div>
-                  <select
-                    value={launchForm.purchaseIntent}
-                    onChange={(e) =>
-                      setLaunchForm({ ...launchForm, purchaseIntent: e.target.value as LaunchPurchaseIntent })
-                    }
-                    className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
-                  >
-                    <option value="Will Buy">Intent: Will Buy</option>
-                    <option value="Maybe">Intent: Maybe</option>
-                    <option value="Not Interested">Intent: Not Interested</option>
-                  </select>
-                  <select
-                    value={launchForm.priceFeedback}
-                    onChange={(e) =>
-                      setLaunchForm({ ...launchForm, priceFeedback: e.target.value as LaunchPriceFeedback })
-                    }
-                    className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
-                  >
-                    <option value="Value Deal">Price: Value Deal</option>
-                    <option value="Worth It">Price: Worth It</option>
-                    <option value="Slightly Expensive">Price: Slightly Expensive</option>
-                  </select>
-                  <input
-                    value={launchForm.customerName}
-                    onChange={(e) => setLaunchForm({ ...launchForm, customerName: e.target.value })}
-                    placeholder="Customer Name (optional)"
-                    className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
-                  />
-                  <input
-                    type="tel"
-                    value={launchForm.mobileNumber}
-                    onChange={(e) => setLaunchForm({ ...launchForm, mobileNumber: e.target.value })}
-                    placeholder="Mobile (optional)"
-                    className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs font-mono text-[#111C14] focus:outline-none focus:border-[#166534]"
-                  />
+                  <div className="grid grid-cols-3 gap-1">
+                    {(['Will Buy', 'Maybe', 'Not Interested'] as LaunchPurchaseIntent[]).map((intent) => (
+                      <button
+                        key={intent}
+                        type="button"
+                        onClick={() => setLaunchForm({ ...launchForm, purchaseIntent: intent })}
+                        className={`min-h-[40px] px-2 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                          launchForm.purchaseIntent === intent
+                            ? 'bg-[#166534] text-white border-[#166534]'
+                            : 'bg-white text-[#111C14] border-[#E2EAE3]'
+                        }`}
+                      >
+                        {intent}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(['Value Deal', 'Worth It', 'Slightly Expensive'] as LaunchPriceFeedback[]).map((pf) => (
+                      <button
+                        key={pf}
+                        type="button"
+                        onClick={() => setLaunchForm({ ...launchForm, priceFeedback: pf })}
+                        className={`min-h-[40px] px-2 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                          launchForm.priceFeedback === pf
+                            ? 'bg-[#166534] text-white border-[#166534]'
+                            : 'bg-white text-[#111C14] border-[#E2EAE3]'
+                        }`}
+                      >
+                        {pf === 'Slightly Expensive' ? 'Expensive' : pf}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {showQuickLaunchOptional && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <VoiceTextField
+                      value={launchForm.batchCode}
+                      onValueChange={(val) => setLaunchForm({ ...launchForm, batchCode: val })}
+                      placeholder="Batch / Variant (optional)"
+                      className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
+                    />
+                    <VoiceTextField
+                      value={launchForm.customerName}
+                      onValueChange={(val) => setLaunchForm({ ...launchForm, customerName: val })}
+                      placeholder="Customer Name (optional)"
+                      className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
+                    />
+                    <VoiceTextField
+                      type="tel"
+                      inputMode="tel"
+                      value={launchForm.mobileNumber}
+                      onValueChange={(val) => setLaunchForm({ ...launchForm, mobileNumber: val })}
+                      placeholder="Mobile (optional)"
+                      className="px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs font-mono text-[#111C14] focus:outline-none focus:border-[#166534]"
+                    />
+                  </div>
+                )}
+
+                <div className="flex flex-wrap gap-1.5">
+                  {['Rich & creamy taste', 'Great natural flavor', 'Good sweetness', 'Kids loved it', 'Will buy regularly'].map((tag) => {
+                    const active = launchForm.reviewText.includes(tag);
+                    return (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() =>
+                          setLaunchForm((p) => ({
+                            ...p,
+                            reviewText: active
+                              ? p.reviewText.replace(tag, '').replace(/^[,\s]+|[,\s]+$/g, '').trim()
+                              : p.reviewText.trim()
+                              ? `${p.reviewText.trim()}, ${tag}`
+                              : tag,
+                          }))
+                        }
+                        className={`min-h-[34px] px-2.5 py-1 rounded-lg border text-[11px] font-medium cursor-pointer ${
+                          active
+                            ? 'bg-[#166534] text-white border-[#166534]'
+                            : 'bg-white text-[#111C14] border-[#E2EAE3]'
+                        }`}
+                      >
+                        {tag}
+                      </button>
+                    );
+                  })}
                 </div>
 
                 <div className="flex flex-col sm:flex-row gap-2.5">
-                  <input
-                    required
+                  <VoiceTextField
+                    wrapperClassName="flex-1"
                     value={launchForm.reviewText}
-                    onChange={(e) => setLaunchForm({ ...launchForm, reviewText: e.target.value })}
-                    placeholder="Customer tasting review — flavor, sweetness, aroma, price willingness, suggestions *"
-                    className="flex-1 px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
+                    onValueChange={(val) => setLaunchForm({ ...launchForm, reviewText: val })}
+                    placeholder="Optional note (auto-saved from stars & intent if left blank)"
+                    className="min-h-[42px] px-3 py-2 border border-[#E2EAE3] rounded-lg bg-white text-xs text-[#111C14] focus:outline-none focus:border-[#166534]"
                   />
                   <button
                     type="submit"
                     disabled={
                       savingLaunchReview ||
                       weekEvents.length === 0 ||
-                      !launchForm.reviewText.trim() ||
                       (launchForm.selectedProductName === '__CUSTOM__' && !launchForm.customProductName.trim())
                     }
-                    className="px-4 py-2 rounded-lg bg-[#166534] text-white text-xs font-semibold hover:bg-[#14532D] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                    className="min-h-[42px] px-4 py-2 rounded-lg bg-[#166534] text-white text-xs font-semibold hover:bg-[#14532D] disabled:opacity-50 cursor-pointer whitespace-nowrap"
                   >
                     {savingLaunchReview ? 'Saving...' : 'Save Tasting & Review'}
                   </button>
@@ -2790,6 +2921,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     ))}
                 </div>
               )}
+            </div>
+          )}
+
+          {activeKpiTab === 'hyderabad-events' && (
+            <div className="p-4 sm:p-5">
+              <HyderabadEventsRadarView
+                currentUser={currentUser}
+                onNavigate={onNavigate}
+                variant="full"
+              />
             </div>
           )}
         </div>

@@ -36,6 +36,10 @@ import {
   EventTargetConfig,
   FarmVisitCouponItem,
   FeedbackItem,
+  HyderabadBtlFlagStatus,
+  HyderabadEventCategory,
+  HyderabadEventsFeedSnapshot,
+  HyderabadUpcomingEventItem,
   KprMetricKey,
   LaunchCatalogConfig,
   LaunchPriceFeedback,
@@ -315,14 +319,6 @@ export async function syncCurrentUser(): Promise<{
     const snap = await getDoc(userRef);
 
     if (!snap.exists()) {
-      if (!bootstrap && !policyData) {
-        cachedUserIsFullTimer = false;
-        cachedUserIsActive = false;
-        throw new Error(
-          `Access not granted yet for ${email}. Ask a Marketing Executive or Leadership Team member to add your Google email in Team & Executive Access first.`
-        );
-      }
-
       const assignedRole: UserRole = bootstrap
         ? 'Leadership Team'
         : policyData?.roleName || 'Team Member';
@@ -2702,7 +2698,8 @@ export async function createEventFs(
 }
 
 export async function getEventBundleFs(eventId: string, currentUser: DbUser) {
-  requireCurrentUser();
+  const u = requireCurrentUser();
+  const fullTimer = isUserFullTimerOrLeader(currentUser);
   if (!eventId || !/^[a-zA-Z0-9_\-]+$/.test(eventId)) {
     return null;
   }
@@ -2815,6 +2812,7 @@ export async function getEventBundleFs(eventId: string, currentUser: DbUser) {
           updatedAt: toIso(data.updatedAt),
         } as EventAttendanceItem;
       })
+      .filter((a) => fullTimer || matchesUserIdentityForAttendance(a, currentUser, u.displayName))
       .sort((a, b) => {
         const dDiff = (dayOrder[a.eventDay] || 9) - (dayOrder[b.eventDay] || 9);
         return dDiff !== 0 ? dDiff : a.memberName.localeCompare(b.memberName);
@@ -3246,6 +3244,9 @@ export async function addEventTeamMemberFs(
   memberEmail?: string | null
 ) {
   const u = requireCurrentUser();
+  if (!isUserFullTimerOrLeader(currentUser)) {
+    throw new Error('Only Marketing Executives and Leadership Team can add members to an event roster.');
+  }
   const id = makeId('tm');
   const authorizedUids = await getTeamAuthorizedUids(u.uid);
   const cleanName = trunc(memberName, 120);
@@ -3289,6 +3290,15 @@ export async function addEventTeamMemberFs(
   }
 }
 
+export interface AttendanceGeoInput {
+  lat: number;
+  lng: number;
+  accuracyM?: number | null;
+  locationLabel?: string | null;
+  address?: string | null;
+  capturedAt?: string | null;
+}
+
 export async function saveAttendanceFs(
   event: BtlEvent,
   currentUser: DbUser,
@@ -3301,15 +3311,51 @@ export async function saveAttendanceFs(
     status: 'Present' | 'Late' | 'Absent' | 'Pending';
     checkInTime: string;
     checkOutTime?: string | null;
+    checkInGeo?: AttendanceGeoInput | null;
+    checkOutGeo?: AttendanceGeoInput | null;
     notes?: string | null;
   }
 ): Promise<EventAttendanceItem> {
   const u = requireCurrentUser();
+  if (
+    !isUserFullTimerOrLeader(currentUser) &&
+    !matchesUserIdentityForAttendance({ memberName: entry.memberName }, currentUser, u.displayName)
+  ) {
+    throw new Error('Interns can only mark or update their own attendance.');
+  }
   const authorizedUids = await getTeamAuthorizedUids(u.uid);
+
+  const buildGeoFields = (prefix: 'checkIn' | 'checkOut', geo: AttendanceGeoInput | null | undefined) => {
+    if (!geo || !Number.isFinite(geo.lat) || !Number.isFinite(geo.lng)) return {};
+    const lat = Number(geo.lat.toFixed(6));
+    const lng = Number(geo.lng.toFixed(6));
+    const acc = geo.accuracyM !== undefined && geo.accuracyM !== null && Number.isFinite(geo.accuracyM)
+      ? Math.round(geo.accuracyM)
+      : null;
+    const label = geo.locationLabel?.trim() ? trunc(geo.locationLabel.trim(), 160) : `GPS ${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+    if (prefix === 'checkIn') {
+      return {
+        checkInLat: lat,
+        checkInLng: lng,
+        checkInAccuracyM: acc,
+        checkInLocationLabel: label,
+        checkInAddress: geo.address?.trim() ? trunc(geo.address.trim(), 280) : null,
+        checkInCapturedAt: geo.capturedAt ? trunc(geo.capturedAt, 40) : new Date().toISOString(),
+      };
+    }
+    return {
+      checkOutLat: lat,
+      checkOutLng: lng,
+      checkOutAccuracyM: acc,
+      checkOutLocationLabel: label,
+    };
+  };
 
   if (entry.attendanceId) {
     const attRef = doc(db, 'events', event.id, 'attendance', entry.attendanceId);
-    const updatePayload = {
+    const inGeoFields = buildGeoFields('checkIn', entry.checkInGeo);
+    const outGeoFields = buildGeoFields('checkOut', entry.checkOutGeo);
+    const updatePayload: Record<string, any> = {
       status: entry.status,
       checkInTime: trunc(entry.checkInTime || '', 16),
       checkOutTime: entry.checkOutTime?.trim() ? trunc(entry.checkOutTime, 16) : null,
@@ -3317,6 +3363,8 @@ export async function saveAttendanceFs(
       recordedBy: u.uid,
       recordedByName: trunc(currentUser.name, 120),
       updatedAt: serverTimestamp(),
+      ...inGeoFields,
+      ...outGeoFields,
     };
     try {
       await updateDoc(attRef, updatePayload);
@@ -3326,6 +3374,8 @@ export async function saveAttendanceFs(
         memberName: entry.memberName,
         status: entry.status,
         checkInTime: updatePayload.checkInTime,
+        checkInLocationLabel: (inGeoFields as any).checkInLocationLabel || null,
+        checkOutLocationLabel: (outGeoFields as any).checkOutLocationLabel || null,
       });
       return {
         id: entry.attendanceId,
@@ -3337,6 +3387,8 @@ export async function saveAttendanceFs(
         status: entry.status,
         checkInTime: updatePayload.checkInTime,
         checkOutTime: updatePayload.checkOutTime,
+        ...inGeoFields,
+        ...outGeoFields,
         notes: updatePayload.notes,
         recordedBy: u.uid,
         recordedByName: trunc(currentUser.name, 120),
@@ -3349,6 +3401,8 @@ export async function saveAttendanceFs(
   }
 
   const id = makeId('att');
+  const inGeoFields = buildGeoFields('checkIn', entry.checkInGeo);
+  const outGeoFields = buildGeoFields('checkOut', entry.checkOutGeo);
   const createPayload = {
     eventId: event.id,
     eventDay: entry.eventDay,
@@ -3358,6 +3412,18 @@ export async function saveAttendanceFs(
     status: entry.status,
     checkInTime: trunc(entry.checkInTime || '', 16),
     checkOutTime: entry.checkOutTime?.trim() ? trunc(entry.checkOutTime, 16) : null,
+    checkInLat: null,
+    checkInLng: null,
+    checkInAccuracyM: null,
+    checkInLocationLabel: null,
+    checkInAddress: null,
+    checkInCapturedAt: null,
+    checkOutLat: null,
+    checkOutLng: null,
+    checkOutAccuracyM: null,
+    checkOutLocationLabel: null,
+    ...inGeoFields,
+    ...outGeoFields,
     notes: entry.notes?.trim() ? trunc(entry.notes, 400) : null,
     recordedBy: u.uid,
     recordedByName: trunc(currentUser.name, 120),
@@ -3376,6 +3442,7 @@ export async function saveAttendanceFs(
       memberName: createPayload.memberName,
       status: entry.status,
       checkInTime: createPayload.checkInTime,
+      checkInLocationLabel: createPayload.checkInLocationLabel,
     });
     return {
       ...(createPayload as any),
@@ -4422,17 +4489,42 @@ export async function createSaleFs(currentUser: DbUser, b: any) {
   const authorizedUids = await getTeamAuthorizedUids(u.uid);
   const units = Math.max(0, Number(b.unitsSold || 0));
   const price = Math.max(0, Number(b.unitPrice || 0));
+  const discount = Math.max(0, Math.min(100, Number(b.discountPercent || 0)));
+
+  const itemsList = Array.isArray(b.items) && b.items.length > 0
+    ? b.items.map((it: any) => {
+        const itUnits = Math.max(0, Number(it.unitsSold || 0));
+        const itPrice = Math.max(0, Number(it.unitPrice || 0));
+        const itDisc = Math.max(0, Math.min(100, Number(it.discountPercent || 0)));
+        const itRev = b.recordType === 'sampling' ? 0 : itUnits * itPrice * (1 - itDisc / 100);
+        return {
+          productName: trunc(it.productName, 160),
+          productCategory: trunc(it.productCategory || 'Dairy', 80),
+          unitsSold: itUnits,
+          unitPrice: itPrice,
+          discountPercent: itDisc,
+          totalRevenue: itRev,
+        };
+      })
+    : [];
+
+  const totalRevenue = itemsList.length > 0
+    ? itemsList.reduce((sum: number, item: any) => sum + item.totalRevenue, 0)
+    : (b.recordType === 'sampling' ? 0 : units * price * (1 - discount / 100));
+
   try {
     await setDoc(doc(db, 'sales_records', id), {
       eventId: b.eventId,
       customerName: b.customerName?.trim() ? trunc(b.customerName, 120) : null,
-      productName: trunc(b.productName, 160),
-      productCategory: trunc(b.productCategory || 'Milk', 80),
+      productName: itemsList.length > 0 ? trunc(itemsList.map((i: any) => i.productName).join(', '), 160) : trunc(b.productName, 160),
+      productCategory: itemsList.length > 0 ? trunc(itemsList[0].productCategory, 80) : trunc(b.productCategory || 'Milk', 80),
       recordType: b.recordType,
-      unitsSold: units,
+      unitsSold: itemsList.length > 0 ? itemsList.reduce((s: number, i: any) => s + i.unitsSold, 0) : units,
       unitPrice: price,
-      totalRevenue: b.recordType === 'sampling' ? 0 : units * price,
-      purchasersCount: Math.max(0, Number(b.purchasersCount || 0)),
+      discountPercent: discount,
+      totalRevenue,
+      items: itemsList.length > 0 ? itemsList : null,
+      purchasersCount: Math.max(0, Number(b.purchasersCount || 1)),
       retailerOrders: Math.max(0, Number(b.retailerOrders || 0)),
       salesDate: trunc(b.salesDate || getTodayIsoLocal(), 20),
       salesLocation: trunc(b.salesLocation || '', 160),
@@ -4783,6 +4875,7 @@ export async function createAppRechargeFs(
     recharged: boolean;
     rechargeAmount: number;
     planType?: string;
+    couponCodeGiven?: string;
     rechargeDate?: string;
     notes?: string;
   }
@@ -4808,6 +4901,7 @@ export async function createAppRechargeFs(
       recharged: Boolean(b.recharged || amount > 0),
       rechargeAmount: amount,
       planType: b.planType?.trim() ? trunc(b.planType, 80) : null,
+      couponCodeGiven: b.couponCodeGiven?.trim() ? trunc(b.couponCodeGiven, 40) : null,
       rechargeDate,
       notes: b.notes?.trim() ? trunc(b.notes, 400) : null,
       recordedBy: u.uid,
@@ -7244,11 +7338,11 @@ export interface AttendanceOverviewDataset {
   isFullTimer: boolean;
 }
 
-const matchesUserIdentityForAttendance = (
+function matchesUserIdentityForAttendance(
   att: Partial<EventAttendanceItem>,
   user: DbUser,
   authDisplayName?: string | null
-): boolean => {
+): boolean {
   const memberLower = String(att.memberName || '').trim().toLowerCase();
   if (!memberLower) {
     return att.recordedBy === user.uid;
@@ -7268,7 +7362,7 @@ const matchesUserIdentityForAttendance = (
     }
   }
   return false;
-};
+}
 
 const isEventAssignedToMember = (ev: BtlEvent, user: DbUser, authDisplayName?: string | null): boolean => {
   const email = String(user.email || '').trim().toLowerCase();
@@ -7343,6 +7437,16 @@ export async function listAttendanceOverviewFs(currentUser: DbUser): Promise<Att
         status: raw.status || 'Pending',
         checkInTime: String(raw.checkInTime || ''),
         checkOutTime: raw.checkOutTime || null,
+        checkInLat: typeof raw.checkInLat === 'number' ? raw.checkInLat : null,
+        checkInLng: typeof raw.checkInLng === 'number' ? raw.checkInLng : null,
+        checkInAccuracyM: typeof raw.checkInAccuracyM === 'number' ? raw.checkInAccuracyM : null,
+        checkInLocationLabel: raw.checkInLocationLabel || null,
+        checkInAddress: raw.checkInAddress || null,
+        checkInCapturedAt: raw.checkInCapturedAt || null,
+        checkOutLat: typeof raw.checkOutLat === 'number' ? raw.checkOutLat : null,
+        checkOutLng: typeof raw.checkOutLng === 'number' ? raw.checkOutLng : null,
+        checkOutAccuracyM: typeof raw.checkOutAccuracyM === 'number' ? raw.checkOutAccuracyM : null,
+        checkOutLocationLabel: raw.checkOutLocationLabel || null,
         notes: raw.notes || null,
         recordedBy: String(raw.recordedBy || ''),
         recordedByName: String(raw.recordedByName || ''),
@@ -8744,6 +8848,251 @@ export async function saveMarketRadarScanFs(
 
   return snapshot;
 }
+
+const HYDERABAD_EVENTS_DOC_ID = 'hyderabad_upcoming_events';
+
+export interface IncomingHyderabadEventsScanPayload {
+  modelVersion?: string;
+  scannedAt: string;
+  citySummary: string;
+  rssHeadlineCount?: number;
+  searchQueries?: string[];
+  webSources: MarketRadarWebSource[];
+  events: HyderabadUpcomingEventItem[];
+}
+
+function createEmptyHyderabadEventsSnapshot(): HyderabadEventsFeedSnapshot {
+  return {
+    lastScannedAt: null,
+    lastScannedBy: null,
+    modelVersion: undefined,
+    citySummary: '',
+    scanCount: 0,
+    rssHeadlineCount: 0,
+    searchQueries: [],
+    webSources: [],
+    events: [],
+  };
+}
+
+function normalizeHydSnapshotDoc(d: Record<string, any>): HyderabadEventsFeedSnapshot {
+  return {
+    lastScannedAt: d.lastScannedAt ? String(d.lastScannedAt) : null,
+    lastScannedBy: d.lastScannedBy ? String(d.lastScannedBy) : null,
+    modelVersion: d.modelVersion ? String(d.modelVersion) : undefined,
+    citySummary: String(d.citySummary || ''),
+    scanCount: Number(d.scanCount || 0),
+    rssHeadlineCount: Number(d.rssHeadlineCount || 0),
+    searchQueries: Array.isArray(d.searchQueries)
+      ? d.searchQueries.map((q: unknown) => trunc(q, 140)).filter(Boolean).slice(0, 12)
+      : [],
+    webSources: Array.isArray(d.webSources) ? d.webSources : [],
+    events: Array.isArray(d.events) ? d.events : [],
+  };
+}
+
+export async function getHyderabadEventsFeedFs(): Promise<HyderabadEventsFeedSnapshot> {
+  requireCurrentUser();
+  const ref = doc(db, MARKET_RADAR_DOC_PATH, HYDERABAD_EVENTS_DOC_ID);
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      return createEmptyHyderabadEventsSnapshot();
+    }
+    return normalizeHydSnapshotDoc(snap.data() as Record<string, any>);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `${MARKET_RADAR_DOC_PATH}/${HYDERABAD_EVENTS_DOC_ID}`);
+    return createEmptyHyderabadEventsSnapshot();
+  }
+}
+
+export function subscribeHyderabadEventsFeedFs(
+  onUpdate: (snapshot: HyderabadEventsFeedSnapshot) => void,
+  onError?: (err: Error) => void
+): () => void {
+  if (!auth.currentUser) {
+    return () => {};
+  }
+  const ref = doc(db, MARKET_RADAR_DOC_PATH, HYDERABAD_EVENTS_DOC_ID);
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) {
+        onUpdate(createEmptyHyderabadEventsSnapshot());
+        return;
+      }
+      onUpdate(normalizeHydSnapshotDoc(snap.data() as Record<string, any>));
+    },
+    (err) => {
+      if (onError) onError(err);
+    }
+  );
+}
+
+export async function saveHyderabadEventsScanFs(
+  currentUser: DbUser,
+  incoming: IncomingHyderabadEventsScanPayload
+): Promise<HyderabadEventsFeedSnapshot> {
+  requireCurrentUser();
+  const existing = await getHyderabadEventsFeedFs();
+  const nowIso = incoming.scannedAt || new Date().toISOString();
+
+  const existingById = new Map<string, HyderabadUpcomingEventItem>();
+  for (const ev of existing.events) {
+    if (ev && ev.id) {
+      existingById.set(ev.id, { ...ev, isNew: false });
+    }
+  }
+
+  let newDiscoveriesCount = 0;
+  for (const rawEv of incoming.events || []) {
+    if (!rawEv || !rawEv.id) continue;
+    const prev = existingById.get(rawEv.id);
+    if (prev) {
+      existingById.set(rawEv.id, {
+        ...prev,
+        ...rawEv,
+        title: trunc(rawEv.title, 200),
+        venue: trunc(rawEv.venue, 140),
+        area: trunc(rawEv.area, 80),
+        organizer: trunc(rawEv.organizer, 120),
+        expectedFootfall: trunc(rawEv.expectedFootfall, 80),
+        entryType: trunc(rawEv.entryType, 60),
+        audienceFit: trunc(rawEv.audienceFit, 120),
+        btlPitchIdea: trunc(rawEv.btlPitchIdea, 280),
+        summary: trunc(rawEv.summary, 500),
+        sourceTitle: trunc(rawEv.sourceTitle, 100),
+        sourceUrl: trunc(rawEv.sourceUrl, 600),
+        // Preserve team shortlisting & scouting status across live scans
+        btlStatus: prev.btlStatus || 'New',
+        btlNotes: prev.btlNotes || '',
+        flaggedByUid: prev.flaggedByUid,
+        flaggedByName: prev.flaggedByName,
+        flaggedByRole: prev.flaggedByRole,
+        firstSeenAt: prev.firstSeenAt || nowIso,
+        lastSeenAt: nowIso,
+        isNew: false,
+      });
+    } else {
+      newDiscoveriesCount += 1;
+      existingById.set(rawEv.id, {
+        ...rawEv,
+        title: trunc(rawEv.title, 200),
+        venue: trunc(rawEv.venue, 140),
+        area: trunc(rawEv.area, 80),
+        organizer: trunc(rawEv.organizer, 120),
+        expectedFootfall: trunc(rawEv.expectedFootfall, 80),
+        entryType: trunc(rawEv.entryType, 60),
+        audienceFit: trunc(rawEv.audienceFit, 120),
+        btlPitchIdea: trunc(rawEv.btlPitchIdea, 280),
+        summary: trunc(rawEv.summary, 500),
+        sourceTitle: trunc(rawEv.sourceTitle, 100),
+        sourceUrl: trunc(rawEv.sourceUrl, 600),
+        btlStatus: 'New',
+        btlNotes: '',
+        firstSeenAt: rawEv.firstSeenAt || nowIso,
+        lastSeenAt: nowIso,
+        isNew: true,
+      });
+    }
+  }
+
+  const mergedEvents = Array.from(existingById.values())
+    .sort((a, b) => {
+      const aActive = a.btlStatus && a.btlStatus !== 'New' && a.btlStatus !== 'Skipped' ? 1 : 0;
+      const bActive = b.btlStatus && b.btlStatus !== 'New' && b.btlStatus !== 'Skipped' ? 1 : 0;
+      if (aActive !== bActive) return bActive - aActive;
+      const aDate = a.sortDateIso ? Date.parse(a.sortDateIso) : Number.MAX_SAFE_INTEGER;
+      const bDate = b.sortDateIso ? Date.parse(b.sortDateIso) : Number.MAX_SAFE_INTEGER;
+      if (aDate !== bDate) return aDate - bDate;
+      const aLast = Date.parse(a.lastSeenAt || a.firstSeenAt || '') || 0;
+      const bLast = Date.parse(b.lastSeenAt || b.firstSeenAt || '') || 0;
+      return bLast - aLast;
+    })
+    .slice(0, 60);
+
+  const compactSources: MarketRadarWebSource[] = (incoming.webSources || []).slice(0, 22).map((w) => ({
+    title: trunc(w.title, 140),
+    url: trunc(w.url, 500),
+    domain: trunc(w.domain, 100),
+  }));
+
+  const snapshot: HyderabadEventsFeedSnapshot = {
+    lastScannedAt: nowIso,
+    lastScannedBy: trunc(currentUser.name || currentUser.email, 120),
+    modelVersion: incoming.modelVersion ? trunc(incoming.modelVersion, 80) : undefined,
+    citySummary: trunc(incoming.citySummary, 2000),
+    scanCount: Number(existing.scanCount || 0) + 1,
+    rssHeadlineCount: Number(incoming.rssHeadlineCount || 0),
+    searchQueries: (incoming.searchQueries || []).map((q) => trunc(q, 140)).filter(Boolean).slice(0, 12),
+    webSources: compactSources,
+    events: mergedEvents,
+  };
+
+  const ref = doc(db, MARKET_RADAR_DOC_PATH, HYDERABAD_EVENTS_DOC_ID);
+  try {
+    await setDoc(ref, {
+      ...snapshot,
+      newDiscoveriesCount,
+      updatedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `${MARKET_RADAR_DOC_PATH}/${HYDERABAD_EVENTS_DOC_ID}`);
+  }
+
+  return snapshot;
+}
+
+export async function updateHyderabadEventBtlStatusFs(
+  currentUser: DbUser,
+  eventId: string,
+  btlStatus: HyderabadBtlFlagStatus,
+  btlNotes?: string
+): Promise<HyderabadEventsFeedSnapshot> {
+  requireCurrentUser();
+  const existing = await getHyderabadEventsFeedFs();
+  const roleLabel =
+    currentUser.roleName === 'Leadership Team'
+      ? 'Leadership'
+      : currentUser.memberTier === 'Intern'
+      ? 'Intern'
+      : 'Executive';
+
+  const updatedEvents = existing.events.map((ev) => {
+    if (ev.id !== eventId) return ev;
+    return {
+      ...ev,
+      btlStatus,
+      btlNotes: btlNotes !== undefined ? trunc(btlNotes, 280) : ev.btlNotes || '',
+      flaggedByUid: currentUser.uid,
+      flaggedByName: trunc(currentUser.name || currentUser.email, 100),
+      flaggedByRole: roleLabel,
+      lastSeenAt: new Date().toISOString(),
+    };
+  });
+
+  const snapshot: HyderabadEventsFeedSnapshot = {
+    ...existing,
+    events: updatedEvents,
+  };
+
+  const ref = doc(db, MARKET_RADAR_DOC_PATH, HYDERABAD_EVENTS_DOC_ID);
+  try {
+    await setDoc(
+      ref,
+      {
+        ...snapshot,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `${MARKET_RADAR_DOC_PATH}/${HYDERABAD_EVENTS_DOC_ID}`);
+  }
+
+  return snapshot;
+}
+
 
 
 

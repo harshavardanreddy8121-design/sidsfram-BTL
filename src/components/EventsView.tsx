@@ -16,9 +16,12 @@ import {
   FileSpreadsheet,
   FileText,
   IndianRupee,
+  Loader2,
+  LocateFixed,
   Mail,
   MapPin,
   MessageSquare,
+  Navigation,
   Phone,
   Plus,
   Receipt,
@@ -64,10 +67,17 @@ import {
   updateEventStatusOrDetailsFs,
 } from '../lib/firestoreStore';
 import { getTodayIsoLocal } from '../lib/weekUtils';
+import {
+  captureAttendanceGeoTag,
+  formatGeoDisplayAddress,
+  formatMapsPinUrl,
+  formatShortCoords,
+} from '../lib/geoTag';
 import { SIDS_FARM_PRODUCTS } from '../data/sidsFarmCatalog';
 import { BtlEvent, DbUser, EventAttendanceItem, NavPage, UserRole } from '../types';
 import { DriveMediaImg } from './DriveMediaImg';
 import { TravelAllowanceLedger, TravelEventLauncherPanel } from './TravelRideTracker';
+import { VoiceMicButton, VoiceTextField } from './VoiceInputTools';
 
 const EVENT_CATEGORIES = [
   'Community Activation',
@@ -123,13 +133,8 @@ function addDaysIso(isoDate: string, days: number): string {
   return utc.toISOString().slice(0, 10);
 }
 
-function getDefaultWeekendFridayIso(): string {
-  const now = new Date();
-  const dow = now.getDay();
-  const diffToFriday = dow === 0 ? -2 : dow === 6 ? -1 : 5 - dow;
-  const target = new Date(now);
-  target.setDate(now.getDate() + diffToFriday);
-  return formatLocalIsoDate(target);
+function getDefaultEventDateIso(): string {
+  return formatLocalIsoDate(new Date());
 }
 
 function getDefaultPlanningDay(): PlanningDay {
@@ -275,26 +280,35 @@ export const EventsListView: React.FC<{
     <div className="space-y-5">
       <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-3.5 sm:p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
         <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 flex-1 min-w-0">
-          <div className="relative w-full sm:flex-1 sm:min-w-[240px] sm:max-w-md">
-            <Search className="w-4 h-4 text-[#617869] dark:text-[#7C9887] absolute left-3 top-3 sm:top-2.5 pointer-events-none" />
-            <input
-              type="text"
+          <div className="flex items-center gap-1.5 w-full sm:flex-1 sm:min-w-[260px] sm:max-w-md">
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-4 h-4 text-[#617869] dark:text-[#7C9887] absolute left-3 top-3 sm:top-2.5 pointer-events-none" />
+              <input
+                type="text"
+                data-has-voice="true"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search by location, date, marketing executive, or event..."
+                aria-label="Search events by location, date, or marketing executive"
+                className="w-full min-h-[40px] pl-9 pr-8 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl text-xs bg-[#FAFDFB] dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:bg-white dark:focus:bg-[#15261D] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  aria-label="Clear search"
+                  className="absolute right-2 top-1.5 min-h-[28px] min-w-[28px] flex items-center justify-center text-[#617869] dark:text-[#7C9887] hover:text-[#0C1C12] dark:hover:text-[#ECFDF4] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            <VoiceMicButton
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search by location, date, marketing executive, or event..."
-              aria-label="Search events by location, date, or marketing executive"
-              className="w-full min-h-[40px] pl-9 pr-8 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl text-xs bg-[#FAFDFB] dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:bg-white dark:focus:bg-[#15261D] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
+              onValueChange={setSearch}
+              mode="search"
+              ariaLabel="Voice search events"
             />
-            {search && (
-              <button
-                type="button"
-                onClick={() => setSearch('')}
-                aria-label="Clear search"
-                className="absolute right-2 top-1.5 min-h-[28px] min-w-[28px] flex items-center justify-center text-[#617869] dark:text-[#7C9887] hover:text-[#0C1C12] dark:hover:text-[#ECFDF4] cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
           </div>
 
           <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
@@ -609,7 +623,7 @@ export const CreateEventView: React.FC<{
   onCreated: (eventId: string) => void;
   onCancel: () => void;
 }> = ({ currentUser, defaultLeaderName, onCreated, onCancel }) => {
-  const defaultFriday = useMemo(() => getDefaultWeekendFridayIso(), []);
+  const defaultEventDate = useMemo(() => getDefaultEventDateIso(), []);
   const todayIso = useMemo(() => formatLocalIsoDate(new Date()), []);
 
   const [form, setForm] = useState({
@@ -619,8 +633,8 @@ export const CreateEventView: React.FC<{
     category: 'Community Activation',
     planningDay: getDefaultPlanningDay() as PlanningDay,
     plannedDate: todayIso,
-    eventDate: defaultFriday,
-    endDate: addDaysIso(defaultFriday, 2),
+    eventDate: defaultEventDate,
+    endDate: addDaysIso(defaultEventDate, 2),
     startTime: '06:30',
     endTime: '10:30',
     venueName: '',
@@ -696,7 +710,7 @@ export const CreateEventView: React.FC<{
 
   const weekendDates = useMemo(() => getWeekendDatesMap(form.eventDate), [form.eventDate]);
 
-  const handleFridayDateChange = (newStart: string) => {
+  const handleStartDateChange = (newStart: string) => {
     setForm((prev) => ({
       ...prev,
       eventDate: newStart,
@@ -848,43 +862,43 @@ export const CreateEventView: React.FC<{
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
         <div>
           <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1.5">Event Name *</label>
-          <input
+          <VoiceTextField
             required
             value={form.name}
-            onChange={(e) => setForm({ ...form, name: e.target.value })}
+            onValueChange={(val) => setForm({ ...form, name: val })}
             placeholder="e.g., My Home Avatar Weekend Activation"
-            className="w-full min-h-[40px] px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
+            className="min-h-[40px] px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
           />
         </div>
         <div>
           <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1.5">Event Location *</label>
-          <input
+          <VoiceTextField
             required
             value={form.location}
-            onChange={(e) => setForm({ ...form, location: e.target.value })}
+            onValueChange={(val) => setForm({ ...form, location: val })}
             placeholder="e.g., Puppalaguda, Hyderabad"
-            className="w-full min-h-[40px] px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
+            className="min-h-[40px] px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
           />
         </div>
         <div>
           <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1.5">FM Number (Facility Manager) *</label>
-          <input
+          <VoiceTextField
             required
             value={form.fmNumber}
-            onChange={(e) => setForm({ ...form, fmNumber: e.target.value })}
+            onValueChange={(val) => setForm({ ...form, fmNumber: val })}
             placeholder="e.g., FM-1042 or Facility Manager number"
-            className="w-full min-h-[40px] px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] font-mono focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
+            className="min-h-[40px] px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] font-mono focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
           />
         </div>
         <div>
           <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1.5">POC (Event Point of Contact) *</label>
-          <input
+          <VoiceTextField
             required
             list="poc-roster-options"
             value={form.teamLeaderName}
-            onChange={(e) => setForm({ ...form, teamLeaderName: e.target.value })}
+            onValueChange={(val) => setForm({ ...form, teamLeaderName: val })}
             placeholder="Name of the team lead managing this event"
-            className="w-full min-h-[40px] px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
+            className="min-h-[40px] px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
           />
           <datalist id="poc-roster-options">
             {fullTimerPocNames.map((n) => (
@@ -1063,17 +1077,27 @@ export const CreateEventView: React.FC<{
             />
           </div>
           <div>
-            <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1.5">Friday Start *</label>
+            <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1.5">
+              Start Date *{' '}
+              <span className="text-[#0D6E47] dark:text-[#34D399] font-semibold">
+                ({form.eventDate ? new Date(`${form.eventDate}T00:00:00`).toLocaleDateString('en-US', { weekday: 'long' }) : ''})
+              </span>
+            </label>
             <input
               type="date"
               required
               value={form.eventDate}
-              onChange={(e) => handleFridayDateChange(e.target.value)}
+              onChange={(e) => handleStartDateChange(e.target.value)}
               className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] font-mono tabular-nums focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
             />
           </div>
           <div>
-            <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1.5">Sunday End *</label>
+            <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1.5">
+              End Date *{' '}
+              <span className="text-[#0D6E47] dark:text-[#34D399] font-semibold">
+                ({form.endDate ? new Date(`${form.endDate}T00:00:00`).toLocaleDateString('en-US', { weekday: 'long' }) : ''})
+              </span>
+            </label>
             <input
               type="date"
               required
@@ -1504,7 +1528,18 @@ export const EventDetailsView: React.FC<{
         Array.isArray(res.event?.weekendDays) && res.event.weekendDays.length > 0
           ? res.event.weekendDays
           : ['Friday', 'Saturday', 'Sunday'];
-      if (!days.includes(activeDay) && WEEKEND_DAYS.includes(days[0] as WeekendDay)) {
+      if (res.event?.eventDate) {
+        const dates = getWeekendDatesMap(res.event.eventDate);
+        const today = getTodayIsoLocal();
+        const todayMatchedDay = (['Friday', 'Saturday', 'Sunday'] as WeekendDay[]).find(
+          (d) => days.includes(d) && dates[d] === today
+        );
+        if (todayMatchedDay) {
+          setActiveDay(todayMatchedDay);
+        } else if (!days.includes(activeDay) && WEEKEND_DAYS.includes(days[0] as WeekendDay)) {
+          setActiveDay(days[0] as WeekendDay);
+        }
+      } else if (!days.includes(activeDay) && WEEKEND_DAYS.includes(days[0] as WeekendDay)) {
         setActiveDay(days[0] as WeekendDay);
       }
     } catch (err: any) {
@@ -1793,6 +1828,9 @@ export const EventDetailsView: React.FC<{
     setSavingMemberKey(key);
     setError(null);
     try {
+      const geoRes =
+        mode === 'checkIn' || mode === 'checkOut' ? await captureAttendanceGeoTag(8000) : null;
+
       await saveAttendanceFs(bundle.event, currentUser, {
         attendanceId: existingRecord?.id,
         eventDay: activeDay,
@@ -1803,6 +1841,8 @@ export const EventDetailsView: React.FC<{
         checkInTime: nextCheckInTime,
         checkOutTime: nextCheckOutTime || null,
         notes: nextNotes || null,
+        checkInGeo: mode === 'checkIn' ? geoRes?.geo || null : undefined,
+        checkOutGeo: mode === 'checkOut' ? geoRes?.geo || null : undefined,
       });
       setAttDrafts((prev) => ({
         ...prev,
@@ -1814,10 +1854,15 @@ export const EventDetailsView: React.FC<{
         },
       }));
       await loadDetails();
+      const geoSuffix = geoRes?.geo
+        ? ` · Location: ${geoRes.geo.address || geoRes.geo.locationLabel || formatShortCoords(geoRes.geo.lat, geoRes.geo.lng)}`
+        : geoRes?.error
+        ? ` · GPS unavailable (${geoRes.error})`
+        : '';
       setStatusMsg(
         mode === 'checkOut'
-          ? `${memberName} checked out at ${nextCheckOutTime} (${activeDay}).`
-          : `${memberName} marked ${nextStatus} at ${nextCheckInTime} (${activeDay}).`
+          ? `${memberName} checked out at ${nextCheckOutTime} (${activeDay})${geoSuffix}.`
+          : `${memberName} marked ${nextStatus} at ${nextCheckInTime} (${activeDay})${geoSuffix}.`
       );
     } catch (err: any) {
       setError(err.message || 'Failed to save attendance.');
@@ -1841,6 +1886,7 @@ export const EventDetailsView: React.FC<{
 
     setError(null);
     try {
+      const geoRes = await captureAttendanceGeoTag(8000);
       const added = await addEventTeamMemberFs(
         bundle.event,
         currentUser,
@@ -1856,12 +1902,16 @@ export const EventDetailsView: React.FC<{
         roleInEvent: added.roleInEvent,
         status: 'Present',
         checkInTime: getCurrentTimeHHMM(),
+        checkInGeo: geoRes.geo || null,
       });
       setSelectedRosterId('');
       setNewMemberName('');
       setNewMemberRole('Field Executive');
       await loadDetails();
-      setStatusMsg(`${added.memberName} added and checked in for ${activeDay}.`);
+      const geoSuffix = geoRes.geo
+        ? ` · Location: ${geoRes.geo.address || geoRes.geo.locationLabel || formatShortCoords(geoRes.geo.lat, geoRes.geo.lng)}`
+        : '';
+      setStatusMsg(`${added.memberName} added and checked in for ${activeDay}${geoSuffix}.`);
     } catch (err: any) {
       setError(err.message || 'Failed to add team member.');
     }
@@ -2373,6 +2423,46 @@ export const EventDetailsView: React.FC<{
   }
   const memberRoster = Array.from(memberRosterMap.values());
 
+  const isCurrentUserRosterMember = (member: {
+    memberName: string;
+    uid?: string | null;
+    email?: string | null;
+  }): boolean => {
+    const myEmail = String(currentUser.email || '').trim().toLowerCase();
+    const myName = String(currentUser.name || '').trim().toLowerCase();
+    const mEmail = String(member.email || '').trim().toLowerCase();
+    if (myEmail && mEmail && mEmail === myEmail) return true;
+    if (member.uid && currentUser.uid && member.uid === currentUser.uid) return true;
+    const mName = String(member.memberName || '').trim().toLowerCase();
+    if (
+      myName &&
+      mName &&
+      (mName === myName || (myName.length >= 3 && (mName.startsWith(`${myName} `) || myName.startsWith(`${mName} `))))
+    ) {
+      return true;
+    }
+    const emailLocal = myEmail.split('@')[0]?.trim().toLowerCase();
+    if (emailLocal && emailLocal.length >= 3 && mName === emailLocal) return true;
+    return false;
+  };
+
+  const visibleAttendanceRoster: EnrichedRosterMember[] = canManageEvents
+    ? memberRoster
+    : (() => {
+        const ownMatches = memberRoster.filter((m) => isCurrentUserRosterMember(m));
+        if (ownMatches.length > 0) return ownMatches;
+        return [
+          {
+            memberName: currentUser.name || 'Intern',
+            roleInEvent: 'Intern',
+            uid: currentUser.uid,
+            email: currentUser.email || null,
+            memberTier: 'Intern',
+            region: currentUser.region || null,
+          },
+        ];
+      })();
+
   const doesRecordBelongToMember = (item: any, member: EnrichedRosterMember): boolean => {
     const targetName = member.memberName.trim().toLowerCase();
     const targetEmailPrefix = member.email ? member.email.split('@')[0].trim().toLowerCase() : '';
@@ -2474,7 +2564,7 @@ export const EventDetailsView: React.FC<{
   };
 
   const selectedMember = selectedMemberName
-    ? memberRoster.find((m) => m.memberName.toLowerCase() === selectedMemberName.toLowerCase()) || null
+    ? visibleAttendanceRoster.find((m) => m.memberName.toLowerCase() === selectedMemberName.toLowerCase()) || null
     : null;
   const selectedMemberProfile = selectedMember ? getMemberActivityBundle(selectedMember) : null;
 
@@ -2620,8 +2710,16 @@ export const EventDetailsView: React.FC<{
             <div className="text-lg font-bold font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">{memberRoster.length}</div>
           </div>
           <div>
-            <div className="text-[#425B4B] dark:text-[#A6C0B0]">Attendance Logs</div>
-            <div className="text-lg font-bold font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">{attendance.length}</div>
+            <div className="text-[#425B4B] dark:text-[#A6C0B0]">
+              {canManageEvents ? 'Attendance Logs' : 'My Attendance Logs'}
+            </div>
+            <div className="text-lg font-bold font-mono tabular-nums text-[#0C1C12] dark:text-[#ECFDF4]">
+              {canManageEvents
+                ? attendance.length
+                : attendance.filter((a: EventAttendanceItem) =>
+                    isCurrentUserRosterMember({ memberName: a.memberName })
+                  ).length}
+            </div>
           </div>
           <div>
             <div className="text-[#425B4B] dark:text-[#A6C0B0]">Footfall / Samples</div>
@@ -2656,6 +2754,127 @@ export const EventDetailsView: React.FC<{
           )}
         </div>
       </div>
+
+      {/* Quick Scheduled Event Self Check-In Banner */}
+      {(() => {
+        const myRosterMatch = visibleAttendanceRoster.find((m) => isCurrentUserRosterMember(m));
+        const myDayRec = dayAttendance.find((a) =>
+          isCurrentUserRosterMember({ memberName: a.memberName })
+        );
+        const targetMemberName = myDayRec?.memberName || myRosterMatch?.memberName || currentUser.name || 'Field Member';
+        const targetRole = myDayRec?.roleInEvent || myRosterMatch?.roleInEvent || (canManageEvents ? 'Field Executive' : 'Intern');
+        const isSelfSaving = savingMemberKey === `${activeDay}::${targetMemberName}`;
+        const clearInAddress = myDayRec
+          ? formatGeoDisplayAddress({
+              address: myDayRec.checkInAddress,
+              locationLabel: myDayRec.checkInLocationLabel,
+              lat: myDayRec.checkInLat,
+              lng: myDayRec.checkInLng,
+            })
+          : '';
+        const scheduledVenue = event.venueName && event.venueName !== event.location
+          ? `${event.venueName}, ${event.location}`
+          : event.location;
+
+        return (
+          <div className="bg-[#F8FCF9] dark:bg-[#112118] border border-[#BBF7D0] dark:border-[#1F3D2C] rounded-2xl p-4 sm:p-5 space-y-3 text-xs">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="space-y-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 font-display text-sm font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
+                    <LocateFixed className="w-4 h-4 text-[#0D6E47] dark:text-[#34D399] shrink-0" />
+                    Check In at Scheduled Event · {activeDay} ({dayDates[activeDay]})
+                  </span>
+                  {myDayRec?.checkInTime && (
+                    <span className="px-2 py-0.5 rounded-md border border-[#BBF7D0] dark:border-[#1F3D2C] bg-[#DCFCE7] dark:bg-[#13291E] text-[#0D6E47] dark:text-[#34D399] font-mono text-[11px] font-semibold">
+                      Checked In {myDayRec.checkInTime}
+                      {myDayRec.checkOutTime ? ` · Out ${myDayRec.checkOutTime}` : ''}
+                    </span>
+                  )}
+                </div>
+                <div className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0] break-words">
+                  Scheduled Venue: <strong className="text-[#0C1C12] dark:text-[#ECFDF4]">{scheduledVenue}</strong>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <div className="flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#223A2C]">
+                  {eventDaysList.map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => setActiveDay(d)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer ${
+                        activeDay === d
+                          ? 'bg-[#0D6E47] dark:bg-[#10B981] text-white dark:text-[#04120B]'
+                          : 'text-[#425B4B] dark:text-[#A6C0B0]'
+                      }`}
+                    >
+                      {d.slice(0, 3)}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  disabled={isSelfSaving}
+                  onClick={() => handleSaveMemberAttendance(targetMemberName, targetRole, myDayRec, 'checkIn')}
+                  className="min-h-[42px] px-4 py-2 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                >
+                  {isSelfSaving ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                      <span>Capturing Address...</span>
+                    </>
+                  ) : (
+                    <>
+                      <LocateFixed className="w-4 h-4 shrink-0" />
+                      <span>{myDayRec?.checkInTime ? 'Re-Capture Check-In Address' : 'Check In Here (Capture Address)'}</span>
+                    </>
+                  )}
+                </button>
+                {myDayRec?.checkInTime && (
+                  <button
+                    type="button"
+                    disabled={isSelfSaving}
+                    onClick={() => handleSaveMemberAttendance(targetMemberName, targetRole, myDayRec, 'checkOut')}
+                    className="min-h-[42px] px-3.5 py-2 border border-[#0D6E47] dark:border-[#34D399] bg-white dark:bg-[#0F1C15] text-[#0D6E47] dark:text-[#34D399] hover:bg-[#F0F7F2] dark:hover:bg-[#15261D] rounded-xl font-semibold cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                  >
+                    {isSelfSaving ? '...' : 'Check Out'}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {clearInAddress && (
+              <div className="pt-2.5 border-t border-[#D7E2D8] dark:border-[#1F3528] flex flex-wrap items-start justify-between gap-2 text-[11px]">
+                <div className="flex items-start gap-1.5 text-[#0C1C12] dark:text-[#ECFDF4] min-w-0 flex-1">
+                  <Navigation className="w-3.5 h-3.5 text-[#0D6E47] dark:text-[#34D399] mt-0.5 shrink-0" />
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="font-medium break-words leading-snug">{clearInAddress}</div>
+                    {myDayRec?.checkInLat != null && myDayRec?.checkInLng != null && (
+                      <div className="font-mono text-[10px] text-[#617869] dark:text-[#86A392]">
+                        GPS: {formatShortCoords(myDayRec.checkInLat, myDayRec.checkInLng)}
+                        {myDayRec.checkInAccuracyM ? ` · ±${myDayRec.checkInAccuracyM}m` : ''}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                {myDayRec?.checkInLat != null && myDayRec?.checkInLng != null && (
+                  <a
+                    href={formatMapsPinUrl(myDayRec.checkInLat, myDayRec.checkInLng)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#BBF7D0] dark:border-[#1F3D2C] bg-white dark:bg-[#0F1C15] text-[#0D6E47] dark:text-[#34D399] font-semibold hover:underline shrink-0"
+                  >
+                    <span>Open Map Pin</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Single-Line Workflow Tabs */}
       <div className="border-b border-[#D7E2D8] dark:border-[#1F3528] overflow-x-auto">
@@ -2714,24 +2933,32 @@ export const EventDetailsView: React.FC<{
               })}
             </div>
             <div className="text-xs text-[#425B4B] dark:text-[#A6C0B0] font-mono tabular-nums">
-              {dayAttendance.filter((a) => a.status === 'Present' || a.status === 'Late').length}/{memberRoster.length} checked in
+              {canManageEvents
+                ? `${dayAttendance.filter((a) => a.status === 'Present' || a.status === 'Late').length}/${memberRoster.length} checked in`
+                : dayAttendance.some(
+                    (a) =>
+                      isCurrentUserRosterMember({ memberName: a.memberName }) &&
+                      (a.status === 'Present' || a.status === 'Late')
+                  )
+                ? 'Checked in today'
+                : 'Not checked in yet'}
               {' · '}
               {dayPhotos.length} photo(s) on {activeDay}
             </div>
           </div>
 
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 items-start">
-            {/* Team Attendance Table */}
+            {/* Team / Self Attendance Table */}
             <div className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl overflow-hidden text-xs">
               <div className="px-5 py-4 border-b border-[#D7E2D8] dark:border-[#1F3528] flex items-center justify-between">
                 <h3 className="font-display text-sm font-semibold text-[#0C1C12] dark:text-[#ECFDF4]">
-                  Team Attendance · {activeDay} ({dayDates[activeDay]})
+                  {canManageEvents ? 'Team Attendance' : 'My Attendance'} · {activeDay} ({dayDates[activeDay]})
                 </h3>
               </div>
 
               {/* Mobile Attendance Cards */}
               <div className="md:hidden divide-y divide-[#D7E2D8] dark:divide-[#1F3528]">
-                {memberRoster.map((member) => {
+                {visibleAttendanceRoster.map((member) => {
                   const existingRecord = dayAttendance.find(
                     (a) => a.memberName.trim().toLowerCase() === member.memberName.trim().toLowerCase()
                   );
@@ -2837,6 +3064,61 @@ export const EventDetailsView: React.FC<{
                         </div>
                       </div>
 
+                      {existingRecord &&
+                        (existingRecord.checkInAddress || existingRecord.checkInLocationLabel || existingRecord.checkInLat != null) && (
+                          <div
+                            className="flex flex-col gap-1.5 text-[11px]"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            {(() => {
+                              const addrText = formatGeoDisplayAddress({
+                                address: existingRecord.checkInAddress,
+                                locationLabel: existingRecord.checkInLocationLabel,
+                                lat: existingRecord.checkInLat,
+                                lng: existingRecord.checkInLng,
+                              });
+                              if (existingRecord.checkInLat != null && existingRecord.checkInLng != null) {
+                                return (
+                                  <a
+                                    href={formatMapsPinUrl(existingRecord.checkInLat, existingRecord.checkInLng)}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-start gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#F0F7F2] dark:bg-[#13291E] border border-[#BBF7D0] dark:border-[#1F3D2C] text-[#0D6E47] dark:text-[#34D399] font-medium hover:underline"
+                                  >
+                                    <MapPin className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                                    <span className="break-words leading-snug">{addrText}</span>
+                                    <ExternalLink className="w-3 h-3 mt-0.5 shrink-0" />
+                                  </a>
+                                );
+                              }
+                              return (
+                                <span className="inline-flex items-start gap-1 text-[#425B4B] dark:text-[#A6C0B0]">
+                                  <MapPin className="w-3 h-3 mt-0.5 shrink-0" />
+                                  <span className="break-words leading-snug">{addrText}</span>
+                                </span>
+                              );
+                            })()}
+                            {existingRecord.checkOutLat != null && existingRecord.checkOutLng != null && (
+                              <a
+                                href={formatMapsPinUrl(existingRecord.checkOutLat, existingRecord.checkOutLng)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-start gap-1 text-[#425B4B] dark:text-[#A6C0B0] hover:underline"
+                              >
+                                <MapPin className="w-3 h-3 mt-0.5 shrink-0" />
+                                <span className="break-words leading-snug">
+                                  Out: {formatGeoDisplayAddress({
+                                    address: existingRecord.checkOutLocationLabel,
+                                    locationLabel: existingRecord.checkOutLocationLabel,
+                                    lat: existingRecord.checkOutLat,
+                                    lng: existingRecord.checkOutLng,
+                                  })}
+                                </span>
+                              </a>
+                            )}
+                          </div>
+                        )}
+
                       <div className="grid grid-cols-3 gap-2" onClick={(e) => e.stopPropagation()}>
                         <button
                           type="button"
@@ -2844,7 +3126,7 @@ export const EventDetailsView: React.FC<{
                           onClick={() => handleSaveMemberAttendance(member.memberName, member.roleInEvent, existingRecord, 'checkIn')}
                           className="min-h-[40px] px-2.5 py-2 bg-[#0D6E47] hover:bg-[#095436] dark:bg-[#10B981] dark:hover:bg-[#059669] text-white dark:text-[#04120B] rounded-xl font-semibold cursor-pointer disabled:opacity-50"
                         >
-                          {isSaving ? '...' : existingRecord?.checkInTime ? 'Check In' : 'Check In'}
+                          {isSaving ? '...' : 'Check In'}
                         </button>
                         <button
                           type="button"
@@ -2881,7 +3163,7 @@ export const EventDetailsView: React.FC<{
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#D7E2D8] dark:divide-[#1F3528]">
-                    {memberRoster.map((member) => {
+                    {visibleAttendanceRoster.map((member) => {
                       const existingRecord = dayAttendance.find(
                         (a) => a.memberName.trim().toLowerCase() === member.memberName.trim().toLowerCase()
                       );
@@ -2958,35 +3240,98 @@ export const EventDetailsView: React.FC<{
                             </select>
                           </td>
                           <td className="py-2.5 px-3" onClick={(e) => e.stopPropagation()}>
-                            <div className="inline-flex items-center gap-1 border border-[#D7E2D8] dark:border-[#223A2C] rounded-lg px-2 py-1 bg-[#FAFDFB] dark:bg-[#122219]">
-                              <Clock className="w-3 h-3 text-[#617869] dark:text-[#7C9887]" />
-                              <input
-                                type="time"
-                                value={draft.checkInTime}
-                                onChange={(e) =>
-                                  setAttDrafts((prev) => ({
-                                    ...prev,
-                                    [key]: { ...draft, checkInTime: e.target.value },
-                                  }))
-                                }
-                                className="bg-transparent font-mono text-xs text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none"
-                              />
+                            <div className="space-y-1">
+                              <div className="inline-flex items-center gap-1 border border-[#D7E2D8] dark:border-[#223A2C] rounded-lg px-2 py-1 bg-[#FAFDFB] dark:bg-[#122219]">
+                                <Clock className="w-3 h-3 text-[#617869] dark:text-[#7C9887]" />
+                                <input
+                                  type="time"
+                                  value={draft.checkInTime}
+                                  onChange={(e) =>
+                                    setAttDrafts((prev) => ({
+                                      ...prev,
+                                      [key]: { ...draft, checkInTime: e.target.value },
+                                    }))
+                                  }
+                                  className="bg-transparent font-mono text-xs text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none"
+                                />
+                              </div>
+                              {existingRecord &&
+                                (existingRecord.checkInAddress || existingRecord.checkInLocationLabel || existingRecord.checkInLat != null) && (
+                                  <div className="text-[11px] max-w-[240px]">
+                                    {(() => {
+                                      const addrText = formatGeoDisplayAddress({
+                                        address: existingRecord.checkInAddress,
+                                        locationLabel: existingRecord.checkInLocationLabel,
+                                        lat: existingRecord.checkInLat,
+                                        lng: existingRecord.checkInLng,
+                                      });
+                                      if (existingRecord.checkInLat != null && existingRecord.checkInLng != null) {
+                                        return (
+                                          <a
+                                            href={formatMapsPinUrl(existingRecord.checkInLat, existingRecord.checkInLng)}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            title={addrText}
+                                            className="inline-flex items-start gap-1 text-[#0D6E47] dark:text-[#34D399] hover:underline"
+                                          >
+                                            <MapPin className="w-3 h-3 mt-0.5 shrink-0" />
+                                            <span className="break-words leading-snug">{addrText}</span>
+                                          </a>
+                                        );
+                                      }
+                                      return (
+                                        <span className="inline-flex items-start gap-1 text-[#617869] dark:text-[#7C9887]">
+                                          <MapPin className="w-3 h-3 mt-0.5 shrink-0" />
+                                          <span className="break-words leading-snug">{addrText}</span>
+                                        </span>
+                                      );
+                                    })()}
+                                  </div>
+                                )}
                             </div>
                           </td>
                           <td className="py-2.5 px-3" onClick={(e) => e.stopPropagation()}>
-                            <div className="inline-flex items-center gap-1 border border-[#D7E2D8] dark:border-[#223A2C] rounded-lg px-2 py-1 bg-[#FAFDFB] dark:bg-[#122219]">
-                              <Clock className="w-3 h-3 text-[#617869] dark:text-[#7C9887]" />
-                              <input
-                                type="time"
-                                value={draft.checkOutTime}
-                                onChange={(e) =>
-                                  setAttDrafts((prev) => ({
-                                    ...prev,
-                                    [key]: { ...draft, checkOutTime: e.target.value },
-                                  }))
-                                }
-                                className="bg-transparent font-mono text-xs text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none"
-                              />
+                            <div className="space-y-1">
+                              <div className="inline-flex items-center gap-1 border border-[#D7E2D8] dark:border-[#223A2C] rounded-lg px-2 py-1 bg-[#FAFDFB] dark:bg-[#122219]">
+                                <Clock className="w-3 h-3 text-[#617869] dark:text-[#7C9887]" />
+                                <input
+                                  type="time"
+                                  value={draft.checkOutTime}
+                                  onChange={(e) =>
+                                    setAttDrafts((prev) => ({
+                                      ...prev,
+                                      [key]: { ...draft, checkOutTime: e.target.value },
+                                    }))
+                                  }
+                                  className="bg-transparent font-mono text-xs text-[#0C1C12] dark:text-[#ECFDF4] focus:outline-none"
+                                />
+                              </div>
+                              {existingRecord &&
+                                (existingRecord.checkOutLocationLabel || existingRecord.checkOutLat != null) && (
+                                  <div className="text-[10px]">
+                                    {existingRecord.checkOutLat != null && existingRecord.checkOutLng != null ? (
+                                      <a
+                                        href={formatMapsPinUrl(existingRecord.checkOutLat, existingRecord.checkOutLng)}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1 text-[#425B4B] dark:text-[#A6C0B0] hover:underline"
+                                      >
+                                        <MapPin className="w-3 h-3 shrink-0" />
+                                        <span className="truncate max-w-[150px]">
+                                          {existingRecord.checkOutLocationLabel ||
+                                            formatShortCoords(existingRecord.checkOutLat, existingRecord.checkOutLng)}
+                                        </span>
+                                      </a>
+                                    ) : (
+                                      <span className="inline-flex items-center gap-1 text-[#617869] dark:text-[#7C9887]">
+                                        <MapPin className="w-3 h-3 shrink-0" />
+                                        <span className="truncate max-w-[150px]">
+                                          {existingRecord.checkOutLocationLabel}
+                                        </span>
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
                             </div>
                           </td>
                           <td
@@ -3025,68 +3370,70 @@ export const EventDetailsView: React.FC<{
                 </table>
               </div>
 
-              <form onSubmit={handleAddEventMember} className="px-4 py-3 border-t border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219] flex flex-wrap gap-2">
-                {roster.length > 0 && (
-                  <select
-                    value={selectedRosterId}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setSelectedRosterId(val);
-                      const picked = roster.find((m) => m.id === val);
-                      if (picked) {
-                        setNewMemberName('');
-                        setNewMemberRole(picked.memberTier === 'Intern' ? 'Intern' : 'Field Executive');
-                      }
-                    }}
-                    className="flex-1 min-w-[200px] px-3 py-1.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#0F1C15] text-[#0C1C12] dark:text-[#ECFDF4] text-xs focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
-                  >
-                    <option value="">Select added intern or team member...</option>
-                    {roster.some((m) => m.memberTier === 'Intern') && (
-                      <optgroup label="Added Interns">
-                        {roster
-                          .filter((m) => m.memberTier === 'Intern')
-                          .map((m) => (
-                            <option key={m.id} value={m.id}>
-                              {m.name} {m.email ? `(${m.email})` : ''} · {m.region}
-                            </option>
-                          ))}
-                      </optgroup>
-                    )}
-                    {roster.some((m) => m.memberTier === 'Full-Timer') && (
-                      <optgroup label="Marketing Executives & POCs">
-                        {roster
-                          .filter((m) => m.memberTier === 'Full-Timer')
-                          .map((m) => (
-                            <option key={m.id} value={m.id}>
-                              {m.name} · {m.region}
-                            </option>
-                          ))}
-                      </optgroup>
-                    )}
-                  </select>
-                )}
-                {!selectedRosterId && (
+              {canManageEvents && (
+                <form onSubmit={handleAddEventMember} className="px-4 py-3 border-t border-[#D7E2D8] dark:border-[#1F3528] bg-[#FAFDFB] dark:bg-[#122219] flex flex-wrap gap-2">
+                  {roster.length > 0 && (
+                    <select
+                      value={selectedRosterId}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setSelectedRosterId(val);
+                        const picked = roster.find((m) => m.id === val);
+                        if (picked) {
+                          setNewMemberName('');
+                          setNewMemberRole(picked.memberTier === 'Intern' ? 'Intern' : 'Field Executive');
+                        }
+                      }}
+                      className="flex-1 min-w-[200px] px-3 py-1.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#0F1C15] text-[#0C1C12] dark:text-[#ECFDF4] text-xs focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
+                    >
+                      <option value="">Select added intern or team member...</option>
+                      {roster.some((m) => m.memberTier === 'Intern') && (
+                        <optgroup label="Added Interns">
+                          {roster
+                            .filter((m) => m.memberTier === 'Intern')
+                            .map((m) => (
+                              <option key={m.id} value={m.id}>
+                                {m.name} {m.email ? `(${m.email})` : ''} · {m.region}
+                              </option>
+                            ))}
+                        </optgroup>
+                      )}
+                      {roster.some((m) => m.memberTier === 'Full-Timer') && (
+                        <optgroup label="Marketing Executives & POCs">
+                          {roster
+                            .filter((m) => m.memberTier === 'Full-Timer')
+                            .map((m) => (
+                              <option key={m.id} value={m.id}>
+                                {m.name} · {m.region}
+                              </option>
+                            ))}
+                        </optgroup>
+                      )}
+                    </select>
+                  )}
+                  {!selectedRosterId && (
+                    <input
+                      value={newMemberName}
+                      onChange={(e) => setNewMemberName(e.target.value)}
+                      placeholder={roster.length > 0 ? 'Or type custom name...' : 'Add member name...'}
+                      className="flex-1 min-w-[140px] px-3 py-1.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#0F1C15] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
+                    />
+                  )}
                   <input
-                    value={newMemberName}
-                    onChange={(e) => setNewMemberName(e.target.value)}
-                    placeholder={roster.length > 0 ? 'Or type custom name...' : 'Add member name...'}
-                    className="flex-1 min-w-[140px] px-3 py-1.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#0F1C15] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
+                    value={newMemberRole}
+                    onChange={(e) => setNewMemberRole(e.target.value)}
+                    placeholder="Role"
+                    className="w-32 px-3 py-1.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#0F1C15] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                   />
-                )}
-                <input
-                  value={newMemberRole}
-                  onChange={(e) => setNewMemberRole(e.target.value)}
-                  placeholder="Role"
-                  className="w-32 px-3 py-1.5 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#0F1C15] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
-                />
-                <button
-                  type="submit"
-                  disabled={!selectedRosterId && !newMemberName.trim()}
-                  className="px-3 py-1.5 border border-[#0D6E47] dark:border-[#34D399] text-[#0D6E47] dark:text-[#34D399] rounded-xl font-medium hover:bg-[#F0F7F2] dark:hover:bg-[#15261D] disabled:opacity-50 cursor-pointer whitespace-nowrap"
-                >
-                  Add &amp; Check In
-                </button>
-              </form>
+                  <button
+                    type="submit"
+                    disabled={!selectedRosterId && !newMemberName.trim()}
+                    className="px-3 py-1.5 border border-[#0D6E47] dark:border-[#34D399] text-[#0D6E47] dark:text-[#34D399] rounded-xl font-medium hover:bg-[#F0F7F2] dark:hover:bg-[#15261D] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                  >
+                    Add &amp; Check In
+                  </button>
+                </form>
+              )}
             </div>
 
             {/* Stall & Group Photo Capture */}
@@ -3318,11 +3665,43 @@ export const EventDetailsView: React.FC<{
                             </span>
                           </div>
                           {d.record ? (
-                            <div className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0] space-y-0.5">
+                            <div className="text-[11px] text-[#425B4B] dark:text-[#A6C0B0] space-y-1">
                               <div className="font-mono tabular-nums">
                                 In: {d.record.checkInTime || '--:--'}
                                 {d.record.checkOutTime ? ` · Out: ${d.record.checkOutTime}` : ''}
                               </div>
+                              {(d.record.checkInAddress || d.record.checkInLocationLabel || d.record.checkInLat != null) && (
+                                <div>
+                                  {(() => {
+                                    const addrText = formatGeoDisplayAddress({
+                                      address: d.record.checkInAddress,
+                                      locationLabel: d.record.checkInLocationLabel,
+                                      lat: d.record.checkInLat,
+                                      lng: d.record.checkInLng,
+                                    });
+                                    if (d.record.checkInLat != null && d.record.checkInLng != null) {
+                                      return (
+                                        <a
+                                          href={formatMapsPinUrl(d.record.checkInLat, d.record.checkInLng)}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="inline-flex items-start gap-1 text-[#0D6E47] dark:text-[#34D399] font-medium hover:underline"
+                                        >
+                                          <MapPin className="w-3 h-3 mt-0.5 shrink-0" />
+                                          <span className="break-words leading-snug">{addrText}</span>
+                                          <ExternalLink className="w-2.5 h-2.5 mt-0.5 shrink-0" />
+                                        </a>
+                                      );
+                                    }
+                                    return (
+                                      <span className="inline-flex items-start gap-1">
+                                        <MapPin className="w-3 h-3 mt-0.5 shrink-0" />
+                                        <span className="break-words leading-snug">{addrText}</span>
+                                      </span>
+                                    );
+                                  })()}
+                                </div>
+                              )}
                               {d.record.notes && <div className="text-[#0C1C12] dark:text-[#ECFDF4]">{d.record.notes}</div>}
                               {d.record.recordedByName && (
                                 <div className="text-[10px] text-[#617869] dark:text-[#7C9887]">Logged by {d.record.recordedByName}</div>
@@ -3819,17 +4198,16 @@ export const EventDetailsView: React.FC<{
                 </select>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <input
+                <VoiceTextField
                   value={fbForm.customerName}
-                  onChange={(e) => setFbForm({ ...fbForm, customerName: e.target.value })}
+                  onValueChange={(val) => setFbForm({ ...fbForm, customerName: val })}
                   placeholder="Customer Name (optional)"
                   className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                 />
-                <input
+                <VoiceTextField
                   type="tel"
                   value={fbForm.customerContact}
-                  onChange={(e) => {
-                    const val = e.target.value;
+                  onValueChange={(val) => {
                     setFbForm({
                       ...fbForm,
                       customerContact: val,
@@ -3840,12 +4218,12 @@ export const EventDetailsView: React.FC<{
                   className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] font-mono placeholder:font-sans placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                 />
               </div>
-              <input
+              <VoiceTextField
                 required
                 value={fbForm.feedbackText}
-                onChange={(e) => setFbForm({ ...fbForm, feedbackText: e.target.value })}
+                onValueChange={(val) => setFbForm({ ...fbForm, feedbackText: val })}
                 placeholder="Customer feedback, complaint, or suggestion..."
-                className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
+                className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
               />
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-4 text-[#0C1C12] dark:text-[#ECFDF4]">
@@ -4161,12 +4539,12 @@ export const EventDetailsView: React.FC<{
               </div>
               {showCouponForm && (
                 <form onSubmit={handleSaveInlineCoupon} className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-4 space-y-2.5 text-xs">
-                  <div className="grid grid-cols-2 gap-2">
-                    <input
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <VoiceTextField
                       required
                       type="tel"
                       value={couponForm.mobileNumber}
-                      onChange={(e) => setCouponForm({ ...couponForm, mobileNumber: e.target.value })}
+                      onValueChange={(val) => setCouponForm({ ...couponForm, mobileNumber: val })}
                       placeholder="Customer Mobile *"
                       className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] font-mono focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                     />
@@ -4180,7 +4558,7 @@ export const EventDetailsView: React.FC<{
                       className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] font-mono tabular-nums focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                     />
                   </div>
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <input
                       required
                       type="date"
@@ -4188,9 +4566,9 @@ export const EventDetailsView: React.FC<{
                       onChange={(e) => setCouponForm({ ...couponForm, preferredVisitDate: e.target.value })}
                       className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] font-mono tabular-nums focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                     />
-                    <input
+                    <VoiceTextField
                       value={couponForm.customerName}
-                      onChange={(e) => setCouponForm({ ...couponForm, customerName: e.target.value })}
+                      onValueChange={(val) => setCouponForm({ ...couponForm, customerName: val })}
                       placeholder="Customer Name (optional)"
                       className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                     />
@@ -4249,16 +4627,16 @@ export const EventDetailsView: React.FC<{
               {showRechargeForm && (
                 <form onSubmit={handleSaveInlineRecharge} className="bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-2xl p-4 space-y-2.5 text-xs">
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    <input
+                    <VoiceTextField
                       value={rechargeForm.customerName}
-                      onChange={(e) => setRechargeForm({ ...rechargeForm, customerName: e.target.value })}
+                      onValueChange={(val) => setRechargeForm({ ...rechargeForm, customerName: val })}
                       placeholder="Customer Name (optional)"
                       className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                     />
-                    <input
+                    <VoiceTextField
                       type="tel"
                       value={rechargeForm.mobileNumber}
-                      onChange={(e) => setRechargeForm({ ...rechargeForm, mobileNumber: e.target.value })}
+                      onValueChange={(val) => setRechargeForm({ ...rechargeForm, mobileNumber: val })}
                       placeholder="Customer Mobile (optional)"
                       className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] font-mono focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                     />
@@ -4373,23 +4751,23 @@ export const EventDetailsView: React.FC<{
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 <div>
                   <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Customer Name *</label>
-                  <input
+                  <VoiceTextField
                     required
                     value={leadForm.leadName}
-                    onChange={(e) => setLeadForm({ ...leadForm, leadName: e.target.value })}
+                    onValueChange={(val) => setLeadForm({ ...leadForm, leadName: val })}
                     placeholder="e.g., Ramesh Kumar"
-                    className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
+                    className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                   />
                 </div>
                 <div>
                   <label className="block font-medium text-[#0C1C12] dark:text-[#ECFDF4] mb-1">Phone Number *</label>
-                  <input
+                  <VoiceTextField
                     required
                     type="tel"
                     value={leadForm.mobileNumber}
-                    onChange={(e) => setLeadForm({ ...leadForm, mobileNumber: e.target.value })}
+                    onValueChange={(val) => setLeadForm({ ...leadForm, mobileNumber: val })}
                     placeholder="10-digit mobile number"
-                    className="w-full px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] font-mono focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
+                    className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] font-mono focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                   />
                 </div>
                 <div>
@@ -4421,11 +4799,12 @@ export const EventDetailsView: React.FC<{
                 </div>
               </div>
               <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-                <input
+                <VoiceTextField
+                  wrapperClassName="flex-1"
                   value={leadForm.notes}
-                  onChange={(e) => setLeadForm({ ...leadForm, notes: e.target.value })}
+                  onValueChange={(val) => setLeadForm({ ...leadForm, notes: val })}
                   placeholder="Optional conversation notes (e.g., flat number, prefers morning callback)..."
-                  className="flex-1 px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
+                  className="px-3 py-2 border border-[#D7E2D8] dark:border-[#223A2C] rounded-xl bg-white dark:bg-[#122219] text-[#0C1C12] dark:text-[#ECFDF4] placeholder:text-[#617869] dark:placeholder:text-[#7C9887] focus:outline-none focus:border-[#0D6E47] dark:focus:border-[#34D399]"
                 />
                 <button
                   type="submit"

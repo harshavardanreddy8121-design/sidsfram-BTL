@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { exportRowsToCsv } from '../lib/exportUtils';
 import { DEFAULT_LAUNCH_PRODUCTS, saveLaunchCatalogConfigFs } from '../lib/firestoreStore';
+import { VoiceMicButton, VoiceTextField } from './VoiceInputTools';
 import {
   BtlEvent,
   DbUser,
@@ -375,22 +376,23 @@ export const LaunchProductReviewsTracker: React.FC<LaunchProductReviewsTrackerPr
             )}
 
             <form onSubmit={handleAddSku} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
-              <input
+              <VoiceTextField
                 required
+                wrapperClassName="lg:col-span-2"
                 value={newSkuName}
-                onChange={(e) => setNewSkuName(e.target.value)}
+                onValueChange={setNewSkuName}
                 placeholder="Upcoming Product Name *"
-                className="lg:col-span-2 px-3 py-2 rounded-xl border border-[#D7E2D8] dark:border-[#223A2C] bg-white dark:bg-[#0F1C15] text-[#0C1C12] dark:text-[#ECFDF4]"
+                className="px-3 py-2 rounded-xl border border-[#D7E2D8] dark:border-[#223A2C] bg-white dark:bg-[#0F1C15] text-[#0C1C12] dark:text-[#ECFDF4]"
               />
-              <input
+              <VoiceTextField
                 value={newSkuCategory}
-                onChange={(e) => setNewSkuCategory(e.target.value)}
+                onValueChange={setNewSkuCategory}
                 placeholder="Category (e.g., Cultured Ghee)"
                 className="px-3 py-2 rounded-xl border border-[#D7E2D8] dark:border-[#223A2C] bg-white dark:bg-[#0F1C15] text-[#0C1C12] dark:text-[#ECFDF4]"
               />
-              <input
+              <VoiceTextField
                 value={newSkuWindow}
-                onChange={(e) => setNewSkuWindow(e.target.value)}
+                onValueChange={setNewSkuWindow}
                 placeholder="Window (e.g., Next Month)"
                 className="px-3 py-2 rounded-xl border border-[#D7E2D8] dark:border-[#223A2C] bg-white dark:bg-[#0F1C15] text-[#0C1C12] dark:text-[#ECFDF4]"
               />
@@ -439,13 +441,22 @@ export const LaunchProductReviewsTracker: React.FC<LaunchProductReviewsTrackerPr
 
         {/* Filter Bar */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
-          <div className="relative lg:col-span-2">
-            <Search className="w-3.5 h-3.5 text-[#617869] absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
+          <div className="flex items-center gap-1.5 lg:col-span-2">
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-3.5 h-3.5 text-[#617869] absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                data-has-voice="true"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Search product review, keyword, event, intern or customer..."
+                className="w-full pl-8 pr-3 py-2 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] bg-white dark:bg-[#15261D] text-[#0C1C12] dark:text-[#ECFDF4]"
+              />
+            </div>
+            <VoiceMicButton
               value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Search product review, keyword, event, intern or customer..."
-              className="w-full pl-8 pr-3 py-2 rounded-xl border border-[#D7E2D8] dark:border-[#1F3528] bg-white dark:bg-[#15261D] text-[#0C1C12] dark:text-[#ECFDF4]"
+              onValueChange={setSearchTerm}
+              mode="search"
+              ariaLabel="Voice search product reviews"
             />
           </div>
           <select

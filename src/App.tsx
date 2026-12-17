@@ -13,10 +13,12 @@ import {
   Camera,
   Compass,
   FileSpreadsheet,
+  FlaskConical,
   IndianRupee,
   LayoutDashboard,
   LogOut,
   Mail,
+  MapPin,
   Menu,
   MessageSquare,
   Plus,
@@ -24,6 +26,7 @@ import {
   RefreshCw,
   Route as RouteIcon,
   Settings,
+  Share2,
   ShieldCheck,
   Sparkles,
   Swords,
@@ -40,6 +43,7 @@ import { CompetitorsView } from './components/CompetitorsView';
 import { DashboardView } from './components/DashboardView';
 import { CreateEventView, EventDetailsView, EventsListView } from './components/EventsView';
 import { FeedbackView } from './components/FeedbackView';
+import { HyderabadEventsRadarView } from './components/HyderabadEventsRadarView';
 import { InternDashboardView } from './components/InternDashboardView';
 import { BoardTab, LeadershipBoardView } from './components/LeadershipBoardView';
 import { LeadershipDashboardView } from './components/LeadershipDashboardView';
@@ -49,8 +53,10 @@ import { MilestoneToastContainer, ToastAlertItem } from './components/MilestoneT
 import { BtlRecceWorkspace, RecceSectionTab } from './components/recce/BtlRecceWorkspace';
 import { EmailAutomationView, ReportsView } from './components/ReportsEmailView';
 import { SalesView } from './components/SalesView';
+import { ShareAppModal } from './components/ShareAppModal';
 import { AccountOnboardingType, SettingsView, TeamManagementView } from './components/TeamSettingsView';
 import { TravelAllowanceView } from './components/TravelAllowanceView';
+import { GlobalVoiceDictationBridge } from './components/VoiceInputTools';
 import { logoutUser, SignInPortal, subscribeAuth } from './lib/firebase';
 import {
   ensureOneMonthDemoBootstrapFs,
@@ -73,6 +79,7 @@ interface NavSection {
     id: NavPage;
     label: string;
     icon: any;
+    internTab?: 'feedback' | 'sales' | 'lead' | 'recharge' | 'coupon' | 'photos' | 'launch-tasting';
     leadershipOnly?: boolean;
     executiveOnly?: boolean;
     fullTimerOnly?: boolean;
@@ -102,10 +109,12 @@ const NAV_SECTIONS: NavSection[] = [
     items: [
       { id: 'leadership-dashboard', label: 'Leadership Dashboard', icon: ShieldCheck, leadershipOnly: true },
       { id: 'dashboard', label: 'Marketing Executives', icon: LayoutDashboard, executiveOnly: true },
-      { id: 'intern-dashboard', label: 'Intern Data Entry', icon: ClipboardList, internOnly: true },
+      { id: 'intern-dashboard', label: 'Intern Data Entry', icon: ClipboardList, internOnly: true, internTab: 'feedback' },
+      { id: 'intern-dashboard', label: 'New Product Testing', icon: FlaskConical, internOnly: true, internTab: 'launch-tasting' },
       { id: 'travel-allowance', label: 'Travel Allowance', icon: RouteIcon, nonLeadership: true },
       { id: 'attendance', label: 'Attendance', icon: ClipboardCheck, nonLeadership: true },
       { id: 'events', label: 'Events', icon: CalendarDays, nonLeadership: true },
+      { id: 'hyderabad-events', label: 'Hyderabad Events', icon: MapPin },
       { id: 'create-event', label: 'Schedule Event', icon: PlusCircle, executiveOnly: true },
       { id: 'recce', label: 'BTL Recce', icon: Compass, nonLeadership: true },
       { id: 'media', label: 'Media Gallery', icon: Camera, nonLeadership: true },
@@ -138,6 +147,58 @@ const NAV_SECTIONS: NavSection[] = [
 const GOOGLE_MAPS_API_KEY = String(import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
 const HAS_VALID_MAPS_KEY = Boolean(GOOGLE_MAPS_API_KEY && !GOOGLE_MAPS_API_KEY.startsWith('MY_'));
 
+const PORTAL_STORAGE_KEY = 'sidsfarm_login_portal';
+const INTERN_DISALLOWED_PAGES: NavPage[] = [
+  'dashboard',
+  'leadership-dashboard',
+  'create-event',
+  'competitors',
+  'ai-insights',
+  'ai-chat',
+  'reports',
+  'email-automation',
+  'team',
+  'settings',
+];
+
+const readStoredPortal = (): SignInPortal | null => {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const qp = params.get('portal');
+    if (qp === 'intern' || qp === 'leadership' || qp === 'full-timer') {
+      return qp;
+    }
+  } catch {
+    // ignore URL search parse errors
+  }
+  try {
+    const sess = sessionStorage.getItem(PORTAL_STORAGE_KEY);
+    if (sess === 'intern' || sess === 'leadership' || sess === 'full-timer') return sess;
+  } catch {
+    // ignore storage errors
+  }
+  try {
+    const loc = localStorage.getItem(PORTAL_STORAGE_KEY);
+    if (loc === 'intern' || loc === 'leadership' || loc === 'full-timer') return loc;
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+};
+
+const writeStoredPortal = (portal: SignInPortal) => {
+  try {
+    sessionStorage.setItem(PORTAL_STORAGE_KEY, portal);
+  } catch {
+    // ignore storage errors
+  }
+  try {
+    localStorage.setItem(PORTAL_STORAGE_KEY, portal);
+  } catch {
+    // ignore storage errors
+  }
+};
+
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [isSignedIn, setIsSignedIn] = useState(false);
@@ -146,16 +207,10 @@ export default function App() {
   const [hasDemoData, setHasDemoData] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
 
-  const [loginPortal, setLoginPortal] = useState<SignInPortal>(() => {
-    try {
-      const saved = sessionStorage.getItem('sidsfarm_login_portal');
-      if (saved === 'intern' || saved === 'leadership' || saved === 'full-timer') return saved;
-      return 'full-timer';
-    } catch {
-      return 'full-timer';
-    }
-  });
+  const [loginPortal, setLoginPortal] = useState<SignInPortal>(() => readStoredPortal() || 'full-timer');
   const pendingPortalRef = useRef<SignInPortal | null>(null);
+  const explicitSignInAttemptRef = useRef<SignInPortal | null>(null);
+  const dbUserRef = useRef<DbUser | null>(null);
   const loadInFlightRef = useRef<Promise<void> | null>(null);
   const hasSetInitialRouteRef = useRef(false);
   const [portalError, setPortalError] = useState<string | null>(null);
@@ -172,6 +227,8 @@ export default function App() {
   const [teamAccountType, setTeamAccountType] = useState<AccountOnboardingType>('Full-Timer');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [inviteMenuOpen, setInviteMenuOpen] = useState(false);
+  const [shareModalOpen, setShareModalOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [toasts, setToasts] = useState<ToastAlertItem[]>([]);
   const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
@@ -213,23 +270,19 @@ export default function App() {
     setLoginPortal(nextPortal);
     pendingPortalRef.current = nextPortal;
     setPortalError(null);
-    try {
-      sessionStorage.setItem('sidsfarm_login_portal', nextPortal);
-    } catch {
-      // ignore storage errors
-    }
+    writeStoredPortal(nextPortal);
+  };
+
+  const handleSignInStart = (selectedPortal: SignInPortal) => {
+    explicitSignInAttemptRef.current = selectedPortal;
+    pendingPortalRef.current = selectedPortal;
+    writeStoredPortal(selectedPortal);
   };
 
   const getActivePortal = (explicitPortal?: SignInPortal): SignInPortal => {
     if (explicitPortal) return explicitPortal;
     if (pendingPortalRef.current) return pendingPortalRef.current;
-    try {
-      const stored = sessionStorage.getItem('sidsfarm_login_portal');
-      if (stored === 'intern' || stored === 'full-timer' || stored === 'leadership') return stored;
-    } catch {
-      // ignore storage errors
-    }
-    return 'full-timer';
+    return readStoredPortal() || 'full-timer';
   };
 
   const loadMe = async (explicitPortal?: SignInPortal) => {
@@ -240,39 +293,36 @@ export default function App() {
     const run = (async () => {
       setLoadError(null);
       setPortalError(null);
-      const activePortal = getActivePortal(explicitPortal);
+      const selectedPortal = explicitPortal || explicitSignInAttemptRef.current || getActivePortal(explicitPortal);
+      explicitSignInAttemptRef.current = null;
       try {
         const me = await syncCurrentUser();
         const leadershipAccess = isUserLeadership(me.user);
         const fullTimerAccess = isUserFullTimerOrLeader(me.user);
 
-        if (activePortal === 'leadership' && !leadershipAccess) {
-          await logoutUser();
-          setDbUser(null);
-          setPortalError(
-            `Access restricted for Leadership Login: ${me.user.email} does not hold Leadership Team access. Switch to "Executives" or "Interns", or ask a Leadership member to grant Leadership access in Team & Executive Access.`
-          );
-          return;
-        }
+        const resolvedPortal: SignInPortal = !fullTimerAccess
+          ? 'intern'
+          : selectedPortal === 'leadership' && leadershipAccess
+          ? 'leadership'
+          : 'full-timer';
 
-        if (activePortal === 'full-timer' && !fullTimerAccess) {
-          await logoutUser();
-          setDbUser(null);
-          setPortalError(
-            `Access restricted for Marketing Executives Login: ${me.user.email} currently has Intern access. Switch to "Interns" or ask a Marketing Executive to update your role in Team & Executive Access.`
-          );
-          return;
-        }
-
-        setLoginPortal(activePortal);
+        writeStoredPortal(resolvedPortal);
+        pendingPortalRef.current = resolvedPortal;
+        setLoginPortal(resolvedPortal);
+        dbUserRef.current = me.user;
         setDbUser(me.user);
         setHasDemoData(Boolean(me.hasDemoData));
         setUnreadCount(me.unreadNotifications || 0);
 
         if (!fullTimerAccess) {
+          setPage((prev) => {
+            if (!hasSetInitialRouteRef.current || INTERN_DISALLOWED_PAGES.includes(prev)) {
+              return 'intern-dashboard';
+            }
+            return prev;
+          });
           hasSetInitialRouteRef.current = true;
-          setPage('intern-dashboard');
-        } else if (activePortal === 'leadership' && leadershipAccess) {
+        } else if (resolvedPortal === 'leadership' && leadershipAccess) {
           setPage((prev) => {
             if (!hasSetInitialRouteRef.current || OPERATIONAL_PAGES.includes(prev)) {
               return 'leadership-dashboard';
@@ -325,11 +375,14 @@ export default function App() {
           msg.includes('Account is deactivated')
         ) {
           await logoutUser();
+          dbUserRef.current = null;
           setDbUser(null);
           setPortalError(msg);
           return;
         }
-        setLoadError(msg || 'Unable to synchronize workspace profile.');
+        if (!dbUserRef.current) {
+          setLoadError(msg || 'Unable to synchronize workspace profile.');
+        }
       } finally {
         loadInFlightRef.current = null;
       }
@@ -340,8 +393,10 @@ export default function App() {
   };
 
   const handleSignOut = async () => {
+    explicitSignInAttemptRef.current = null;
     setPortalError(null);
     setLoadError(null);
+    dbUserRef.current = null;
     await logoutUser();
   };
 
@@ -353,6 +408,7 @@ export default function App() {
         loadMe();
       } else {
         hasSetInitialRouteRef.current = false;
+        dbUserRef.current = null;
         setDbUser(null);
         setLoadError(null);
         setSelectedEventId('');
@@ -537,6 +593,7 @@ export default function App() {
       <LoginView
         portal={loginPortal}
         onPortalChange={handlePortalChange}
+        onSignInStart={handleSignInStart}
         externalError={portalError}
       />
     );
@@ -606,7 +663,7 @@ export default function App() {
   })).filter((sec) => sec.items.length > 0);
 
   const appShell = (
-    <div className="min-h-screen bg-[#FAF9F4] text-[#111C14] flex">
+    <div className="min-h-screen bg-[#F3F6F3] dark:bg-[#08110C] text-[#0C1C12] dark:text-[#ECFDF4] flex">
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex lg:w-64 lg:flex-col bg-[#0F3D22] text-white shrink-0 no-print">
         <div className="px-5 py-4 border-b border-white/10 flex items-center gap-3">
@@ -626,11 +683,16 @@ export default function App() {
               <div className="px-3 text-[11px] font-medium text-white/45">{section.title}</div>
               {section.items.map((item) => {
                 const Icon = item.icon;
-                const active = page === item.id || (page === 'event-details' && item.id === 'events');
+                const active = item.internTab
+                  ? page === 'intern-dashboard' &&
+                    (item.internTab === 'launch-tasting'
+                      ? internEntryTab === 'launch-tasting'
+                      : internEntryTab !== 'launch-tasting')
+                  : page === item.id || (page === 'event-details' && item.id === 'events');
                 return (
                   <button
-                    key={item.id}
-                    onClick={() => navigate(item.id)}
+                    key={`${item.id}-${item.internTab || 'default'}`}
+                    onClick={() => navigate(item.id, item.internTab)}
                     className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                       active ? 'bg-[#FACC15] text-[#111C14] font-semibold' : 'text-white/80 hover:bg-white/10 hover:text-white'
                     }`}
@@ -684,11 +746,16 @@ export default function App() {
                   <div className="px-3 text-[11px] font-medium text-white/45">{section.title}</div>
                   {section.items.map((item) => {
                     const Icon = item.icon;
-                    const active = page === item.id || (page === 'event-details' && item.id === 'events');
+                    const active = item.internTab
+                      ? page === 'intern-dashboard' &&
+                        (item.internTab === 'launch-tasting'
+                          ? internEntryTab === 'launch-tasting'
+                          : internEntryTab !== 'launch-tasting')
+                      : page === item.id || (page === 'event-details' && item.id === 'events');
                     return (
                       <button
-                        key={item.id}
-                        onClick={() => navigate(item.id)}
+                        key={`${item.id}-${item.internTab || 'default'}`}
+                        onClick={() => navigate(item.id, item.internTab)}
                         className={`w-full min-h-[44px] flex items-center gap-3 px-3 py-2.5 rounded-lg text-xs font-medium cursor-pointer ${
                           active ? 'bg-[#FACC15] text-[#111C14] font-semibold' : 'text-white/85'
                         }`}
@@ -717,117 +784,141 @@ export default function App() {
       {/* Main Content */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Top Bar */}
-        <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-[#E2EAE3] px-3 sm:px-4 lg:px-8 py-2.5 lg:py-3 no-print">
-          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-            {/* Left: Menu + Page Title + Current Week */}
-            <div className="flex items-center gap-2.5 min-w-0">
+        <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#0F1C15]/95 backdrop-blur-md border-b border-[#D7E2D8] dark:border-[#1F3528] px-4 lg:px-8 py-2.5 no-print">
+          <div className="max-w-[1440px] mx-auto flex items-center justify-between gap-4">
+            {/* Left: Menu + User Context + Active Week */}
+            <div className="flex items-center gap-3 min-w-0">
               <button
                 onClick={() => setMobileMenuOpen(true)}
-                className="lg:hidden min-h-[40px] min-w-[40px] -ml-1 flex items-center justify-center rounded-lg hover:bg-[#F3F7F4] cursor-pointer shrink-0"
+                className="lg:hidden min-h-[40px] min-w-[40px] -ml-1 flex items-center justify-center rounded-lg hover:bg-[#F3F6F3] dark:hover:bg-[#15261D] cursor-pointer shrink-0"
                 aria-label="Open menu"
               >
-                <Menu className="w-5 h-5 text-[#111C14]" />
+                <Menu className="w-5 h-5 text-[#0C1C12] dark:text-[#ECFDF4]" />
               </button>
               <div className="min-w-0">
-                <div className="text-xs text-[#526658] flex items-center gap-2 truncate">
-                  <span className="font-semibold text-[#111C14] text-sm truncate">{dbUser.name || dbUser.email}</span>
+                <div className="text-xs text-[#425B4B] dark:text-[#A6C0B0] flex items-center gap-2 truncate">
+                  <span className="font-semibold text-[#0C1C12] dark:text-[#ECFDF4] text-sm truncate">
+                    {dbUser.name || dbUser.email}
+                  </span>
                   <span className="hidden sm:inline shrink-0" aria-hidden="true">·</span>
                   <span className="hidden sm:inline shrink-0">{memberTierLabel}</span>
                 </div>
-                <div className="text-[11px] font-medium text-[#166534] truncate">
-                  Current Week ({weekScope.weekKey}): {weekScope.label}
+                <div className="text-[11px] font-medium text-[#0D6E47] dark:text-[#34D399] font-mono tabular-nums truncate">
+                  {weekScope.weekKey} · {weekScope.label}
                 </div>
               </div>
             </div>
 
-            {/* Right Primary Controls: Notification + Schedule Event */}
-            <div className="flex items-center gap-2 shrink-0 xl:order-3">
+            {/* Right: Clean Compact Utility Controls + Primary CTA */}
+            <div className="flex items-center gap-2 shrink-0">
               <button
-                onClick={openNotifications}
-                className="relative min-h-[40px] min-w-[40px] sm:min-h-[36px] sm:min-w-[36px] flex items-center justify-center border border-[#E2EAE3] rounded-lg hover:bg-[#F3F7F4] cursor-pointer"
+                type="button"
+                onClick={handleTopRefresh}
+                title="Refresh workspace data"
+                className="inline-flex items-center gap-1.5 px-2.5 py-2 min-h-[38px] border border-[#D7E2D8] dark:border-[#1F3528] bg-white dark:bg-[#122219] rounded-lg text-xs font-medium text-[#0C1C12] dark:text-[#ECFDF4] hover:bg-[#F3F6F3] dark:hover:bg-[#15261D] cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isRefreshing ? 'animate-spin text-[#0D6E47]' : ''}`} />
+                <span className="hidden md:inline">Refresh</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setInviteMenuOpen(false);
+                  setNotifOpen(false);
+                  setShareModalOpen(true);
+                }}
+                title="Share standalone full-screen app link"
+                className="inline-flex items-center gap-1.5 px-2.5 py-2 min-h-[38px] border border-[#D7E2D8] dark:border-[#1F3528] bg-white dark:bg-[#122219] rounded-lg text-xs font-medium text-[#0C1C12] dark:text-[#ECFDF4] hover:border-[#0D6E47] cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Share2 className="w-3.5 h-3.5 text-[#0D6E47] dark:text-[#34D399] shrink-0" />
+                <span className="hidden md:inline">Share App</span>
+              </button>
+
+              {isFullTimer && (
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInviteMenuOpen((v) => !v);
+                      setNotifOpen(false);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] border border-[#D7E2D8] dark:border-[#1F3528] bg-white dark:bg-[#122219] rounded-lg text-xs font-medium text-[#0C1C12] dark:text-[#ECFDF4] hover:border-[#0D6E47] cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <UserPlus className="w-3.5 h-3.5 text-[#0D6E47] dark:text-[#34D399] shrink-0" />
+                    <span className="hidden sm:inline">Add Member</span>
+                  </button>
+                  {inviteMenuOpen && (
+                    <div className="absolute right-0 mt-1.5 w-52 bg-white dark:bg-[#0F1C15] border border-[#D7E2D8] dark:border-[#1F3528] rounded-xl shadow-lg py-1.5 z-50 text-xs">
+                      {isLeadershipSession && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setInviteMenuOpen(false);
+                              navigate('team', undefined, 'Full-Timer', 'Leadership');
+                            }}
+                            className="w-full px-3.5 py-2 text-left flex items-center gap-2 text-[#0C1C12] dark:text-[#ECFDF4] hover:bg-[#F3F6F3] dark:hover:bg-[#15261D] cursor-pointer"
+                          >
+                            <ShieldCheck className="w-3.5 h-3.5 text-[#0D6E47] dark:text-[#34D399]" />
+                            <span>Add Leadership</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setInviteMenuOpen(false);
+                              navigate('team', undefined, 'Full-Timer', 'Full-Timer');
+                            }}
+                            className="w-full px-3.5 py-2 text-left flex items-center gap-2 text-[#0C1C12] dark:text-[#ECFDF4] hover:bg-[#F3F6F3] dark:hover:bg-[#15261D] cursor-pointer"
+                          >
+                            <Briefcase className="w-3.5 h-3.5 text-[#0D6E47] dark:text-[#34D399]" />
+                            <span>Add Marketing Executive</span>
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setInviteMenuOpen(false);
+                          navigate('team', undefined, 'Intern', 'Intern');
+                        }}
+                        className="w-full px-3.5 py-2 text-left flex items-center gap-2 text-[#0C1C12] dark:text-[#ECFDF4] hover:bg-[#F3F6F3] dark:hover:bg-[#15261D] cursor-pointer"
+                      >
+                        <UserPlus className="w-3.5 h-3.5 text-[#0D6E47] dark:text-[#34D399]" />
+                        <span>Add Intern</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setInviteMenuOpen(false);
+                  void openNotifications();
+                }}
+                className="relative min-h-[38px] min-w-[38px] flex items-center justify-center border border-[#D7E2D8] dark:border-[#1F3528] bg-white dark:bg-[#122219] rounded-lg hover:bg-[#F3F6F3] dark:hover:bg-[#15261D] cursor-pointer"
                 aria-label="Notifications"
               >
-                <Bell className="w-4 h-4 text-[#111C14]" />
+                <Bell className="w-4 h-4 text-[#0C1C12] dark:text-[#ECFDF4]" />
                 {unreadCount > 0 && (
                   <span className="absolute -top-1 -right-1 bg-[#DC2626] text-white text-[10px] font-mono px-1.5 rounded-full leading-tight">
                     {unreadCount}
                   </span>
                 )}
               </button>
+
               {isExecutiveSession && (
                 <button
+                  type="button"
                   onClick={() => navigate('create-event')}
-                  className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 bg-[#166534] text-white rounded-lg text-xs font-medium hover:bg-[#14532D] cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] bg-[#0D6E47] hover:bg-[#095436] text-white rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <Plus className="w-3.5 h-3.5 shrink-0" />
-                  <span className="sm:hidden">Schedule</span>
+                  <span className="sm:hidden">Event</span>
                   <span className="hidden sm:inline">Schedule Event</span>
                 </button>
-              )}
-            </div>
-
-            {/* Scope & Team Actions: Past Weeks, Refresh, Add Executive, Add Intern */}
-            <div className="w-full xl:w-auto xl:ml-auto flex items-center gap-1.5 sm:gap-2 overflow-x-auto pb-0.5 xl:pb-0 xl:order-2">
-              <button
-                onClick={() => navigate('archive')}
-                className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 min-h-[36px] sm:min-h-0 border rounded-lg text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
-                  page === 'archive'
-                    ? 'border-[#166534] bg-[#F0F7F2] text-[#166534]'
-                    : 'border-[#E2EAE3] bg-white text-[#111C14] hover:bg-[#F3F7F4]'
-                }`}
-              >
-                <Archive className="w-3.5 h-3.5 text-[#166534] shrink-0" />
-                <span>
-                  Past Weeks{weekScope.pastWeeksCount !== null ? ` (${weekScope.pastWeeksCount})` : ''}
-                </span>
-              </button>
-              <button
-                onClick={handleTopRefresh}
-                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 min-h-[36px] sm:min-h-0 border border-[#E2EAE3] bg-white rounded-lg text-xs font-medium text-[#111C14] hover:bg-[#F3F7F4] cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isRefreshing ? 'animate-spin text-[#166534]' : ''}`} />
-                <span>Refresh</span>
-              </button>
-              {isFullTimer && (
-                <>
-                  {isLeadershipSession && (
-                    <>
-                      <button
-                        onClick={() => navigate('team', undefined, 'Full-Timer', 'Leadership')}
-                        className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 min-h-[36px] sm:min-h-0 border rounded-lg text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
-                          page === 'team' && teamAccountType === 'Leadership'
-                            ? 'border-[#0F3D22] bg-[#0F3D22] text-[#FDE047]'
-                            : 'border-[#0F3D22] bg-[#F3F8F4] text-[#0F3D22] hover:bg-[#DCFCE7]'
-                        }`}
-                      >
-                        <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                        <span>Add Leadership</span>
-                      </button>
-                      <button
-                        onClick={() => navigate('team', undefined, 'Full-Timer', 'Full-Timer')}
-                        className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 min-h-[36px] sm:min-h-0 border rounded-lg text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
-                          page === 'team' && teamAccountType === 'Full-Timer'
-                            ? 'border-[#166534] bg-[#DCFCE7] text-[#14532D]'
-                            : 'border-[#166534] bg-[#F0F7F2] text-[#166534] hover:bg-[#DCFCE7]'
-                        }`}
-                      >
-                        <Briefcase className="w-3.5 h-3.5 shrink-0" />
-                        <span>Add Executive</span>
-                      </button>
-                    </>
-                  )}
-                  <button
-                    onClick={() => navigate('team', undefined, 'Intern', 'Intern')}
-                    className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 min-h-[36px] sm:min-h-0 border rounded-lg text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
-                      page === 'team' && teamAccountType === 'Intern'
-                        ? 'border-[#166534] bg-[#F0F7F2] text-[#14532D]'
-                        : 'border-[#166534] bg-white text-[#166534] hover:bg-[#F0F7F2]'
-                    }`}
-                  >
-                    <UserPlus className="w-3.5 h-3.5 shrink-0" />
-                    <span>Add Intern</span>
-                  </button>
-                </>
               )}
             </div>
           </div>
@@ -1021,6 +1112,13 @@ export default function App() {
             />
           )}
           {page === 'brand-catalog' && <BrandCatalogView />}
+          {page === 'hyderabad-events' && (
+            <HyderabadEventsRadarView
+              currentUser={dbUser}
+              onNavigate={navigate}
+              variant="full"
+            />
+          )}
           {page === 'settings' && (
             <SettingsView
               key={refreshTick}
@@ -1097,6 +1195,8 @@ export default function App() {
           onOpenEvent={handleToastOpenEvent}
         />
       )}
+      <GlobalVoiceDictationBridge />
+      <ShareAppModal open={shareModalOpen} onClose={() => setShareModalOpen(false)} />
     </div>
   );
 

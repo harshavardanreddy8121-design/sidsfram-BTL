@@ -1,0 +1,26 @@
+{
+  "id": "/",
+  "name": "Sid's Farm BTL Marketing Intelligence Platform",
+  "short_name": "Sid's Farm",
+  "description": "Field event tracking, consumer feedback analysis, and BTL marketing intelligence for Sid's Farm.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#0F3D22",
+  "background_color": "#F3F6F3",
+  "icons": [
+    {
+      "src": "/assets/aistudio/image_7cc9fec6.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/assets/aistudio/image_7cc9fec6.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

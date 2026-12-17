@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { createCompetitorFs, listCompetitorsFs, listEventsFs } from '../lib/firestoreStore';
 import { BtlEvent, CompetitorItem, DbUser } from '../types';
+import { VoiceMicButton, VoiceTextField } from './VoiceInputTools';
 
 export const CompetitorsView: React.FC<{ currentUser: DbUser }> = ({ currentUser }) => {
   const [items, setItems] = useState<CompetitorItem[]>([]);
@@ -97,24 +98,24 @@ export const CompetitorsView: React.FC<{ currentUser: DbUser }> = ({ currentUser
           ))}
         </select>
 
-        <div className="grid grid-cols-2 gap-2">
-          <input
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <VoiceTextField
             required
             value={form.competitorBrand}
-            onChange={(e) => setForm({ ...form, competitorBrand: e.target.value })}
+            onValueChange={(val) => setForm({ ...form, competitorBrand: val })}
             placeholder="Competitor Brand *"
             className={inputCls}
           />
-          <input
+          <VoiceTextField
             required
             value={form.competitorProduct}
-            onChange={(e) => setForm({ ...form, competitorProduct: e.target.value })}
+            onValueChange={(val) => setForm({ ...form, competitorProduct: val })}
             placeholder="Competitor Product *"
             className={inputCls}
           />
         </div>
 
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
           <div>
             <label className="block text-[#425B4B] dark:text-[#A6C0B0] mb-1">Price (INR)</label>
             <input
@@ -127,9 +128,9 @@ export const CompetitorsView: React.FC<{ currentUser: DbUser }> = ({ currentUser
           </div>
           <div>
             <label className="block text-[#425B4B] dark:text-[#A6C0B0] mb-1">Pack Size</label>
-            <input
+            <VoiceTextField
               value={form.packagingSize}
-              onChange={(e) => setForm({ ...form, packagingSize: e.target.value })}
+              onValueChange={(val) => setForm({ ...form, packagingSize: val })}
               className={inputCls}
             />
           </div>
@@ -148,27 +149,39 @@ export const CompetitorsView: React.FC<{ currentUser: DbUser }> = ({ currentUser
           </div>
         </div>
 
-        <input
+        <VoiceTextField
           value={form.promotionalOffers}
-          onChange={(e) => setForm({ ...form, promotionalOffers: e.target.value })}
+          onValueChange={(val) => setForm({ ...form, promotionalOffers: val })}
           placeholder="Observed Promotional Offers (e.g., 20% cashback)"
           className={inputCls}
         />
 
-        <input
+        <VoiceTextField
           value={form.competitorActivities}
-          onChange={(e) => setForm({ ...form, competitorActivities: e.target.value })}
+          onValueChange={(val) => setForm({ ...form, competitorActivities: val })}
           placeholder="Competitor Field Activities (e.g., gate flyers)"
           className={inputCls}
         />
 
-        <textarea
-          rows={3}
-          value={form.consumerOpinion}
-          onChange={(e) => setForm({ ...form, consumerOpinion: e.target.value })}
-          placeholder="Reported Consumer Opinion (clearly treated as customer perception)"
-          className={inputCls}
-        />
+        <div className="space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <label className="block text-[#425B4B] dark:text-[#A6C0B0]">Reported Consumer Opinion</label>
+            <VoiceMicButton
+              value={form.consumerOpinion}
+              onValueChange={(val) => setForm({ ...form, consumerOpinion: val })}
+              label="Voice"
+              size="xs"
+            />
+          </div>
+          <textarea
+            rows={3}
+            data-has-voice="true"
+            value={form.consumerOpinion}
+            onChange={(e) => setForm({ ...form, consumerOpinion: e.target.value })}
+            placeholder="Reported Consumer Opinion (clearly treated as customer perception)"
+            className={inputCls}
+          />
+        </div>
 
         <button
           type="submit"

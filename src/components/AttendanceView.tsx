@@ -14,6 +14,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { exportRowsToCsv } from '../lib/exportUtils';
+import { formatGeoDisplayAddress, formatMapsPinUrl, formatShortCoords } from '../lib/geoTag';
 import {
   AttendanceOverviewDataset,
   AttendanceOverviewRecord,
@@ -91,6 +92,9 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({ currentUser, onN
           r.eventDay,
           r.status,
           r.checkInTime,
+          r.checkInLocationLabel,
+          r.checkInAddress,
+          r.checkOutLocationLabel,
           r.notes,
         ]
           .filter(Boolean)
@@ -234,7 +238,17 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({ currentUser, onN
       Role: r.roleInEvent,
       Status: r.status,
       CheckInTime: r.checkInTime || '-',
+      CheckInLocation: r.checkInLocationLabel || r.checkInAddress || '-',
+      CheckInCoordinates:
+        r.checkInLat != null && r.checkInLng != null
+          ? `${r.checkInLat.toFixed(6)}, ${r.checkInLng.toFixed(6)}`
+          : '-',
       CheckOutTime: r.checkOutTime || '-',
+      CheckOutLocation: r.checkOutLocationLabel || '-',
+      CheckOutCoordinates:
+        r.checkOutLat != null && r.checkOutLng != null
+          ? `${r.checkOutLat.toFixed(6)}, ${r.checkOutLng.toFixed(6)}`
+          : '-',
       RecordedBy: r.recordedByName || '-',
       Notes: r.notes || '',
     }));
@@ -659,6 +673,56 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({ currentUser, onN
                                 <span className="font-sans text-[#6B7F71]">By {r.recordedByName}</span>
                               )}
                             </div>
+                            {(r.checkInAddress || r.checkInLocationLabel || r.checkInLat != null) && (
+                              <div className="flex flex-col gap-1 text-[11px]">
+                                {(() => {
+                                  const clearAddr = formatGeoDisplayAddress({
+                                    address: r.checkInAddress,
+                                    locationLabel: r.checkInLocationLabel,
+                                    lat: r.checkInLat,
+                                    lng: r.checkInLng,
+                                  });
+                                  if (r.checkInLat != null && r.checkInLng != null) {
+                                    return (
+                                      <a
+                                        href={formatMapsPinUrl(r.checkInLat, r.checkInLng)}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-start gap-1.5 px-2.5 py-1 rounded-lg bg-[#E8F5ED] border border-[#BBF7D0] text-[#166534] font-medium hover:underline"
+                                      >
+                                        <MapPin className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                                        <span className="break-words leading-snug">{clearAddr}</span>
+                                        <ExternalLink className="w-3 h-3 mt-0.5 shrink-0" />
+                                      </a>
+                                    );
+                                  }
+                                  return (
+                                    <span className="inline-flex items-start gap-1 text-[#526658]">
+                                      <MapPin className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[#166534]" />
+                                      <span className="break-words leading-snug">{clearAddr}</span>
+                                    </span>
+                                  );
+                                })()}
+                                {r.checkOutLat != null && r.checkOutLng != null && (
+                                  <a
+                                    href={formatMapsPinUrl(r.checkOutLat, r.checkOutLng)}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-start gap-1 text-[#526658] hover:underline"
+                                  >
+                                    <MapPin className="w-3 h-3 mt-0.5 shrink-0" />
+                                    <span className="break-words leading-snug">
+                                      Out: {formatGeoDisplayAddress({
+                                        address: r.checkOutLocationLabel,
+                                        locationLabel: r.checkOutLocationLabel,
+                                        lat: r.checkOutLat,
+                                        lng: r.checkOutLng,
+                                      })}
+                                    </span>
+                                  </a>
+                                )}
+                              </div>
+                            )}
                             {r.notes && <div className="text-[11px] text-[#526658]">{r.notes}</div>}
                           </div>
                         ))}
@@ -674,6 +738,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({ currentUser, onN
                               <th className="py-2.5 px-3 font-medium">Day &amp; Date</th>
                               <th className="py-2.5 px-3 font-medium">Check-In Time</th>
                               <th className="py-2.5 px-3 font-medium">Check-Out</th>
+                              <th className="py-2.5 px-3 font-medium">Location (Geo-Tag)</th>
                               <th className="py-2.5 px-3 font-medium">Status</th>
                               <th className="py-2.5 px-3 font-medium">Recorded By</th>
                               <th className="py-2.5 px-4 font-medium">Notes</th>
@@ -695,6 +760,57 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({ currentUser, onN
                                 </td>
                                 <td className="py-2.5 px-3 font-mono text-[#526658] whitespace-nowrap">
                                   {r.checkOutTime || '—'}
+                                </td>
+                                <td className="py-2.5 px-3 text-[11px] max-w-[300px]">
+                                  {r.checkInLat != null && r.checkInLng != null ? (
+                                    <div className="space-y-0.5">
+                                      <a
+                                        href={formatMapsPinUrl(r.checkInLat, r.checkInLng)}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-start gap-1 text-[#166534] font-medium hover:underline"
+                                      >
+                                        <MapPin className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                                        <span className="break-words leading-snug">
+                                          {formatGeoDisplayAddress({
+                                            address: r.checkInAddress,
+                                            locationLabel: r.checkInLocationLabel,
+                                            lat: r.checkInLat,
+                                            lng: r.checkInLng,
+                                          })}
+                                        </span>
+                                        <ExternalLink className="w-3 h-3 mt-0.5 shrink-0" />
+                                      </a>
+                                      <div className="font-mono text-[10px] text-[#6B7F71]">
+                                        {formatShortCoords(r.checkInLat, r.checkInLng)}
+                                        {r.checkInAccuracyM ? ` · ±${r.checkInAccuracyM}m` : ''}
+                                      </div>
+                                      {r.checkOutLat != null && r.checkOutLng != null && (
+                                        <a
+                                          href={formatMapsPinUrl(r.checkOutLat, r.checkOutLng)}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="inline-flex items-start gap-1 text-[10px] text-[#526658] hover:underline"
+                                        >
+                                          <span className="break-words leading-snug">
+                                            Out: {formatGeoDisplayAddress({
+                                              address: r.checkOutLocationLabel,
+                                              locationLabel: r.checkOutLocationLabel,
+                                              lat: r.checkOutLat,
+                                              lng: r.checkOutLng,
+                                            })}
+                                          </span>
+                                        </a>
+                                      )}
+                                    </div>
+                                  ) : r.checkInAddress || r.checkInLocationLabel ? (
+                                    <span className="inline-flex items-start gap-1 text-[#526658]">
+                                      <MapPin className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[#166534]" />
+                                      <span className="break-words leading-snug">{r.checkInAddress || r.checkInLocationLabel}</span>
+                                    </span>
+                                  ) : (
+                                    <span className="text-[#94A398]">—</span>
+                                  )}
                                 </td>
                                 <td className="py-2.5 px-3">
                                   <span

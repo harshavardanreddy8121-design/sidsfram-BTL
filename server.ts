@@ -17,6 +17,7 @@ import {
   generateEventIntelligenceReport,
   generateFounderWeeklyBrief,
   scanDairyMarketSocialPulse,
+  scanHyderabadUpcomingEvents,
 } from './src/services/ai.ts';
 import {
   buildEventFolderLabel,
@@ -147,7 +148,30 @@ app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', service: 'Sids Farm BTL Marketing Intelligence Platform' });
 });
 
-// Server-side reverse geocode helper for BTL Recce GPS / manual pin capture
+app.get('/api/public/app-config', (req, res) => {
+  const toStandaloneUrl = (raw: string): string => {
+    const trimmed = String(raw || '').trim().replace(/\/+$/, '');
+    if (!trimmed) return '';
+    return trimmed.replace('://ais-dev-', '://ais-pre-');
+  };
+
+  const explicitShared = toStandaloneUrl(process.env.SHARED_APP_URL || '');
+  const envAppUrl = toStandaloneUrl(process.env.APP_URL || '');
+  const forwardedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+  const hostOrigin = forwardedHost
+    ? toStandaloneUrl(`${forwardedHost.startsWith('localhost') || forwardedHost.startsWith('127.') ? 'http' : forwardedProto}://${forwardedHost}`)
+    : '';
+
+  const sharedAppUrl =
+    explicitShared ||
+    (envAppUrl && !envAppUrl.includes('aistudio.google.com') ? envAppUrl : '') ||
+    (hostOrigin && !hostOrigin.includes('aistudio.google.com') ? hostOrigin : '');
+
+  res.json({ sharedAppUrl });
+});
+
+// Server-side reverse geocode helper for BTL Recce GPS / manual pin capture & attendance geo-tagging
 app.get('/api/maps/reverse-geocode', requireAuth, async (req: AuthRequest, res) => {
   try {
     const lat = Number(req.query.lat);
@@ -155,49 +179,150 @@ app.get('/api/maps/reverse-geocode', requireAuth, async (req: AuthRequest, res) 
     if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
       return res.status(400).json({ error: 'Valid latitude (-90..90) and longitude (-180..180) are required.' });
     }
+
     const apiKey = String(process.env.VITE_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY || '').trim();
-    if (!apiKey || apiKey.startsWith('MY_')) {
-      return res.json({ available: false, formattedAddress: '', area: '', city: '', pinCode: '', placeId: null });
-    }
+    if (apiKey && !apiKey.startsWith('MY_')) {
+      try {
+        const url = new URL('https://maps.googleapis.com/maps/api/geocode/json');
+        url.searchParams.set('latlng', `${lat},${lng}`);
+        url.searchParams.set('language', 'en');
+        url.searchParams.set('region', 'in');
+        url.searchParams.set('key', apiKey);
 
-    const url = new URL('https://maps.googleapis.com/maps/api/geocode/json');
-    url.searchParams.set('latlng', `${lat},${lng}`);
-    url.searchParams.set('language', 'en');
-    url.searchParams.set('region', 'in');
-    url.searchParams.set('key', apiKey);
+        const resp = await fetch(url.toString(), { signal: AbortSignal.timeout(4000) });
+        if (resp.ok) {
+          const data = (await resp.json()) as any;
+          if (data?.status === 'OK' && Array.isArray(data?.results) && data.results.length > 0) {
+            const primary = data.results[0];
+            const comps: any[] = Array.isArray(primary.address_components) ? primary.address_components : [];
+            const pickComp = (...types: string[]) => {
+              for (const t of types) {
+                const match = comps.find((c) => Array.isArray(c.types) && c.types.includes(t));
+                if (match?.long_name) return String(match.long_name).trim();
+              }
+              return '';
+            };
 
-    const resp = await fetch(url.toString());
-    if (!resp.ok) {
-      return res.json({ available: false, formattedAddress: '', area: '', city: '', pinCode: '', placeId: null });
-    }
-    const data = (await resp.json()) as any;
-    if (data?.status !== 'OK' || !Array.isArray(data?.results) || data.results.length === 0) {
-      return res.json({ available: false, formattedAddress: '', area: '', city: '', pinCode: '', placeId: null });
-    }
+            const area =
+              pickComp('sublocality_level_1', 'sublocality_level_2', 'sublocality', 'neighborhood', 'route') || '';
+            const city = pickComp('locality', 'administrative_area_level_2', 'administrative_area_level_1') || '';
+            const pinCode = pickComp('postal_code') || '';
+            const formattedAddress = String(primary.formatted_address || '').trim();
 
-    const primary = data.results[0];
-    const comps: any[] = Array.isArray(primary.address_components) ? primary.address_components : [];
-    const pickComp = (...types: string[]) => {
-      for (const t of types) {
-        const match = comps.find((c) => Array.isArray(c.types) && c.types.includes(t));
-        if (match?.long_name) return String(match.long_name).trim();
+            if (formattedAddress) {
+              return res.json({
+                available: true,
+                formattedAddress,
+                area,
+                city,
+                pinCode,
+                placeId: primary.place_id ? String(primary.place_id).trim() : null,
+              });
+            }
+          }
+        }
+      } catch {
+        // Fall through to free OSM Nominatim / BigDataCloud reverse geocoders
       }
-      return '';
-    };
+    }
 
-    const area =
-      pickComp('sublocality_level_1', 'sublocality_level_2', 'sublocality', 'neighborhood', 'route') || '';
-    const city = pickComp('locality', 'administrative_area_level_2', 'administrative_area_level_1') || '';
-    const pinCode = pickComp('postal_code') || '';
+    // Fallback 1: OpenStreetMap Nominatim (detailed street, road, landmark & area address)
+    try {
+      const osmUrl = new URL('https://nominatim.openstreetmap.org/reverse');
+      osmUrl.searchParams.set('format', 'jsonv2');
+      osmUrl.searchParams.set('lat', String(lat));
+      osmUrl.searchParams.set('lon', String(lng));
+      osmUrl.searchParams.set('addressdetails', '1');
+      osmUrl.searchParams.set('zoom', '18');
+      osmUrl.searchParams.set('accept-language', 'en');
 
-    return res.json({
-      available: true,
-      formattedAddress: String(primary.formatted_address || '').trim(),
-      area,
-      city,
-      pinCode,
-      placeId: primary.place_id ? String(primary.place_id).trim() : null,
-    });
+      const osmResp = await fetch(osmUrl.toString(), {
+        headers: { 'User-Agent': 'SidsFarmBTLIntelligence/1.0 (field-attendance)' },
+        signal: AbortSignal.timeout(4500),
+      });
+      if (osmResp.ok) {
+        const osm = (await osmResp.json()) as any;
+        const addr = osm?.address || {};
+        const premise = String(
+          osm?.name || addr.amenity || addr.building || addr.shop || addr.office || ''
+        ).trim();
+        const streetLine = [addr.house_number, addr.road || addr.pedestrian || addr.residential]
+          .filter((x) => typeof x === 'string' && x.trim().length > 0)
+          .join(' ')
+          .trim();
+        const area = String(
+          addr.neighbourhood ||
+            addr.suburb ||
+            addr.city_district ||
+            addr.quarter ||
+            addr.village ||
+            addr.town ||
+            ''
+        ).trim();
+        const city = String(addr.city || addr.town || addr.state_district || addr.county || addr.state || '').trim();
+        const state = String(addr.state || '').trim();
+        const pinCode = String(addr.postcode || '').trim();
+
+        const dedupedParts: string[] = [];
+        for (const p of [premise, streetLine, area, city, state, pinCode]) {
+          const clean = String(p || '').trim();
+          if (clean && !dedupedParts.some((e) => e.toLowerCase() === clean.toLowerCase())) {
+            dedupedParts.push(clean);
+          }
+        }
+
+        const formattedAddress =
+          dedupedParts.length >= 2
+            ? dedupedParts.join(', ')
+            : String(osm?.display_name || '').trim();
+
+        if (formattedAddress) {
+          return res.json({
+            available: true,
+            formattedAddress,
+            area: area || streetLine,
+            city,
+            pinCode,
+            placeId: osm?.place_id ? `osm:${osm.place_id}` : null,
+          });
+        }
+      }
+    } catch {
+      // Fall through to BigDataCloud
+    }
+
+    // Fallback 2: BigDataCloud reverse geocoder
+    try {
+      const bdcUrl = `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${encodeURIComponent(
+        lat
+      )}&longitude=${encodeURIComponent(lng)}&localityLanguage=en`;
+      const bdcResp = await fetch(bdcUrl, { signal: AbortSignal.timeout(3500) });
+      if (bdcResp.ok) {
+        const bdc = (await bdcResp.json()) as any;
+        const area = String(bdc?.locality || '').trim();
+        const city = String(bdc?.city || bdc?.principalSubdivision || '').trim();
+        const state = String(bdc?.principalSubdivision || '').trim();
+        const pinCode = String(bdc?.postcode || '').trim();
+        const parts = Array.from(
+          new Set([area, city, state, pinCode].filter((x) => x.length > 0))
+        );
+        const formattedAddress = parts.join(', ');
+        if (formattedAddress) {
+          return res.json({
+            available: true,
+            formattedAddress,
+            area,
+            city,
+            pinCode,
+            placeId: null,
+          });
+        }
+      }
+    } catch {
+      // Ignore and return available: false
+    }
+
+    return res.json({ available: false, formattedAddress: '', area: '', city: '', pinCode: '', placeId: null });
   } catch {
     return res.json({ available: false, formattedAddress: '', area: '', city: '', pinCode: '', placeId: null });
   }
@@ -795,6 +920,33 @@ app.post('/api/ai/market-pulse', requireAuth, async (req: AuthRequest, res) => {
     console.warn('Market pulse AI warning:', formatted.message);
     res.status(formatted.status).json({
       error: formatted.message || 'Failed to scan external social and web market updates.',
+    });
+  }
+});
+
+// Hyderabad Upcoming Events Discovery Radar (shared across Leadership, Executives & Interns)
+app.post('/api/ai/hyderabad-events', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const focusQuery =
+      typeof req.body?.focusQuery === 'string' ? req.body.focusQuery.trim().slice(0, 160) : undefined;
+    const categoryFocus =
+      typeof req.body?.categoryFocus === 'string' ? req.body.categoryFocus.trim().slice(0, 80) : undefined;
+    const areaFocus =
+      typeof req.body?.areaFocus === 'string' ? req.body.areaFocus.trim().slice(0, 80) : undefined;
+    const force = Boolean(req.body?.force);
+
+    const result = await scanHyderabadUpcomingEvents({
+      focusQuery,
+      categoryFocus,
+      areaFocus,
+      force,
+    });
+    res.json(result);
+  } catch (err: any) {
+    const formatted = formatAiError(err);
+    console.warn('Hyderabad events radar AI warning:', formatted.message);
+    res.status(formatted.status).json({
+      error: formatted.message || 'Failed to scan upcoming Hyderabad events.',
     });
   }
 });

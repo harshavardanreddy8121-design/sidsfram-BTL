@@ -1,8 +1,10 @@
 import { initializeApp } from 'firebase/app';
 import {
+  browserLocalPersistence,
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
+  setPersistence,
   signInWithPopup,
   User,
 } from 'firebase/auth';
@@ -12,6 +14,7 @@ import firebaseConfig from '../../firebase-applet-config.json';
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, (firebaseConfig as any).firestoreDatabaseId);
 export const auth = getAuth(app);
+setPersistence(auth, browserLocalPersistence).catch(() => {});
 
 const baseGoogleProvider = new GoogleAuthProvider();
 baseGoogleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -145,8 +148,38 @@ function createWorkspaceProvider(includeGmail = true, loginHintEmail?: string | 
 export async function signInWithGoogle(
   _portal: SignInPortal = 'full-timer'
 ): Promise<{ user: User; gmailAccessToken: string | null }> {
-  // Request minimal Workspace scopes right at sign-in so Google Drive, Sheets, and Gmail
-  // are automatically connected without requiring manual linking in Media Gallery.
+  // Use standard Firebase Google Sign-In (OpenID profile + email only) at login so
+  // Interns, Executives, and Leadership never hit unverified OAuth 403 access_denied screens.
+  // Drive, Sheets, and Gmail permissions are requested on-demand inside the app when needed.
+  try {
+    const result = await signInWithPopup(auth, baseGoogleProvider);
+    cachedGoogleAccessToken = null;
+    cachedGoogleTokenExpiresAt = 0;
+    cachedTokenIncludesGmail = false;
+    emitGoogleWorkspaceTokenChange();
+    return { user: result.user, gmailAccessToken: null };
+  } catch (err: any) {
+    const code = String(err?.code || '').toLowerCase();
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      throw new Error('Google Sign-In popup was closed before completing. Please try again.');
+    }
+    if (code === 'auth/popup-blocked') {
+      throw new Error('Pop-up was blocked by your browser. Please allow pop-ups for this site and try again.');
+    }
+    throw err;
+  }
+}
+
+export async function signInWithGoogleBasic(
+  portal: SignInPortal = 'full-timer'
+): Promise<{ user: User; gmailAccessToken: null }> {
+  const res = await signInWithGoogle(portal);
+  return { user: res.user, gmailAccessToken: null };
+}
+
+export async function signInWithGoogleWorkspace(
+  _portal: SignInPortal = 'full-timer'
+): Promise<{ user: User; gmailAccessToken: string | null }> {
   const provider = createWorkspaceProvider(true);
   try {
     const result = await signInWithPopup(auth, provider);
@@ -159,24 +192,13 @@ export async function signInWithGoogle(
   } catch (err: any) {
     if (isOAuthVerificationOrDeniedError(err)) {
       const e = new Error(
-        'Google Workspace permissions (Drive / Sheets / Mail) were blocked because this account is not yet approved under Google OAuth Consent Screen Test Users. You can still sign in using Standard Sign-In below.'
+        'Google Workspace permissions (Drive / Sheets / Mail) are restricted to approved OAuth Test Users. Please sign in normally.'
       ) as Error & { code?: string };
       e.code = 'OAUTH_UNVERIFIED_BLOCKED';
       throw e;
     }
     throw err;
   }
-}
-
-export async function signInWithGoogleBasic(
-  _portal: SignInPortal = 'full-timer'
-): Promise<{ user: User; gmailAccessToken: null }> {
-  const result = await signInWithPopup(auth, baseGoogleProvider);
-  cachedGoogleAccessToken = null;
-  cachedGoogleTokenExpiresAt = 0;
-  cachedTokenIncludesGmail = false;
-  emitGoogleWorkspaceTokenChange();
-  return { user: result.user, gmailAccessToken: null };
 }
 
 export async function reconnectGoogleWorkspace(
@@ -193,9 +215,13 @@ export async function reconnectGoogleWorkspace(
     emitGoogleWorkspaceTokenChange();
     return cachedGoogleAccessToken;
   } catch (err: any) {
-    if (isOAuthVerificationOrDeniedError(err)) {
+    const code = String(err?.code || '').toLowerCase();
+    if (
+      isOAuthVerificationOrDeniedError(err) ||
+      code === 'auth/popup-closed-by-user'
+    ) {
       throw new Error(
-        'Google Workspace permissions (Drive / Sheets / Mail) are restricted to approved OAuth Test Users or Internal Workspace accounts in Google Cloud Console. Add this email under OAuth Consent Screen → Test Users, or use PDF / Excel (.xlsx) / Mail App options.'
+        'Google Workspace permissions (Drive / Sheets / Mail) are currently restricted to approved OAuth Test Users in Google Cloud Console. You can still use the app, upload photos, and download PDF / Excel reports without connecting Drive.'
       );
     }
     throw err;
